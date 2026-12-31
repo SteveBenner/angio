@@ -1,0 +1,439 @@
+namespace blib_linux_desk.tray
+
+pub const ITEMS_MAX: u64 = 32
+pub const ICONS_MAX: u64 = 4
+pub const SIDE_MAX: u32 = 256
+pub const PICKS_MAX: u64 = 16
+const TURN_MESSAGES: u64 = 64
+const LABEL_MAX_BYTES: u64 = 200
+const ITEM_PATH: str = "/StatusNotifierItem"
+const MENU_PATH: str = "/MenuBar"
+const ITEM_IFACE: str = "org.kde.StatusNotifierItem"
+const MENU_IFACE: str = "com.canonical.dbusmenu"
+const PROPERTIES_IFACE: str = "org.freedesktop.DBus.Properties"
+const INTROSPECT_IFACE: str = "org.freedesktop.DBus.Introspectable"
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const WATCHER_PATH: str = "/StatusNotifierWatcher"
+
+pub struct Icon {
+    pub side: u32
+    pub argb: Vec<u8>
+}
+
+pub struct Entry {
+    pub id: i32
+    pub label: str = ""
+    pub enabled: bool = true
+    pub separator: bool = false
+}
+
+pub struct Item {
+    pub id: i32
+    pub label: str = ""
+    pub enabled: bool = true
+    pub separator: bool = false
+    pub children: Vec<Entry> = []
+}
+
+pub struct Face {
+    pub name: str
+    pub title: str
+    pub state: str = ""
+    pub attention: bool = false
+    pub activate: i32 = 0
+    pub icons: Vec<Icon> = []
+    pub menu: Vec<Item> = []
+}
+
+pub linear struct Tray {
+    bus: blib_linux_desk.dbus.Bus
+    face: Face
+    revision: u32
+    register_serial: u32
+    hosted: bool
+    answered: bool
+    picks: Vec<i32>
+}
+
+struct Row {
+    id: i32
+    label: str
+    enabled: bool
+    separator: bool
+    children: Vec<i32>
+}
+
+fn text(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.text(value) }
+
+fn flag(on: bool) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.Value.Bool(on) }
+
+fn number(n: i32) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.Value.Int32(n) }
+
+fn entry(key: str, value: blib_linux_desk.dbus.Value) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.entry(key, value) }
+
+fn own_name() -> str needs { std.sys.Process } { "org.kde.StatusNotifierItem-${std.sys.Process.pid()}-1" }
+
+fn rows(face: Face) -> Vec<Row> {
+    let out: Vec<Row> = []
+    let top: Vec<i32> = [item.id for item in face.menu]
+    out.push(Row { id: 0, label: "", enabled: true, separator: false, children: top })
+    for item in face.menu {
+        let below: Vec<i32> = [child.id for child in item.children]
+        out.push(Row { id: item.id, label: item.label.clone(), enabled: item.enabled, separator: item.separator, children: below })
+        for child in item.children {
+            out.push(Row { id: child.id, label: child.label.clone(), enabled: child.enabled, separator: child.separator, children: [] })
+        }
+    }
+    out
+}
+
+fn check(face: Face) fails { blib_linux_desk.Trouble } {
+    let all = rows(face)
+    if all.len() > ITEMS_MAX + 1 { fail blib_linux_desk.Trouble.Refused { why: "a tray menu with too many items" } }
+    let seen: Set<i32> = Set.new()
+    for row in all {
+        if row.label.len > LABEL_MAX_BYTES { fail blib_linux_desk.Trouble.Refused { why: "a tray label that is too long" } }
+        if seen.contains(row.id) { fail blib_linux_desk.Trouble.Refused { why: "two tray items with one id" } }
+        seen.insert(row.id)
+    }
+    for row in all {
+        if row.id < 0 { fail blib_linux_desk.Trouble.Refused { why: "a tray item id below zero" } }
+    }
+    if face.icons.len() > ICONS_MAX { fail blib_linux_desk.Trouble.Refused { why: "too many tray icon sizes" } }
+    for icon in face.icons {
+        if icon.side == 0 || icon.side > SIDE_MAX || icon.argb.len() != icon.side.to_u64() * icon.side.to_u64() * 4 {
+            fail blib_linux_desk.Trouble.Refused { why: "a tray icon of the wrong size" }
+        }
+    }
+}
+
+fn pictures(icons: [Icon]) -> blib_linux_desk.dbus.Value {
+    let items: Vec<blib_linux_desk.dbus.Value> = []
+    for icon in icons {
+        let side = icon.side.to_i32()
+        items.push(blib_linux_desk.dbus.Value.Struct([number(side), number(side), blib_linux_desk.dbus.Value.Bytes(icon.argb.clone())]))
+    }
+    blib_linux_desk.dbus.Value.Array { of: "(iiay)", items }
+}
+
+fn status_word(face: Face) -> str { if face.attention { "NeedsAttention" } else { "Active" } }
+
+fn item_properties(face: Face) -> Vec<blib_linux_desk.dbus.Value> {
+    let none: Vec<Icon> = []
+    [
+        entry("Category", text("ApplicationStatus")),
+        entry("Id", text(face.name)),
+        entry("Title", text(face.title)),
+        entry("Status", text(status_word(face))),
+        entry("WindowId", number(0)),
+        entry("IconName", text("")),
+        entry("IconThemePath", text("")),
+        entry("IconPixmap", pictures(face.icons.view_of())),
+        entry("OverlayIconName", text("")),
+        entry("OverlayIconPixmap", pictures(none.view_of())),
+        entry("AttentionIconName", text("")),
+        entry("AttentionIconPixmap", pictures(face.icons.view_of())),
+        entry("AttentionMovieName", text("")),
+        entry("ToolTip", blib_linux_desk.dbus.Value.Struct([text(""), pictures(none.view_of()), text(face.title), text(face.state)])),
+        entry("ItemIsMenu", flag(false)),
+        entry("Menu", blib_linux_desk.dbus.path(MENU_PATH)),
+    ]
+}
+
+fn menu_properties(face: Face) -> Vec<blib_linux_desk.dbus.Value> {
+    [
+        entry("Version", blib_linux_desk.dbus.Value.Uint32(3)),
+        entry("TextDirection", text("ltr")),
+        entry("Status", text(if face.attention { "notice" } else { "normal" })),
+        entry("IconThemePath", blib_linux_desk.dbus.Value.Array { of: "s", items: [] }),
+    ]
+}
+
+fn row_properties(row: Row) -> Vec<blib_linux_desk.dbus.Value> {
+    if row.id == 0 { return [entry("children-display", text("submenu"))] }
+    if row.separator { return [entry("type", text("separator")), entry("visible", flag(true))] }
+    let out: Vec<blib_linux_desk.dbus.Value> = [
+        entry("label", text(row.label.replace("_", "__"))),
+        entry("enabled", flag(row.enabled)),
+        entry("visible", flag(true)),
+    ]
+    if row.children.len() > 0 { out.push(entry("children-display", text("submenu"))) }
+    out
+}
+
+fn find(all: [Row], id: i64) -> Option<u64> {
+    for i in 0..all.len() {
+        if all[i].id.to_i64() == id { return .Some(i) }
+    }
+    .None
+}
+
+fn layout(all: [Row], at: u64, depth: i64, levels: u64) -> blib_linux_desk.dbus.Value {
+    let children: Vec<blib_linux_desk.dbus.Value> = []
+    if depth != 0 && levels < 3 {
+        for child in all[at].children {
+            if find(all, child.to_i64()) is .Some(below) {
+                children.push(blib_linux_desk.dbus.variant(layout(all, below, depth - 1, levels + 1)))
+            }
+        }
+    }
+    blib_linux_desk.dbus.Value.Struct([
+        number(all[at].id),
+        blib_linux_desk.dbus.dict(row_properties(all[at])),
+        blib_linux_desk.dbus.Value.Array { of: "v", items: children },
+    ])
+}
+
+fn choose(mut t: Tray, id: i64, event: str) {
+    if event != "clicked" || id <= 0 { return }
+    let all = rows(t.face)
+    let .Some(at) = find(all.view_of(), id) else { return }
+    if !all[at].enabled || all[at].separator || all[at].children.len() > 0 { return }
+    if t.picks.len() < PICKS_MAX { t.picks.push(all[at].id) }
+}
+
+fn pick(move all: Vec<blib_linux_desk.dbus.Value>, name: str) -> Option<blib_linux_desk.dbus.Value> {
+    blib_linux_desk.dbus.dict(move all).lookup(name)
+}
+
+fn properties_call(mut t: Tray, m: blib_linux_desk.dbus.Message, move all: Vec<blib_linux_desk.dbus.Value>) needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    if m.member == "GetAll" {
+        t.bus.reply(m, [blib_linux_desk.dbus.dict(move all)])?
+    } else if m.member == "Get" {
+        let wanted = m.arg(1).as_text()
+        match pick(move all, wanted) {
+            .Some(found) => t.bus.reply(m, [found])?
+            .None => t.bus.reply_error(m, "org.freedesktop.DBus.Error.InvalidArgs", "no such property")?
+        }
+    } else {
+        t.bus.reply_error(m, "org.freedesktop.DBus.Error.PropertyReadOnly", "read only")?
+    }
+}
+
+fn method_xml(name: str, inputs: str, outputs: str) -> str {
+    let out = "<method name=\"$name\">"
+    for code in inputs.split(" ") {
+        if code.len > 0 { out.push("<arg type=\"$code\" direction=\"in\"/>") }
+    }
+    for code in outputs.split(" ") {
+        if code.len > 0 { out.push("<arg type=\"$code\" direction=\"out\"/>") }
+    }
+    out.push("</method>")
+    out
+}
+
+fn properties_xml(all: Vec<blib_linux_desk.dbus.Value>) -> str {
+    let out = ""
+    for one in all {
+        if one is .Pair { key, value } {
+            let name = key.view().as_text()
+            let kind = match value.view() {
+                .Variant(inner) => inner.view().signature()
+                _ => "v"
+            }
+            out.push("<property name=\"$name\" type=\"$kind\" access=\"read\"/>")
+        }
+    }
+    out
+}
+
+fn item_xml(face: Face) -> str {
+    let out = "<node><interface name=\"$ITEM_IFACE\">"
+    out.push(properties_xml(item_properties(face)))
+    out.push(method_xml("Activate", "i i", ""))
+    out.push(method_xml("SecondaryActivate", "i i", ""))
+    out.push(method_xml("ContextMenu", "i i", ""))
+    out.push(method_xml("Scroll", "i s", ""))
+    out.push("<signal name=\"NewTitle\"/><signal name=\"NewIcon\"/><signal name=\"NewAttentionIcon\"/><signal name=\"NewToolTip\"/>")
+    out.push("<signal name=\"NewStatus\"><arg type=\"s\"/></signal></interface></node>")
+    out
+}
+
+fn menu_xml(face: Face) -> str {
+    let out = "<node><interface name=\"$MENU_IFACE\">"
+    out.push(properties_xml(menu_properties(face)))
+    out.push(method_xml("GetLayout", "i i as", "u (ia{sv}av)"))
+    out.push(method_xml("GetGroupProperties", "ai as", "a(ia{sv})"))
+    out.push(method_xml("GetProperty", "i s", "v"))
+    out.push(method_xml("Event", "i s v u", ""))
+    out.push(method_xml("EventGroup", "a(isvu)", "ai"))
+    out.push(method_xml("AboutToShow", "i", "b"))
+    out.push(method_xml("AboutToShowGroup", "ai", "ai ai"))
+    out.push("<signal name=\"LayoutUpdated\"><arg type=\"u\"/><arg type=\"i\"/></signal></interface></node>")
+    out
+}
+
+fn item_call(mut t: Tray, m: blib_linux_desk.dbus.Message) needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    if m.member == "Activate" || m.member == "SecondaryActivate" {
+        t.bus.reply(m, [])?
+        if t.face.activate > 0 && t.picks.len() < PICKS_MAX { t.picks.push(t.face.activate) }
+    } else if m.member == "ContextMenu" || m.member == "Scroll" || m.member == "ProvideXdgActivationToken" {
+        t.bus.reply(m, [])?
+    } else {
+        t.bus.reply_error(m, "org.freedesktop.DBus.Error.UnknownMethod", "not offered")?
+    }
+}
+
+fn integers(values: [i32]) -> blib_linux_desk.dbus.Value {
+    blib_linux_desk.dbus.Value.Array { of: "i", items: [number(value) for value in values] }
+}
+
+fn menu_call(mut t: Tray, m: blib_linux_desk.dbus.Message) needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    let all = rows(t.face)
+    let none: Vec<i32> = []
+    if m.member == "GetLayout" {
+        match find(all.view_of(), m.arg(0).as_number()) {
+            .Some(at) => {
+                let depth = m.arg(1).as_number()
+                let deep = if depth < 0 { 3 } else { depth }
+                t.bus.reply(m, [blib_linux_desk.dbus.Value.Uint32(t.revision), layout(all.view_of(), at, deep, 0)])?
+            }
+            .None => t.bus.reply_error(m, "org.freedesktop.DBus.Error.InvalidArgs", "no such item")?
+        }
+    } else if m.member == "GetGroupProperties" {
+        let wanted: Vec<u64> = []
+        for value in m.arg(0).items() {
+            if find(all.view_of(), value.as_number()) is .Some(at) {
+                if wanted.len() <= ITEMS_MAX { wanted.push(at) }
+            }
+        }
+        if wanted.is_empty() {
+            for i in 0..all.len() { wanted.push(i) }
+        }
+        let out: Vec<blib_linux_desk.dbus.Value> = []
+        for at in wanted {
+            out.push(blib_linux_desk.dbus.Value.Struct([number(all[at].id), blib_linux_desk.dbus.dict(row_properties(all[at]))]))
+        }
+        t.bus.reply(m, [blib_linux_desk.dbus.Value.Array { of: "(ia{sv})", items: out }])?
+    } else if m.member == "GetProperty" {
+        let found: Option<blib_linux_desk.dbus.Value> = match find(all.view_of(), m.arg(0).as_number()) {
+            .Some(at) => pick(row_properties(all[at]), m.arg(1).as_text())
+            .None => .None
+        }
+        match found {
+            .Some(value) => t.bus.reply(m, [value])?
+            .None => t.bus.reply_error(m, "org.freedesktop.DBus.Error.InvalidArgs", "no such property")?
+        }
+    } else if m.member == "Event" {
+        t.bus.reply(m, [])?
+        choose(mut t, m.arg(0).as_number(), m.arg(1).as_text())
+    } else if m.member == "EventGroup" {
+        t.bus.reply(m, [integers(none.view_of())])?
+        for event in m.arg(0).items() {
+            let parts = event.items()
+            if parts.len() < 2 { continue }
+            choose(mut t, parts[0].as_number(), parts[1].as_text())
+        }
+    } else if m.member == "AboutToShow" {
+        t.bus.reply(m, [flag(false)])?
+    } else if m.member == "AboutToShowGroup" {
+        t.bus.reply(m, [integers(none.view_of()), integers(none.view_of())])?
+    } else {
+        t.bus.reply_error(m, "org.freedesktop.DBus.Error.UnknownMethod", "not offered")?
+    }
+}
+
+fn register(mut t: Tray) needs { std.sys.Net, std.sys.Poll, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    let message = blib_linux_desk.dbus.method(destination: WATCHER, path: WATCHER_PATH, interface: WATCHER, member: "RegisterStatusNotifierItem").with(text(own_name()))
+    t.answered = false
+    t.register_serial = t.bus.send(message)?
+}
+
+fn dispatch(mut t: Tray, m: blib_linux_desk.dbus.Message) needs { std.sys.Net, std.sys.Poll, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    if t.bus.answer_peer(m)? { return }
+    if m.kind == blib_linux_desk.dbus.RETURN || m.kind == blib_linux_desk.dbus.ERROR {
+        if m.reply_serial == t.register_serial {
+            t.answered = true
+            t.hosted = m.kind == blib_linux_desk.dbus.RETURN
+        }
+        return
+    }
+    if m.kind == blib_linux_desk.dbus.SIGNAL {
+        if m.sender == blib_linux_desk.dbus.DAEMON && m.member == "NameOwnerChanged" && m.arg(0).as_text() == WATCHER {
+            if m.arg(2).as_text().len > 0 { register(mut t)? } else { t.hosted = false }
+        }
+        return
+    }
+    if m.path != ITEM_PATH && m.path != MENU_PATH {
+        t.bus.reply_error(m, "org.freedesktop.DBus.Error.UnknownObject", "not offered")?
+        return
+    }
+    let item = m.path == ITEM_PATH
+    if m.interface == INTROSPECT_IFACE {
+        let xml = if item { item_xml(t.face) } else { menu_xml(t.face) }
+        t.bus.reply(m, [text(xml)])?
+    } else if m.interface == PROPERTIES_IFACE {
+        let all = if item { item_properties(t.face) } else { menu_properties(t.face) }
+        properties_call(mut t, m, all)?
+    } else if item {
+        item_call(mut t, m)?
+    } else {
+        menu_call(mut t, m)?
+    }
+}
+
+fn pump(mut t: Tray) needs { std.sys.Net, std.sys.Poll, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    for _ in 0..TURN_MESSAGES {
+        let got = t.bus.pending()?
+        match move got {
+            .Some(m) => dispatch(mut t, m)?
+            .None => return
+        }
+    }
+}
+
+fn settle(mut t: Tray, wait_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    let rule = "type='signal',sender='${blib_linux_desk.dbus.DAEMON}',member='NameOwnerChanged',arg0='$WATCHER'"
+    t.bus.subscribe(rule)?
+    let claim = blib_linux_desk.dbus.daemon("RequestName").with(text(own_name())).with(blib_linux_desk.dbus.Value.Uint32(4))
+    let _ = t.bus.invoke(claim, wait_ns)?
+    register(mut t)?
+    let began = std.sys.Clock.now()
+    loop {
+        pump(mut t)?
+        if t.answered { return }
+        let spent = std.sys.Clock.now() - began
+        if spent >= wait_ns { return }
+        let _ = blib_linux_desk.dbus.wait_readable(t.bus.raw_fd(), std.num.min(wait_ns - spent, 100_000_000))?
+    }
+}
+
+pub fn show(address: str, move face: Face, wait_ns: u64) -> Tray needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    check(face)?
+    let bus = blib_linux_desk.dbus.connect(address, wait_ns)?
+    let tray = Tray { bus: move bus, face: move face, revision: 1, register_serial: 0, hosted: false, answered: false, picks: [] }
+    let ready = try settle(mut tray, wait_ns)
+    match ready {
+        .Ok(_) => move tray
+        .Err(e) => {
+            tray.close()
+            fail e
+        }
+    }
+}
+
+pub fn Tray.change(mut t: Tray, move face: Face) needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    check(face)?
+    t.face = move face
+    t.revision += 1
+    for member in ["NewTitle", "NewIcon", "NewAttentionIcon", "NewToolTip"] {
+        t.bus.tell(blib_linux_desk.dbus.signal(ITEM_PATH, ITEM_IFACE, member))?
+    }
+    t.bus.tell(blib_linux_desk.dbus.signal(ITEM_PATH, ITEM_IFACE, "NewStatus").with(text(status_word(t.face))))?
+    let updated = blib_linux_desk.dbus.signal(MENU_PATH, MENU_IFACE, "LayoutUpdated").with(blib_linux_desk.dbus.Value.Uint32(t.revision)).with(number(0))
+    t.bus.tell(updated)?
+}
+
+pub fn Tray.turn(mut t: Tray) -> Vec<i32> needs { std.sys.Net, std.sys.Poll, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    pump(mut t)?
+    std.mem.take(mut t.picks)
+}
+
+pub fn Tray.hosted(t: Tray) -> bool { t.hosted }
+
+pub fn Tray.wake_fd(t: Tray) -> i32 { t.bus.raw_fd() }
+
+pub fn Tray.close(move t: Tray) needs { std.sys.Net } {
+    let Tray { bus, .. } = move t
+    bus.close()
+}

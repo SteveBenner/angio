@@ -1,0 +1,66 @@
+namespace shunt.engine
+
+pub const LONG_NS: u64 = 3_600_000_000_000
+const MS_NS: u64 = 1_000_000
+
+pub struct Bell { stirs: std.sync.Channel<bool> }
+
+pub fn new_bell() -> Bell { Bell { stirs: std.sync.Channel.new<bool>(1) } }
+
+pub fn Bell.ring(b: Bell) { let _sent = b.stirs.try_send(true) }
+
+pub fn Bell.rest(b: Bell, wait_ns: u64) {
+    if wait_ns >= LONG_NS {
+        let _heard = try b.stirs.recv()
+    } else if wait_ns > 0 {
+        let _heard = b.stirs.recv_timeout(wait_ns)
+    } else {
+        let _heard = b.stirs.try_recv()
+    }
+}
+
+pub fn Bell.shut(move b: Bell) {
+    let Bell { stirs } = move b
+    stirs.release()
+}
+
+pub struct Bells {
+    pub house: Bell
+    pub pulse: Bell
+    pub link: Bell
+    pub door: Bell
+    pub first: Bell
+    pub second: Bell
+    pub third: Bell
+}
+
+pub fn new_bells() -> Bells {
+    Bells { house: new_bell(), pulse: new_bell(), link: new_bell(), door: new_bell(), first: new_bell(), second: new_bell(), third: new_bell() }
+}
+
+pub fn Bells.ring(b: Bells) {
+    b.house.ring()
+    b.pulse.ring()
+    b.link.ring()
+    b.first.ring()
+    b.second.ring()
+    b.third.ring()
+}
+
+pub fn Bells.shut(move b: Bells) {
+    let Bells { house, pulse, link, door, first, second, third } = move b
+    house.shut()
+    pulse.shut()
+    link.shut()
+    door.shut()
+    first.shut()
+    second.shut()
+    third.shut()
+}
+
+pub fn wait_ns_until(at_ms: i64, now_ms: i64) -> u64 {
+    if at_ms <= now_ms { return 0 }
+    std.num.min((at_ms - now_ms).to_u64(), LONG_NS / MS_NS) * MS_NS
+}
+
+pub fn sooner(a: u64, b: u64) -> u64 { std.num.min(a, b) }

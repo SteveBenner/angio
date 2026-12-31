@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Shunt
+GenericName=Clipboard manager
+Exec=shunt
+Icon=io.github.SteveBenner.Shunt
+Terminal=false
+StartupWMClass=shunt
+Categories=Utility;
+Keywords=clipboard;copy;paste;history;

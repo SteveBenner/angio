@@ -1,0 +1,5 @@
+Package {
+    name: "blib_linux_desk"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Net, .Process]
+}

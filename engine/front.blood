@@ -1,0 +1,79 @@
+namespace shunt.host
+
+pub const APP_ID: str = "io.github.SteveBenner.Shunt"
+pub const PANEL_TITLE: str = "Shunt"
+pub const SETTINGS_TITLE: str = "Shunt Settings"
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Keys { Ready, Custom, Refused, Missing }
+
+@derive(std.Eq, std.Show)
+pub enum Signal {
+    Nothing
+    Pressed { held: bool }
+    Released
+    Rekeyed { keys: str }
+    Struck { keys: str }
+    Chosen { choice: shunt.tray_app.Choice }
+    Dark { on: bool }
+    Reduced { on: bool }
+    Bound { keys: Keys }
+}
+
+pub shareable service Front {
+    fn keep_tray(hear: (Signal) -> bool)
+    fn keep_keys(hear: (Signal) -> bool)
+    fn keep_look(hear: (Signal) -> bool)
+    fn keep_ear(hear: (Signal) -> bool)
+    fn hear_keys(on: bool)
+    fn holder(keys: str) -> Option<str>
+    fn turn() -> Vec<Signal>
+    fn turn_ms() -> Option<i64>
+    fn mood(mood: shunt.tray_app.Mood)
+    fn keys(spoken: str)
+    fn dress(title: str, bare: bool) -> bool
+    fn take_keyboard(title: str)
+    fn open_file(path: str) fails { shunt.Trouble }
+    fn own_name() -> str
+    fn leave()
+}
+
+pub struct Pulse {
+    pub serial: u64
+    pub ready: bool
+    pub first_start: bool
+    pub paused: bool
+    pub agents_see_all: bool
+    pub deaf: bool
+    pub shortcut: str
+    pub nameless: bool
+    pub percent: u64
+    pub too_large: Option<u64>
+    pub limit: u64
+    pub offers_reader: bool = false
+}
+
+pub fn pulse_of(c: shunt.engine.Core) -> Pulse needs { std.sys.Clock } {
+    let serial = c.serial.load(.Acquire)
+    let deaf = c.deaf.load(.Acquire)
+    let at_ms = shunt.engine.now_ms()
+    let opened = c.shop.with { shop => !shop.stores.is_empty() }
+    c.state.with { s =>
+        let too_large: Option<u64> = if s.trouble is .Some(.TooLarge { bytes }) { .Some(bytes) } else { .None }
+        let limit = if s.settings.cap_bytes is .Some(cap) { std.num.min(shunt.CLIP_MAX_BYTES, cap / 2) } else { shunt.CLIP_MAX_BYTES }
+        Pulse {
+            serial,
+            ready: opened || s.trouble.is_some(),
+            first_start: s.first_start,
+            paused: if s.paused_until_ms is .Some(end) { at_ms < end } else { false },
+            agents_see_all: s.settings.agents_see_all,
+            deaf,
+            shortcut: s.settings.shortcut.clone(),
+            nameless: s.settings.device_name.is_empty(),
+            percent: shunt.window.settings_percent(s.usage.bytes, s.settings.cap_bytes),
+            too_large,
+            limit,
+            offers_reader: !s.first_start && !s.can_read && s.reader.step == .Missing && s.settings.read_images && !s.settings.reader_asked,
+        }
+    }
+}

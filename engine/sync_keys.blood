@@ -1,0 +1,591 @@
+namespace shunt.engine
+
+const LINK_NAME: str = "link"
+const OPEN_MAX: u64 = 4
+const INTROS_MAX: u64 = 64
+const WINNERS_MAX: u64 = 256
+
+@derive(std.Json)
+struct LinkPin {
+    id: str
+    public: str
+    removed: bool = false
+    name: str = ""
+    platform: str = ""
+}
+
+@derive(std.Json)
+struct LinkOpen {
+    code: str
+    device: str
+    until_ms: i64
+}
+
+@derive(std.Json)
+struct LinkPending {
+    epoch: u32
+    key: str
+    removed: str
+    store: str
+    also: Vec<str>
+    text: str
+}
+
+@derive(std.Json)
+struct LinkEntry {
+    schema: u32
+    vault: str
+    address: str
+    token: str
+    id: str
+    pinned: Vec<LinkPin>
+    invited: Vec<str> = []
+    open: Vec<LinkOpen> = []
+    pending: Option<LinkPending> = .None
+}
+
+@derive(std.Json)
+struct RevokeText {
+    removed: str
+    epoch: u32
+    sender: str
+    winner: str
+    changes: Vec<shunt.EpochChange>
+}
+
+@derive(std.Json)
+struct IntroText {
+    intros: Vec<shunt.Introduction>
+}
+
+@derive(std.Json)
+struct Announce {
+    relay: str
+    name: str
+    platform: str
+    public: str
+    left: bool
+}
+
+@derive(Copy)
+struct Heeded {
+    pinned: bool = false
+    held: bool = false
+}
+
+fn link_folder(c: Core) -> str { "${c.setup.folder}/relay" }
+
+fn prepare_link_folder(c: Core) needs { std.sys.Fs } {
+    let folder = link_folder(c)
+    if !there(c.setup.folder) { return }
+    if !there(folder) { let _made = try std.sys.Fs.create_dir_mode(folder, 0o700u32) }
+    if (try std.sys.Fs.list(folder)) is .Ok(entries) {
+        for entry in entries {
+            if entry.name.starts_with("relay-") { let _gone = try std.sys.Fs.remove("$folder/${entry.name}") }
+        }
+    }
+}
+
+fn link_load() -> Option<LinkEntry> needs { shunt.Keyring } fails { shunt.Trouble } {
+    let .Some(data) = shunt.Keyring.load(LINK_NAME)? else { return .None }
+    let .Some(text) = (try std.text.from_utf8_slice(data.view_of())).ok() else { fail broken("the relay entry is not readable") }
+    let .Some(entry) = (try std.json.decode<LinkEntry>(text)).ok() else { fail broken("the relay entry is not readable") }
+    if entry.schema != 1 { fail broken("the relay entry is from another version") }
+    .Some(entry.clone())
+}
+
+fn link_save(entry: LinkEntry) needs { shunt.Keyring } fails { shunt.Trouble } {
+    let data = std.bytes.of_str(std.json.encode(entry))
+    shunt.Keyring.save(LINK_NAME, data.view_of())?
+}
+
+fn keep_link(mut lane: SyncLane, move entry: LinkEntry) needs { shunt.Keyring } fails { shunt.Trouble } {
+    link_save(entry)?
+    lane.link = .Some(move entry)
+}
+
+fn link_of(lane: SyncLane) -> LinkEntry fails { shunt.Trouble } {
+    let .Some(entry) = lane.link else { fail .Away { what: "no relay" } }
+    entry.clone()
+}
+
+fn vault_now() -> VaultEntry needs { shunt.Keyring } fails { shunt.Trouble } {
+    let .Some(data) = shunt.Keyring.load(VAULT_NAME)? else { fail .Missing { what: "the keyring entry" } }
+    read_entry(data)?
+}
+
+fn own_keys() -> shunt.DeviceKeys needs { shunt.Keyring } fails { shunt.Trouble } {
+    let entry = vault_now()?
+    shunt.DeviceKeys { secret: unhex(entry.secret)?, public: unhex(entry.public)? }
+}
+
+fn pins_of(entry: LinkEntry) -> Vec<shunt.Pinned> fails { shunt.Trouble } {
+    let out: Vec<shunt.Pinned> = []
+    for p in entry.pinned { out.push(shunt.Pinned { id: p.id.clone(), public: unhex(p.public)?, removed: p.removed }) }
+    out
+}
+
+fn keep_pins(mut entry: LinkEntry, pins: Vec<shunt.Pinned>) {
+    for pin in pins {
+        let known = false
+        for i in 0..entry.pinned.len() {
+            if entry.pinned[i].id != pin.id { continue }
+            known = true
+            entry.pinned[i].removed = pin.removed
+        }
+        if !known { entry.pinned.push(LinkPin { id: pin.id.clone(), public: std.enc.hex_str(pin.public.view_of()), removed: pin.removed }) }
+    }
+}
+
+fn live_key(entry: LinkEntry, id: str) -> str {
+    for p in entry.pinned {
+        if p.id == id && !p.removed { return p.public.clone() }
+    }
+    ""
+}
+
+fn mark_removed(mut entry: LinkEntry, ids: Vec<str>) {
+    for id in ids {
+        if id == entry.id { continue }
+        let known = false
+        for i in 0..entry.pinned.len() {
+            if entry.pinned[i].id != id { continue }
+            known = true
+            entry.pinned[i].removed = true
+        }
+        if !known { entry.pinned.push(LinkPin { id: id.clone(), public: "", removed: true }) }
+    }
+}
+
+fn told_held(mut shop: Shop, act: shunt.Act, id: str, text: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].tell(act, id, text, at_ms)?
+}
+
+fn told(c: Core, act: shunt.Act, id: str, text: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let at_ms = now_ms()
+    c.shop.with { mut shop => told_held(mut shop, act, id, text, at_ms)? }
+    c.changed()
+}
+
+fn store_id_of(c: Core, relay: str) -> str {
+    let said = c.shop.with { shop => announced_held(shop) }
+    for a in said {
+        if a.said.relay == relay { return a.store.clone() }
+    }
+    relay.clone()
+}
+
+fn introduce_on(c: Core, lane: SyncLane, sender: str, device: str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    let public = live_key(entry, device)
+    if public.is_empty() { return }
+    let own = own_keys()?
+    let key = unhex(public)?
+    let intros: Vec<shunt.Introduction> = []
+    for other in entry.invited {
+        if other == sender || other == device || other == entry.id { continue }
+        let theirs = live_key(entry, other)
+        if theirs.is_empty() { continue }
+        let recipient = unhex(theirs)?
+        intros.push(shunt.introduce_seal(entry.vault, entry.id, own, other, recipient.view_of(), device, key.view_of())?)
+    }
+    if intros.is_empty() { return }
+    told(c, .Device, store_id_of(c, device), std.json.encode(IntroText { intros }))?
+}
+
+fn met(c: Core, mut lane: SyncLane, intro: shunt.Introduction) -> bool needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    if intro.recipient != entry.id { return false }
+    let own = own_keys()?
+    let pins = pins_of(entry)?
+    match try shunt.introduce_accept(intro, entry.vault, entry.id, own, mut pins) {
+        .Ok(new) => {
+            if !new { return false }
+            keep_pins(mut entry, pins)
+            keep_link(mut lane, move entry)?
+            introduce_on(c, lane, intro.sender, intro.device)?
+            true
+        }
+        .Err(e) => {
+            if e is .Missing { .. } {
+                let text = std.json.encode(intro)
+                let held = false
+                for waiting in lane.note.intros {
+                    if waiting == text { held = true }
+                }
+                if !held && lane.note.intros.len() < INTROS_MAX { lane.note.intros.push(text) }
+            }
+            false
+        }
+    }
+}
+
+fn met_again(c: Core, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let rounds: u64 = 0
+    let more = true
+    while more && rounds < INTROS_MAX {
+        rounds += 1
+        more = false
+        let waiting: Vec<str> = []
+        for text in lane.note.intros { waiting.push(text.clone()) }
+        lane.note.intros = []
+        for text in waiting {
+            if (try std.json.decode<shunt.Introduction>(text)) is .Ok(intro) {
+                if met(c, mut lane, intro)? { more = true }
+            }
+        }
+    }
+}
+
+fn winner_of(lane: SyncLane, epoch: u32) -> str {
+    for w in lane.note.winners {
+        if w.epoch == epoch { return w.sender.clone() }
+    }
+    ""
+}
+
+fn won(mut lane: SyncLane, epoch: u32, sender: str) {
+    if !winner_of(lane, epoch).is_empty() { return }
+    lane.note.winners.push(Winner { epoch, sender: sender.clone() })
+    if lane.note.winners.len() > WINNERS_MAX { let _old = try lane.note.winners.remove(0) }
+}
+
+fn run_out(mut entry: LinkEntry) {
+    for i in 0..entry.open.len() { entry.open[i].until_ms = 0 }
+}
+
+fn all_removed(said: RevokeText) -> Vec<str> {
+    let out: Vec<str> = [said.removed.clone()]
+    if said.changes.len() > 0 {
+        for id in said.changes[0].removed {
+            if id != said.removed { out.push(id.clone()) }
+        }
+    }
+    out
+}
+
+fn recovery_held(mut shop: Shop, epoch: u32, key: Vec<u8>, sealed: Vec<u8>) needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].set_recovery(sealed.view_of())?
+    if shop.stores[0].keys.newest() < epoch { shop.stores[0].add_epoch(epoch, key.view_of())? }
+}
+
+fn learn_key(c: Core, mut lane: SyncLane, move entry: LinkEntry, epoch: u32, key: Vec<u8>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let vault = vault_now()?
+    let held = false
+    for line in vault.epochs {
+        if line.n == epoch { held = true }
+    }
+    if !held {
+        vault.epochs.push(EpochLine { n: epoch, key: std.enc.hex_str(key.view_of()) })
+        saved(vault)?
+    }
+    keep_link(mut lane, move entry)?
+    let sealed = seal_recovery(vault.vault, vault.epochs, vault.recovery)?
+    c.shop.with { mut shop => recovery_held(mut shop, epoch, key, sealed)? }
+    note(c, "new key", "")
+}
+
+fn pass_key_on(c: Core, lane: SyncLane, said: RevokeText, removed_store: str, key: Vec<u8>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    let own = own_keys()?
+    let gone = all_removed(said)
+    let changes: Vec<shunt.EpochChange> = []
+    for other in entry.invited {
+        if other == entry.id || other == said.sender || gone.contains(other) { continue }
+        let served = false
+        for change in said.changes {
+            if change.recipient == other { served = true }
+        }
+        let public = live_key(entry, other)
+        if served || public.is_empty() { continue }
+        let recipient = unhex(public)?
+        let without: Vec<str> = []
+        for id in gone {
+            if id != entry.id && id != other { without.push(id.clone()) }
+        }
+        changes.push(shunt.epoch_seal(key.view_of(), said.epoch.to_u64(), entry.vault, entry.id, own, other, recipient.view_of(), without.view_of())?)
+    }
+    if changes.is_empty() { return }
+    let text = std.json.encode(RevokeText { removed: said.removed.clone(), epoch: said.epoch, sender: entry.id.clone(), winner: said.sender.clone(), changes })
+    told(c, .Revoke, removed_store, text)?
+}
+
+fn taken_key(c: Core, mut lane: SyncLane, said: RevokeText, removed_store: str, current: u32) -> Heeded needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    let mine: Option<u64> = .None
+    for i in 0..said.changes.len() {
+        if said.changes[i].recipient == entry.id { mine = .Some(i) }
+    }
+    let .Some(at) = mine else { return Heeded {} }
+    let own = own_keys()?
+    let pins = pins_of(entry)?
+    let key: Vec<u8> = []
+    match try shunt.epoch_accept(said.changes[at], entry.vault, entry.id, own, current.to_u64(), mut pins) {
+        .Ok(found) => { key = found.clone() }
+        .Err(e) => return Heeded { held: e is .Missing { .. } }
+    }
+    keep_pins(mut entry, pins)
+    let lost: Option<LinkPending> = .None
+    if entry.pending is .Some(pending) {
+        if pending.epoch <= said.epoch { lost = .Some(pending.clone()) }
+    }
+    entry.pending = .None
+    run_out(mut entry)
+    keep_link(mut lane, entry.clone())?
+    if said.winner.is_empty() { pass_key_on(c, lane, said, removed_store, key)? }
+    learn_key(c, mut lane, move entry, said.epoch, key)?
+    if lost is .Some(pending) {
+        if !all_removed(said).contains(pending.removed) { rotate(c, mut lane, pending.removed, pending.store)? }
+    }
+    Heeded {}
+}
+
+fn revoke_heard(c: Core, mut lane: SyncLane, removed_store: str, said: RevokeText) -> Heeded needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    let current = named(c)?.newest
+    let winner = winner_of(lane, said.epoch)
+    if said.winner.is_empty() {
+        if !winner.is_empty() && winner != said.sender {
+            mark_removed(mut entry, [said.removed.clone()])
+            keep_link(mut lane, move entry)?
+            return Heeded {}
+        }
+        if said.epoch <= current {
+            won(mut lane, said.epoch, said.sender)
+            if said.sender == entry.id {
+                if entry.pending is .Some(pending) { if pending.epoch == said.epoch { entry.pending = .None } }
+            }
+            mark_removed(mut entry, all_removed(said))
+            keep_link(mut lane, move entry)?
+            return Heeded {}
+        }
+        if said.epoch != current + 1u32 { return Heeded { held: true } }
+        if said.sender == entry.id {
+            let .Some(pending) = entry.pending else { return Heeded {} }
+            if pending.epoch != said.epoch { return Heeded {} }
+            won(mut lane, said.epoch, said.sender)
+            let key = unhex(pending.key)?
+            mark_removed(mut entry, pending.also)
+            entry.pending = .None
+            run_out(mut entry)
+            learn_key(c, mut lane, move entry, said.epoch, key)?
+            return Heeded {}
+        }
+        if live_key(entry, said.sender).is_empty() {
+            let gone = false
+            for p in entry.pinned {
+                if p.id == said.sender && p.removed { gone = true }
+            }
+            return Heeded { held: !gone }
+        }
+        won(mut lane, said.epoch, said.sender)
+        let found = taken_key(c, mut lane, said, removed_store, current)?
+        let after = link_of(lane)?
+        mark_removed(mut after, all_removed(said))
+        keep_link(mut lane, move after)?
+        return found
+    }
+    if winner != said.winner || said.epoch != current + 1u32 { return Heeded {} }
+    taken_key(c, mut lane, said, removed_store, current)?
+}
+
+fn heed(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, heard: Vec<shunt.Change>) -> Heeded needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let out = Heeded {}
+    for change in heard {
+        if change.act == .Device && !change.id.is_empty() {
+            if (try std.json.decode<IntroText>(change.text)) is .Ok(said) {
+                for intro in said.intros {
+                    if met(c, mut lane, intro)? { out.pinned = true }
+                }
+            }
+        }
+        if change.act == .Revoke {
+            if (try std.json.decode<RevokeText>(change.text)) is .Ok(said) {
+                let heeded = revoke_heard(c, mut lane, change.id, said)?
+                if heeded.held { out.held = true }
+            }
+        }
+    }
+    if out.pinned { met_again(c, mut lane)? }
+    out
+}
+
+fn rotate(c: Core, mut lane: SyncLane, removed: str, removed_store: str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    let current = named(c)?.newest
+    let own = own_keys()?
+    let key = random_bytes(32)?
+    let also: Vec<str> = [removed.clone()]
+    let said = c.shop.with { shop => announced_held(shop) }
+    for a in said {
+        if a.said.left && a.said.relay != entry.id && a.said.relay != removed && !live_key(entry, a.said.relay).is_empty() && also.len() < shunt.PAIR_PEERS_MAX { also.push(a.said.relay.clone()) }
+    }
+    let pins = pins_of(entry)?
+    let changes = shunt.epoch_rotate(key.view_of(), entry.vault, entry.id, own, current.to_u64(), also.view_of(), mut pins)?
+    let epoch = current + 1u32
+    let text = std.json.encode(RevokeText { removed: removed.clone(), epoch, sender: entry.id.clone(), winner: "", changes })
+    entry.pending = .Some(LinkPending { epoch, key: std.enc.hex_str(key.view_of()), removed: removed.clone(), store: removed_store.clone(), also, text: text.clone() })
+    keep_link(mut lane, move entry)?
+    told(c, .Revoke, removed_store, text)?
+}
+
+fn revoke_told(shop: Shop, text: str) -> bool {
+    if shop.stores.is_empty() { return true }
+    for record in shop.stores[0].revokes() {
+        if record.2 == text { return true }
+    }
+    false
+}
+
+fn retell_pending(c: Core, lane: SyncLane) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let .Some(entry) = lane.link else { return }
+    let .Some(pending) = entry.pending else { return }
+    if (c.shop.with { shop => revoke_told(shop, pending.text) }) { return }
+    told(c, .Revoke, pending.store, pending.text)?
+}
+
+fn revoked_at_relay(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    match try shunt.link_revoke(config, work, id) {
+        .Ok(made) => made.clone()
+        .Err(e) => {
+            if !(e is .Missing { .. }) { fail e.clone() }
+            let none: Vec<str> = []
+            none
+        }
+    }
+}
+
+fn drop_open(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, device: str) needs { shunt.Keyring, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let _made = revoked_at_relay(config_of(c, lane)?, work, device)?
+    let entry = link_of(lane)?
+    let kept: Vec<LinkOpen> = []
+    for open in entry.open {
+        if open.device != device { kept.push(open.clone()) }
+    }
+    entry.open = kept
+    keep_link(mut lane, move entry)?
+}
+
+fn welcomed(c: Core, mut lane: SyncLane, answer: shunt.PairAnswer) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    let own = own_keys()?
+    let pins = pins_of(entry)?
+    let intros = shunt.introduce_paired(answer, entry.vault, entry.id, own, mut pins)?
+    keep_pins(mut entry, pins)
+    for i in 0..entry.pinned.len() {
+        if entry.pinned[i].id != answer.device { continue }
+        entry.pinned[i].name = answer.name.clone()
+        entry.pinned[i].platform = answer.platform.clone()
+    }
+    entry.invited.push(answer.device.clone())
+    let kept: Vec<LinkOpen> = []
+    for open in entry.open {
+        if open.device != answer.device { kept.push(open.clone()) }
+    }
+    entry.open = kept
+    keep_link(mut lane, move entry)?
+    if intros.len() > 0 { told(c, .Device, answer.device, std.json.encode(IntroText { intros }))? }
+    lane.listed_ms = 0
+    c.state.with { mut s => s.joined = .Some(answer.name.clone()) }
+    c.changed()
+}
+
+fn await_answers(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let .Some(entry) = lane.link else { return }
+    if entry.open.is_empty() { return }
+    let waiting: Vec<LinkOpen> = []
+    for open in entry.open { waiting.push(open.clone()) }
+    for open in waiting {
+        if now_ms() >= open.until_ms {
+            drop_open(c, mut lane, work, open.device)?
+            continue
+        }
+        let invitation = shunt.LinkInvitation { code: open.code.clone(), line: "", device: open.device.clone() }
+        match try shunt.link_answer(config_of(c, lane)?, work, invitation) {
+            .Ok(found) => {
+                if found is .Some(answer) { welcomed(c, mut lane, answer)? }
+            }
+            .Err(e) => {
+                if (e is .Refused { .. } && !refused_token(e)) || e is .Broken { .. } {
+                    note(c, "invitation dropped", trouble_name(e))
+                    drop_open(c, mut lane, work, open.device)?
+                } else {
+                    fail e.clone()
+                }
+            }
+        }
+    }
+}
+
+fn invite(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> str needs { shunt.Keyring, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    if lane.refused { fail .Refused { why: LINK_WORDS } }
+    if entry.pending.is_some() { fail .Away { what: "a key change is on its way. Try again in a moment" } }
+    if entry.open.len() >= OPEN_MAX {
+        drop_open(c, mut lane, work, entry.open[0].device)?
+        entry = link_of(lane)?
+    }
+    let vault = vault_now()?
+    let lines: Vec<(u32, u64)> = []
+    for i in 0..vault.epochs.len() { lines.push((vault.epochs[i].n, i)) }
+    lines.sort_by { a, b => a.0.cmp(b.0) }
+    let keys: Vec<Vec<u8>> = []
+    for line in lines { keys.push(unhex(vault.epochs[line.1].key)?) }
+    let pins = pins_of(entry)?
+    let share = shunt.LinkShare {
+        vault: entry.vault.clone(),
+        inviter: shown_name(c),
+        inviter_device: entry.id.clone(),
+        first_epoch: lines[0].0.to_u64(),
+        keys,
+        devices: shunt.pair_peers(pins.view_of()),
+        removed: shunt.pair_removed(pins.view_of()),
+    }
+    let made = shunt.link_invite(config_of(c, lane)?, work, share)?
+    entry.open.push(LinkOpen { code: made.code.clone(), device: made.device.clone(), until_ms: now_ms() + shunt.PAIR_CODE_MS })
+    keep_link(mut lane, move entry)?
+    made.line.clone()
+}
+
+fn remove_device(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str) -> Vec<shunt.DeviceInfo> needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    if lane.refused { fail .Refused { why: LINK_WORDS } }
+    let relay = id.clone()
+    let said = c.shop.with { shop => announced_held(shop) }
+    for a in said {
+        if a.store == id { relay = a.said.relay.clone() }
+    }
+    if relay == entry.id { fail .Refused { why: "this device is removed by disconnecting it" } }
+    if live_key(entry, relay).is_empty() { fail .Missing { what: "device" } }
+    let store = store_id_of(c, relay)
+    await_answers(c, mut lane, work)?
+    for open in link_of(lane)?.open { drop_open(c, mut lane, work, open.device)? }
+    entry = link_of(lane)?
+    let made = revoked_at_relay(config_of(c, lane)?, work, relay)?
+    let invited: Vec<str> = []
+    for other in entry.invited {
+        if other != relay { invited.push(other.clone()) }
+    }
+    entry.invited = invited
+    keep_link(mut lane, move entry)?
+    drain(c, h, mut lane, work)?
+    if link_of(lane)?.pending.is_some() { fail .Away { what: "an earlier removal is still on its way. Try again in a moment" } }
+    rotate(c, mut lane, relay, store)?
+    let rounds: u64 = 0
+    while rounds < DRAIN_MAX && send_step(c, mut lane, work)? { rounds += 1 }
+    drain(c, h, mut lane, work)?
+    let also: Vec<shunt.DeviceInfo> = []
+    let others = c.shop.with { shop => announced_held(shop) }
+    for d in faces_of(c, lane) {
+        if d.this_one { continue }
+        let theirs = d.id.clone()
+        for a in others {
+            if a.store == d.id { theirs = a.said.relay.clone() }
+        }
+        if made.contains(theirs) { also.push(d.clone()) }
+    }
+    publish(c, h, lane, false)
+    also
+}

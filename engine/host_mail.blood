@@ -1,0 +1,138 @@
+namespace shunt.host
+
+const JOBS_MAX: u64 = 256
+const LETTERS_MAX: u64 = 1_024
+const RINGS_READ: u64 = 1_024
+const FRONTS: u64 = 4
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Win { Panel, Settings }
+
+pub enum Job {
+    Errand { win: Win, errand: shunt.window.Errand }
+    Quiet { wish: shunt.desk.Wish }
+    Consent
+    Notice { kind: str, title: str, body: str }
+    Guide
+    Name
+}
+
+pub enum Letter {
+    Answer { win: Win, answer: shunt.window.Answer }
+    Word { word: shunt.engine.Word }
+    Pulse { pulse: Pulse }
+    Heard { signal: Signal }
+}
+
+@derive(std.Eq, Copy)
+enum Lane { Find, Show, Act, Far, Ask, Side }
+
+pub struct Mail {
+    find: std.sync.Channel<Job>
+    show: std.sync.Channel<Job>
+    act: std.sync.Channel<Job>
+    far: std.sync.Channel<Job>
+    ask: std.sync.Channel<Job>
+    side: std.sync.Channel<Job>
+    letters: std.sync.Channel<Letter>
+    ring: std.os.Fd
+    heard: std.os.Fd
+    closing: std.sync.Atomic<bool>
+    working: std.sync.Atomic<u64>
+    fronts: std.sync.Atomic<u64>
+}
+
+fn is_far(wish: shunt.desk.Wish) -> bool {
+    match wish {
+        .SendTo { .. } | .AddMirror { .. } | .ConnectRelay { .. } | .Join { .. } | .Restore { .. } | .LeaveRelay | .DropDevice { .. } => true
+        _ => false
+    }
+}
+
+fn lane_of(job: Job) -> Lane {
+    match job {
+        .Errand { errand, .. } => match errand {
+            .Page { .. } => .Find
+            .Facts | .Look { .. } | .Picture { .. } | .WouldFree { .. } | .WouldDelete { .. } => .Show
+            .PickFolder { .. } => .Ask
+            .PairingCode => .Far
+            .RecoveryCode => .Act
+            .Wish { wish, .. } => if is_far(wish) { .Far } else { .Act }
+        }
+        .Quiet { .. } => .Act
+        .Consent => .Ask
+        .Notice { .. } | .Guide | .Name => .Side
+    }
+}
+
+pub fn Mail.open() -> Mail needs { std.sys.Unix } fails { shunt.Trouble } {
+    let (ring, heard) = std.sys.Unix.pair_nonblocking() catch { e => fail shunt.Trouble.Broken { why: "the wake-up line cannot be opened: ${e.kind.message()}" } }
+    Mail {
+        find: std.sync.Channel.new<Job>(JOBS_MAX)
+        show: std.sync.Channel.new<Job>(JOBS_MAX)
+        act: std.sync.Channel.new<Job>(JOBS_MAX)
+        far: std.sync.Channel.new<Job>(JOBS_MAX)
+        ask: std.sync.Channel.new<Job>(JOBS_MAX)
+        side: std.sync.Channel.new<Job>(JOBS_MAX)
+        letters: std.sync.Channel.new<Letter>(LETTERS_MAX)
+        ring: move ring
+        heard: move heard
+        closing: std.sync.Atomic.new(false)
+        working: std.sync.Atomic.new(0)
+        fronts: std.sync.Atomic.new(FRONTS)
+    }
+}
+
+pub fn Mail.wake_fd(m: Mail) -> i32 { m.heard.borrow().raw_fd() }
+
+pub fn Mail.is_closing(m: Mail) -> bool { m.closing.load(.Acquire) }
+
+pub fn Mail.hand(m: Mail, move job: Job) -> bool {
+    match lane_of(job) {
+        .Find => m.find.try_send(move job) is .Ok(_)
+        .Show => m.show.try_send(move job) is .Ok(_)
+        .Act => m.act.try_send(move job) is .Ok(_)
+        .Far => m.far.try_send(move job) is .Ok(_)
+        .Ask => m.ask.try_send(move job) is .Ok(_)
+        .Side => m.side.try_send(move job) is .Ok(_)
+    }
+}
+
+pub fn Mail.put(m: Mail, move letter: Letter) needs { std.sys.Net } {
+    if m.letters.send(move letter) is .Ok(_) { let _ = try std.sys.Net.send(m.ring, "a") }
+}
+
+pub fn Mail.collect(m: Mail) -> Vec<Letter> needs { std.sys.Net } {
+    let rings = std.bytes.Bytes.new()
+    let _ = try std.sys.Net.recv_upto(m.heard, mut rings, RINGS_READ)
+    let out: Vec<Letter> = []
+    let _ = m.letters.drain(mut out)
+    out
+}
+
+pub fn Mail.close(m: Mail) {
+    m.closing.store(true, .Release)
+    m.find.close()
+    m.show.close()
+    m.act.close()
+    m.far.close()
+    m.ask.close()
+    m.side.close()
+    m.letters.close()
+}
+
+pub fn Mail.shut(move m: Mail) needs { std.sys.Net } {
+    let Mail { find, show, act, far, ask, side, letters, ring, heard, closing, working, fronts } = m
+    find.release()
+    show.release()
+    act.release()
+    far.release()
+    ask.release()
+    side.release()
+    letters.release()
+    std.sys.Net.close_quiet(move ring)
+    std.sys.Net.close_quiet(move heard)
+    let _ = std.sync.Atomic.into_inner(move closing)
+    let _ = std.sync.Atomic.into_inner(move working)
+    let _ = std.sync.Atomic.into_inner(move fronts)
+}

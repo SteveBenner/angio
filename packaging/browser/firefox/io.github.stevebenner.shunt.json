@@ -1,0 +1,7 @@
+{
+  "name": "io.github.stevebenner.shunt",
+  "description": "Shunt",
+  "path": "@SHUNT_PROGRAM@",
+  "type": "stdio",
+  "allowed_extensions": ["shunt@stevebenner.github.io"]
+}

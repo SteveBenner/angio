@@ -1,0 +1,82 @@
+namespace shunt
+
+const DONE: u8 = 0
+const FAILED: u8 = 4
+const TERMINALS: [str; 14] = ["gnome-terminal-server", "org.gnome.Terminal", "org.gnome.Ptyxis", "ptyxis", "org.gnome.Console", "kgx", "wezterm", "org.wezfurlong.wezterm", "kitty", "Alacritty", "foot", "xterm", "konsole", "tilix"]
+const LANGUAGES: [str; 1] = ["eng"]
+
+fn complain(why: Trouble) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("shunt: ${shunt.window.settings_trouble_words(why)}")
+    FAILED
+}
+
+fn open_or_start() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    if !shunt.host.answers() {
+        let started: Result<bool, Trouble> = try shunt.host.start_and_wait()
+        match started {
+            .Ok(true) => {}
+            .Ok(false) => return complain(.TimedOut { what: "the start of Shunt" })
+            .Err(e) => return complain(e)
+        }
+    }
+    shunt.command.start(["open"])
+}
+
+fn start_quietly() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process } {
+    if shunt.host.answers() { return DONE }
+    let started: Result<(), Trouble> = try shunt.host.start_apart()
+    if started is .Err(e) { return complain(e) }
+    DONE
+}
+
+fn on_linux(move setup: shunt.engine.Setup) needs { ui.WindowHost, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { Trouble } {
+    let program = shunt.host.own_program()?
+    let env = shunt.host.desk_env()
+    let terminals: Vec<str> = [name.clone() for name in TERMINALS]
+    let languages: Vec<str> = [name.clone() for name in LANGUAGES]
+    provide { Board.X11(env.clone(), shunt.board.new_wake()), Keyring.SecretService(env.clone()), shunt.notice.Notices.Desktop(env.clone()), ImageReader.Tesseract(env.clone(), move languages), shunt.host.Front.Linux(env.clone(), move program, shunt.host.linux.new_wires()), shunt.engine.Sync.Live } {
+        provide { Hands.Linux(env.clone(), move terminals) } { shunt.host.live(move setup)? }
+    }
+}
+
+fn on_mac(move setup: shunt.engine.Setup) needs { ui.WindowHost, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, shunt.mac.Sys, shunt.mac.board.Pasteboard, shunt.mac.keyring.Chain, shunt.mac.hands.Keys, shunt.mac.hands.Panel, shunt.mac.login.Service, shunt.mac.notice.Center, shunt.mac.tray_app.Bar, shunt.mac.shortcut.Carbon, shunt.mac.image_reader.Sight } fails { Trouble } {
+    let env = shunt.host.desk_env()
+    provide { Board.Mac, Keyring.Keychain, Hands.Mac, shunt.notice.Notices.Mac, ImageReader.Vision, shunt.host.Front.Mac(env.clone()), shunt.engine.Sync.Live } { shunt.host.live(move setup)? }
+}
+
+fn sit_and_live() -> bool needs { ui.WindowHost, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, shunt.mac.Sys, shunt.mac.board.Pasteboard, shunt.mac.keyring.Chain, shunt.mac.hands.Keys, shunt.mac.hands.Panel, shunt.mac.login.Service, shunt.mac.notice.Center, shunt.mac.tray_app.Bar, shunt.mac.shortcut.Carbon, shunt.mac.image_reader.Sight } fails { Trouble } {
+    let folder = shunt.host.home_folder()?
+    shunt.host.adopt_first_name(folder)?
+    let .Some(door) = shunt.wire.socket_folder() else { fail .Missing { what: "XDG_RUNTIME_DIR" } }
+    let held = shunt.host.take_seat(folder)?
+    let .Some(seat) = move held else { return false }
+    defer std.sys.Fs.Lock.release(move seat)
+    if std.os.target() is .MacOs {
+        on_mac(shunt.engine.Setup { folder, door, platform: "macos" })?
+    } else {
+        on_linux(shunt.engine.Setup { folder, door, platform: "linux" })?
+    }
+    true
+}
+
+fn run_here() -> u8 needs { ui.WindowHost, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, shunt.mac.Sys, shunt.mac.board.Pasteboard, shunt.mac.keyring.Chain, shunt.mac.hands.Keys, shunt.mac.hands.Panel, shunt.mac.login.Service, shunt.mac.notice.Center, shunt.mac.tray_app.Bar, shunt.mac.shortcut.Carbon, shunt.mac.image_reader.Sight } {
+    let ended: Result<bool, Trouble> = try sit_and_live()
+    match ended {
+        .Ok(sat) => {
+            if !sat { std.sys.Stdio.eprintln("shunt: Shunt is running already") }
+            DONE
+        }
+        .Err(e) => complain(e)
+    }
+}
+
+fn obey(args: [str]) -> u8 needs { ui.WindowHost, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, shunt.mac.Sys, shunt.mac.board.Pasteboard, shunt.mac.keyring.Chain, shunt.mac.hands.Keys, shunt.mac.hands.Panel, shunt.mac.login.Service, shunt.mac.notice.Center, shunt.mac.tray_app.Bar, shunt.mac.shortcut.Carbon, shunt.mac.image_reader.Sight } {
+    if args.len() == 0 { return if std.os.target() is .MacOs && !shunt.host.answers() { run_here() } else { open_or_start() } }
+    if args.len() == 1 && args[0] == shunt.host.RUN_WORD { return run_here() }
+    if args.len() == 1 && args[0] == "start" { return start_quietly() }
+    shunt.command.start(args)
+}
+
+pub fn main() -> u8 needs { std.os.Libc } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, shunt.store.Cypher, shunt.PairingCrypto, shunt.mac.Sys, shunt.mac.board.Pasteboard, shunt.mac.keyring.Chain, shunt.mac.hands.Keys, shunt.mac.hands.Panel, shunt.mac.login.Service, shunt.mac.notice.Center, shunt.mac.tray_app.Bar, shunt.mac.shortcut.Carbon, shunt.mac.image_reader.Sight } { obey(std.os.args()) }
+}

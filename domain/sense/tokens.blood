@@ -1,0 +1,322 @@
+namespace shunt
+
+priv const SENSE_TOKEN_MIN: u64 = 20
+priv const SENSE_TOKEN_MAX: u64 = 512
+
+priv fn sense_bits(v: [u8]) -> f64 {
+    let seen: Vec<u64> = Vec.filled<u64>(128, 0)
+    for i in 0..v.len() {
+        let c: u64 = v[i].to_u64() & 127
+        seen[c] = seen[c] + 1
+    }
+    let total: f64 = v.len().to_f64()
+    let bits: f64 = 0.0
+    for c in 0..128 {
+        let count: u64 = seen[c]
+        if count > 0 {
+            let p: f64 = count.to_f64() / total
+            bits -= p * std.f64.log2(p)
+        }
+    }
+    bits
+}
+
+priv fn sense_uuid(v: [u8]) -> bool {
+    if v.len() != 36 { return false }
+    for k in 0..36 {
+        let i: u64 = k
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if v[i] != '-' { return false }
+        } else if !sense_hexc(v[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn sense_has_uuid(v: [u8]) -> bool {
+    if v.len() < 36 || v.len() > 80 { return false }
+    sense_uuid(v[v.len() - 36..v.len()]) || sense_uuid(v[0..36])
+}
+
+priv fn sense_wordy(v: [u8]) -> bool {
+    if v.len() > 20 { return false }
+    let vowels: u64 = 0
+    let cluster: u64 = 0
+    for i in 0..v.len() {
+        let c: u8 = sense_fold_case(v[i])
+        if c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || c == 'y' {
+            vowels += 1
+            cluster = 0
+        } else {
+            cluster += 1
+            if cluster >= 6 { return false }
+        }
+    }
+    v.len() < 4 || vowels > 0
+}
+
+priv fn sense_word_chain(v: [u8]) -> bool { sense_words(v, 28) }
+
+priv fn sense_words(v: [u8], average: u64) -> bool {
+    let n: u64 = v.len()
+    let i: u64 = 0
+    let letters: u64 = 0
+    let parts: u64 = 0
+    let good: u64 = 0
+    let numbers: u64 = 0
+    while i < n {
+        let c: u8 = v[i]
+        let from: u64 = i
+        if sense_digit(c) {
+            while i < n && sense_digit(v[i]) { i += 1 }
+            numbers += 1
+        } else if sense_letter(c) {
+            i += 1
+            if sense_upper(c) && i < n && sense_upper(v[i]) {
+                while i < n && sense_upper(v[i]) && !(i + 1 < n && sense_lower(v[i + 1])) { i += 1 }
+            } else {
+                while i < n && sense_lower(v[i]) { i += 1 }
+            }
+            letters += i - from
+            parts += 1
+            if sense_wordy(v[from..i]) { good += i - from }
+        } else {
+            i += 1
+        }
+    }
+    parts > 0 && numbers <= 3 && letters * 10 >= parts * average && good * 10 >= letters * 7
+}
+
+priv fn sense_repo_link(v: [u8]) -> bool {
+    let at: u64 = v.len()
+    while at > 0 && v[at - 1] != '/' { at -= 1 }
+    let tail: [u8] = v[at..v.len()]
+    if !(tail.len() == 40 || tail.len() == 64) || !sense_all_hex(tail) { return false }
+    let head: [u8] = v[0..at]
+    sense_has(head, "commit/") || sense_has(head, "tree/") || sense_has(head, "blob/")
+}
+
+priv fn sense_floor(len: u64) -> f64 {
+    if len < 24 { 3.3 } else if len < 32 { 3.45 } else if len < 40 { 3.8 } else { 3.9 }
+}
+
+priv fn sense_has_letter(v: [u8]) -> bool {
+    for i in 0..v.len() {
+        if sense_letter(v[i]) { return true }
+    }
+    false
+}
+
+priv fn sense_identifier(v: [u8]) -> bool {
+    let joints: u64 = 0
+    let digits: u64 = 0
+    let groups: u64 = 0
+    let vowels: u64 = 0
+    let letters: u64 = 0
+    let lowers: u64 = 0
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if c == '_' || c == '-' || c == '/' { joints += 1 }
+        if sense_digit(c) {
+            digits += 1
+            if i == 0 || !sense_digit(v[i - 1]) { groups += 1 }
+        }
+        if sense_letter(c) {
+            letters += 1
+            if sense_lower(c) { lowers += 1 }
+            let f: u8 = sense_fold_case(c)
+            if f == 'a' || f == 'e' || f == 'i' || f == 'o' || f == 'u' || f == 'y' { vowels += 1 }
+        }
+    }
+    if !sense_words(v, if digits == 0 { 28 } else { 35 }) { return false }
+    if joints > 0 || digits == 0 { return true }
+    lowers > 0 && groups <= 2 && digits <= 4 && vowels * 10 >= letters * 3
+}
+
+priv fn sense_path(v: [u8]) -> bool {
+    if std.bytes.find_byte(v, 0, v.len(), '/') >= v.len() { return false }
+    if std.bytes.find_byte(v, 0, v.len(), '+') < v.len() { return false }
+    let words: u64 = 0
+    let others: u64 = 0
+    let i: u64 = 0
+    while i < v.len() {
+        let end: u64 = std.bytes.find_byte(v, i, v.len(), '/')
+        let part: [u8] = v[i..end]
+        if part.len() > 0 {
+            if sense_word_chain(part) || sense_has_uuid(part) || (part.len() < 6 && !sense_mixed(part, 0, part.len())) {
+                if part.len() >= 3 { words += part.len() }
+            } else {
+                others += part.len()
+                if part.len() >= SENSE_TOKEN_MIN && sense_bits(part) >= 4.0 && !sense_all_hex(part) { return false }
+            }
+        }
+        i = end + 1
+    }
+    words > others
+}
+
+priv fn sense_all_hex(v: [u8]) -> bool {
+    for i in 0..v.len() {
+        if !sense_hexc(v[i]) { return false }
+    }
+    v.len() > 0
+}
+
+priv fn sense_before(b: [u8], at: u64, reach: u64) -> Vec<u8> {
+    let from: u64 = if at < reach { 0 } else { at - reach }
+    let line: u64 = at
+    while line > from && b[line - 1] != '\n' { line -= 1 }
+    sense_lowered(b[line..at])
+}
+
+priv fn sense_git_id(b: [u8], start: u64, end: u64) -> bool {
+    let len: u64 = end - start
+    if len != 40 && len != 64 { return false }
+    let left: u64 = start
+    while left > 0 && (b[left - 1] == ' ' || b[left - 1] == '\t' || b[left - 1] == '*' || b[left - 1] == '|') { left -= 1 }
+    let bare: bool = left == 0 || b[left - 1] == '\n'
+    let closed: bool = end >= b.len() || b[end] == '\n' || b[end] == '\r' || (end + 1 < b.len() && b[end] == ' ' && b[end + 1] == ' ')
+    if len == 40 && bare && closed { return true }
+    if start > 0 && b[start - 1] == '@' { return true }
+    let lead = sense_before(b, start, 200)
+    sense_has(lead, "/commit/") || sense_has(lead, "/tree/") || sense_has(lead, "/blob/") || sense_integrity(lead)
+}
+
+priv fn sense_integrity(lead: [u8]) -> bool {
+    let end: u64 = lead.len()
+    while end > 0 && !sense_alnum(lead[end - 1]) { end -= 1 }
+    let from: u64 = end
+    while from > 0 && (sense_alnum(lead[from - 1]) || lead[from - 1] == '_') { from -= 1 }
+    let word = sense_text_of(lead[from..end])
+    word.ends_with("commit") || word == "sha" || word.ends_with("_sha") || word.ends_with("sha1") || word.ends_with("sha256") || word.ends_with("sha512") || word.ends_with("checksum") || word.ends_with("integrity") || word.ends_with("digest") || word.ends_with("hash") || word == "h1"
+}
+
+priv fn sense_token_rule(b: [u8], start: u64, end: u64) -> str {
+    let trim: u64 = end
+    while trim > start && b[trim - 1] == '=' { trim -= 1 }
+    let v: [u8] = b[start..trim]
+    if v.len() < SENSE_TOKEN_MIN || v.len() > SENSE_TOKEN_MAX { return "" }
+    if v.len() == 66 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X') && sense_all_hex(v[2..v.len()]) {
+        if sense_integrity(sense_before(b, start, 80)) || sense_repo_link(v) { return "" }
+        return "token.hex"
+    }
+    if v.len() == 42 && v[0] == '0' && (v[1] == 'x' || v[1] == 'X') && sense_all_hex(v[2..v.len()]) { return "" }
+    if sense_symbol_name(b, v, trim) || sense_pod_name(v) || sense_release_name(v) { return "" }
+    if sense_all_hex(v) {
+        if v.len() < 40 && !sense_mixed(v, 0, v.len()) { return "" }
+        if !sense_has_letter(v) || sense_bits(v) < (if v.len() < 24 { 2.8 } else { 3.0 }) || sense_git_id(b, start, trim) { return "" }
+        let lead = sense_before(b, start, 80)
+        if sense_integrity(lead) || sense_sum_line(b, start, trim) { return "" }
+        return "token.hex"
+    }
+    if v.len() < 40 && !sense_mixed(v, 0, v.len()) { return "" }
+    if sense_bits(v) < sense_floor(v.len()) || sense_repo_link(v) { return "" }
+    if sense_has_uuid(v) || sense_identifier(v) || sense_path(v) { return "" }
+    if sense_at(v, 0, "sha1-") || sense_at(v, 0, "sha256-") || sense_at(v, 0, "sha384-") || sense_at(v, 0, "sha512-") { return "" }
+    let lead = sense_before(b, start, 96)
+    if sense_has(lead, "data:image/") || sense_has(lead, "sha1-") || sense_has(lead, "sha256-") || sense_has(lead, "sha512-") || sense_has(lead, "h1:") { return "" }
+    if sense_document_path(b, start) { return "" }
+    "token.random"
+}
+
+priv fn sense_sum_line(b: [u8], start: u64, end: u64) -> bool {
+    let len: u64 = end - start
+    if !(len == 32 || len == 40 || len == 56 || len == 64 || len == 96 || len == 128) { return false }
+    let left: u64 = start
+    while left > 0 && (b[left - 1] == ' ' || b[left - 1] == '\t') { left -= 1 }
+    if left > 0 && b[left - 1] != '\n' { return false }
+    if end + 2 >= b.len() || b[end] != ' ' || !(b[end + 1] == ' ' || b[end + 1] == '*') { return false }
+    let from: u64 = end + 2
+    let stop: u64 = from
+    while stop < b.len() && !sense_blank(b[stop]) { stop += 1 }
+    let name: [u8] = b[from..stop]
+    std.bytes.find_byte2(name, 0, name.len(), '.', '/') < name.len()
+}
+
+priv fn sense_release_name(v: [u8]) -> bool {
+    let parts: u64 = 0
+    let named: bool = false
+    let i: u64 = 0
+    while i < v.len() {
+        let letters: u64 = 0
+        let digits: u64 = 0
+        while i < v.len() && v[i] != '-' {
+            if sense_lower(v[i]) { letters += 1 } else if sense_digit(v[i]) { digits += 1 } else { return false }
+            i += 1
+        }
+        if letters > 0 && digits > 0 && letters + digits > 3 { return false }
+        if digits == 0 && letters >= 3 { named = true }
+        parts += 1
+        i += 1
+    }
+    parts >= 3 && named
+}
+
+priv fn sense_sum_start(b: [u8], from: u64) -> bool {
+    let i: u64 = from
+    while i < b.len() && i - from <= 128 && sense_hexc(b[i]) { i += 1 }
+    i - from >= 32 && sense_sum_line(b, from, i)
+}
+
+priv fn sense_symbol_name(b: [u8], v: [u8], end: u64) -> bool {
+    let unders: u64 = 0
+    let lowers: u64 = 0
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if c == '_' { unders += 1 } else if sense_lower(c) { lowers += 1 } else if !(sense_upper(c) || sense_digit(c)) { return false }
+    }
+    if unders == 0 { return false }
+    if unders >= 2 && (lowers == 0 || (v[0] == '_' && v[1] == '_')) { return true }
+    let next: u64 = if end < b.len() && b[end] == ' ' { end + 1 } else { end }
+    next < b.len() && b[next] == '('
+}
+
+priv fn sense_document_path(b: [u8], start: u64) -> bool {
+    let from: u64 = start
+    while from > 0 && start - from < 2_048 && !sense_blank(b[from - 1]) && b[from - 1] != '"' && b[from - 1] != '\'' && b[from - 1] != '<' && b[from - 1] != '(' { from -= 1 }
+    let low = sense_lowered(b[from..std.num.min(b.len(), start + 256)])
+    let held: u64 = start - from
+    let mark: u64 = sense_next(low, 0, "://")
+    if mark >= low.len() || mark < 4 || !(sense_at(low, mark - 4, "http") || (mark >= 5 && sense_at(low, mark - 5, "https"))) { return false }
+    let host_from: u64 = mark + 3
+    let slash: u64 = std.bytes.find_byte(low, host_from, low.len(), '/')
+    if slash >= low.len() { return false }
+    let tail: [u8] = low[slash..low.len()]
+    let shown: u64 = if held > slash { held } else { slash }
+    if std.bytes.find_byte(low, slash, shown, '?') < shown || std.bytes.find_byte(low, slash, shown, '#') < shown { return false }
+    if sense_at(low, host_from, "www.") { host_from += 4 }
+    let host = sense_text_of(low[host_from..slash])
+    if host == "docs.google.com" || host == "drive.google.com" || host == "youtube.com" || host == "youtu.be" || host == "figma.com" || host == "notion.so" || host.ends_with("notion.site") || host == "github.com" || host == "gitlab.com" { return true }
+    if host == "maps.google.com" || host == "maps.app.goo.gl" || host == "openstreetmap.org" || host == "maps.apple.com" { return true }
+    (host == "google.com" || host == "goo.gl" || host == "bing.com") && sense_at(tail, 0, "/maps")
+}
+
+priv fn sense_entropy(b: [u8], mut best: SenseBest) {
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n && best.rank > RANK_TOKEN {
+        if !sense_tokc(b[i]) {
+            i += 1
+            continue
+        }
+        let start: u64 = i
+        while i < n && sense_tokc(b[i]) { i += 1 }
+        if i - start < SENSE_TOKEN_MIN { continue }
+        let from: u64 = start
+        let k: u64 = start
+        while k < i {
+            if b[k] == '=' && k + 1 < i && b[k + 1] != '=' {
+                if k - from >= SENSE_TOKEN_MIN { sense_take_token(b, from, k, mut best) }
+                from = k + 1
+            }
+            k += 1
+        }
+        if i - from >= SENSE_TOKEN_MIN { sense_take_token(b, from, i, mut best) }
+    }
+}
+
+priv fn sense_take_token(b: [u8], start: u64, end: u64, mut best: SenseBest) {
+    let rule = sense_token_rule(b, start, end)
+    if !rule.is_empty() { sense_hit(mut best, RANK_TOKEN, rule) }
+}

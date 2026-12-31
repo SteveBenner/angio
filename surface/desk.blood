@@ -1,0 +1,134 @@
+namespace shunt.desk
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Prune {
+    OlderThan { days: u32 }
+    LargerThan { bytes: u64 }
+    Images
+    ToCap { bytes: u64 }
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub struct Freed {
+    pub clips: u64
+    pub bytes: u64
+}
+
+@derive(std.Eq, std.Show)
+pub struct Chat {
+    pub id: str
+    pub name: str
+}
+
+@derive(std.Eq, std.Show)
+pub struct Reason {
+    pub rule: str
+    pub clips: u64
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum ReaderStep { Ready, Missing, Installing, Failed }
+
+@derive(std.Eq, std.Show)
+pub struct Reader {
+    pub step: ReaderStep = .Ready
+    pub command: str = ""
+    pub can_install: bool = false
+    pub why: str = ""
+}
+
+pub struct Facts {
+    pub usage: shunt.Usage
+    pub settings: shunt.Settings
+    pub devices: Vec<shunt.DeviceInfo>
+    pub mirrors: Vec<shunt.MirrorReport>
+    pub chats: Vec<Chat>
+    pub reasons: Vec<Reason>
+    pub apps_seen: Vec<str>
+    pub folders: Vec<str>
+    pub paused_until_ms: Option<i64>
+    pub can_paste: bool
+    pub can_read_images: bool
+    pub reader: Reader = Reader {}
+    pub last_target: str
+    pub first_start: bool
+    pub serial: u64
+    pub trouble: Option<shunt.Trouble>
+    pub joined: Option<str> = .None
+    pub relay: shunt.RelayReport = shunt.RelayReport {}
+}
+
+pub struct Look {
+    pub clip: shunt.Clip
+    pub marks: shunt.Marks
+    pub text: Option<str>
+    pub cut: bool
+    pub parts: Vec<shunt.Row>
+}
+
+pub struct Picture {
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+pub enum Wish {
+    Paste { id: str, plain: bool }
+    Copy { id: str }
+    Pin { id: str, on: bool }
+    Title { id: str, text: str }
+    Mark { id: str, sensitive: bool }
+    DeleteClips { ids: Vec<str>, only_here: bool }
+    SendTo { ids: Vec<str>, device: str }
+    ToChat { ids: Vec<str>, chat: str }
+    Bundle { ids: Vec<str> }
+    Snippet { id: Option<str>, title: str, folder: str, text: str }
+    Pause { minutes: Option<u32> }
+    Resume
+    Cap { bytes: Option<u64> }
+    PruneNow { how: Prune }
+    DeleteRange { order: shunt.DeleteOrder, only_here: bool }
+    AddMirror { folder: str }
+    DropMirror { id: str }
+    IgnoreApp { app: str, on: bool }
+    AgentsSeeAll { on: bool }
+    Shortcut { keys: str }
+    Theme { name: str }
+    Scale { value: f64 }
+    StartAtLogin { on: bool }
+    ReadImages { on: bool }
+    ReaderAsked
+    LookForReader
+    InstallReader
+    DeviceName { name: str }
+    ConnectRelay { address: str, code: str }
+    Join { line: str }
+    Restore { folder: str, code: str }
+    AskPaste
+    OpenGuide
+    SaveRecovery { folder: str }
+    CopySecret { text: str }
+    LeaveRelay
+    DropDevice { id: str }
+    StartedOnce
+}
+
+pub enum Said {
+    Done
+    Clip { id: str }
+    Freed { freed: Freed }
+    Removed { also: Vec<shunt.DeviceInfo> }
+}
+
+pub shareable service Desk {
+    fn facts() -> Facts
+    fn page(ask: shunt.Ask) -> shunt.Page
+    fn look(id: str) -> Look fails { shunt.Trouble }
+    fn picture(id: str, side: u32) -> Picture fails { shunt.Trouble }
+    fn would_free(how: Prune) -> Freed
+    fn would_delete(order: shunt.DeleteOrder) -> Freed
+    fn pick_folder(title: str) -> Option<str> fails { shunt.Trouble }
+    fn pairing_code() -> str fails { shunt.Trouble }
+    fn recovery_code() -> str fails { shunt.Trouble }
+    fn wish(move w: Wish) -> Said fails { shunt.Trouble }
+}

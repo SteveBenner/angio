@@ -1,0 +1,92 @@
+namespace shunt.engine
+
+const QUIET_MS: i64 = 2_000
+const AWAY_MS: i64 = 60_000
+const FLOOR_NS: u64 = 5_000_000
+
+fn keep_report(c: Core, report: shunt.MirrorReport) {
+    c.state.with { mut s =>
+        let kept: Vec<shunt.MirrorReport> = []
+        for place in s.settings.mirrors {
+            if place.id == report.place.id {
+                kept.push(report.clone())
+                continue
+            }
+            for held in s.mirrors {
+                if held.place.id == place.id { kept.push(held.clone()) }
+            }
+        }
+        s.mirrors = kept
+    }
+}
+
+fn pass(c: Core, place: shunt.MirrorPlace) -> shunt.MirrorState needs { shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+    let found: Vec<shunt.store.MirrorView> = Vec.new_linear<shunt.store.MirrorView>()
+    c.shop.with { shop =>
+        if !shop.stores.is_empty() { found.push_linear(shop.stores[0].mirror_view(place)) }
+    }
+    let result: shunt.MirrorState = .Failed
+    for view in move found {
+        let report = shunt.store.mirror_pass(move view, place) { c.is_closing() }
+        result = report.state
+        keep_report(c, report)
+    }
+    result
+}
+
+fn placed(c: Core, at: u64) -> Option<shunt.MirrorPlace> {
+    c.state.with { s =>
+        if at < s.settings.mirrors.len() { .Some(s.settings.mirrors[at].clone()) } else { .None }
+    }
+}
+
+fn mirror_bell(c: Core, at: u64) -> view Bell { if at == 0 { c.bells.first } else if at == 1 { c.bells.second } else { c.bells.third } }
+
+pub fn mirror_lane(c: Core, at: u64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+    let seen: u64 = 0
+    let changed_ms: i64 = 0
+    let done: u64 = 0
+    let tried_ms: i64 = 0
+    let last: shunt.MirrorState = .Ready
+    let held = ""
+    let rest_ns = FLOOR_NS
+    loop {
+        mirror_bell(c, at).rest(rest_ns)
+        if c.is_closing() { break }
+        rest_ns = LONG_NS
+        let .Some(place) = placed(c, at) else {
+            held = ""
+            continue
+        }
+        let now = now_ms()
+        if place.id != held {
+            held = place.id.clone()
+            done = 0
+            tried_ms = 0
+            last = .Ready
+        }
+        let serial = c.unmirrored.load(.Acquire)
+        if serial != seen {
+            seen = serial
+            changed_ms = now
+        }
+        let due = done != seen && now - changed_ms >= QUIET_MS
+        let again = last != .Ready && now - tried_ms >= AWAY_MS
+        if !due && !again && tried_ms != 0 {
+            if done != seen { rest_ns = sooner(rest_ns, wait_ns_until(changed_ms + QUIET_MS, now)) }
+            if last != .Ready { rest_ns = sooner(rest_ns, wait_ns_until(tried_ms + AWAY_MS, now)) }
+            rest_ns = std.num.max(rest_ns, FLOOR_NS)
+            continue
+        }
+        rest_ns = FLOOR_NS
+        let at_serial = seen
+        let _ = c.busy.fetch_add(1, .AcqRel)
+        let state = pass(c, place)
+        let _ = c.busy.fetch_sub(1, .AcqRel)
+        if state != last { note(c, "mirror state", "${state}") }
+        last = state
+        done = at_serial
+        tried_ms = now_ms()
+        c.touched()
+    }
+}

@@ -1,0 +1,306 @@
+namespace shunt.shortcut
+
+pub const DEFAULT_KEYS: str = "Super+Shift+V"
+pub const BINDING_PATH: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/shunt/"
+const ID: str = "open"
+const TITLE: str = "Open Shunt"
+const IFACE: str = "org.freedesktop.portal.GlobalShortcuts"
+const LIST_SCHEMA: str = "org.gnome.settings-daemon.plugins.media-keys"
+const LIST_KEY: str = "custom-keybindings"
+const ENTRY_SCHEMA: str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding"
+const OPEN_WAIT_NS: u64 = 3_000_000_000
+const CALL_WAIT_NS: u64 = 3_000_000_000
+const ASK_WAIT_NS: u64 = 120_000_000_000
+const TOOL_MS: u64 = 5_000
+const TOOL_BYTES: u64 = 1_048_576
+const PATHS_MAX: u64 = 128
+const HELD_NS: u64 = 2_500_000_000
+
+@derive(std.Eq)
+pub struct Keys {
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+    pub logo: bool = false
+    pub key: str = ""
+}
+
+const CANCELLED: u32 = 1
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Standing { Active, Refused, Lost }
+
+pub linear struct Listener {
+    portal: blib_linux_desk.portal.Portal
+    session: str
+    standing: Standing
+    described: str
+    pressed_at: u64
+    released: bool
+    changed: bool
+}
+
+pub fn parse(spoken: str) -> Option<Keys> {
+    let keys = Keys {}
+    for part in spoken.split("+") {
+        if part == "Ctrl" { keys.ctrl = true }
+        else if part == "Alt" { keys.alt = true }
+        else if part == "Shift" { keys.shift = true }
+        else if part == "Super" { keys.logo = true }
+        else if keys.key.len == 0 && part.len > 0 { keys.key = part.clone() }
+        else { return .None }
+    }
+    if keys.key.len == 0 || !(keys.ctrl || keys.alt || keys.logo) { return .None }
+    .Some(keys)
+}
+
+pub fn portal_trigger(keys: Keys) -> str {
+    let out = ""
+    if keys.ctrl { out.push("CTRL+") }
+    if keys.alt { out.push("ALT+") }
+    if keys.shift { out.push("SHIFT+") }
+    if keys.logo { out.push("LOGO+") }
+    out.push(symbol(keys.key))
+    out
+}
+
+pub fn accelerator(keys: Keys) -> str {
+    let out = ""
+    if keys.ctrl { out.push("<Control>") }
+    if keys.alt { out.push("<Alt>") }
+    if keys.shift { out.push("<Shift>") }
+    if keys.logo { out.push("<Super>") }
+    out.push(symbol(keys.key))
+    out
+}
+
+fn wanted(spoken: str) -> Keys fails { shunt.Trouble } {
+    let chosen = if spoken.len == 0 { DEFAULT_KEYS.clone() } else { spoken.clone() }
+    let .Some(keys) = parse(chosen) else { fail shunt.Trouble.Refused { why: "a shortcut needs Super, Ctrl, or Alt and one key" } }
+    keys
+}
+
+fn text(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.text(value) }
+
+fn object(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.path(value) }
+
+fn entry(key: str, value: blib_linux_desk.dbus.Value) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.entry(key, value) }
+
+fn bound(results: blib_linux_desk.dbus.Value) -> Option<str> {
+    let .Some(list) = results.lookup("shortcuts") else { return .None }
+    for one in list.items() {
+        let parts = one.items()
+        if parts.len() != 2 || parts[0].as_text() != ID { continue }
+        let described = match parts[1].lookup("trigger_description") {
+            .Some(value) => value.as_text()
+            .None => ""
+        }
+        return .Some(described)
+    }
+    .None
+}
+
+fn settle(mut l: Listener, keys: Keys) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    if l.portal.version(IFACE, CALL_WAIT_NS)? == 0 { fail blib_linux_desk.Trouble.Missing { what: IFACE } }
+    l.portal.listen(IFACE, "Activated")?
+    l.portal.listen(IFACE, "Deactivated")?
+    l.portal.listen(IFACE, "ShortcutsChanged")?
+    l.portal.listen(blib_linux_desk.portal.SESSION_IFACE, "Closed")?
+    let name = l.portal.token()
+    let made = l.portal.request(IFACE, "CreateSession", [], [entry("session_handle_token", text(name))], CALL_WAIT_NS, { => false })?
+    if made.code != 0 { fail blib_linux_desk.Trouble.Missing { what: "a shortcut service of the desktop" } }
+    l.session = match made.results.lookup("session_handle") {
+        .Some(handle) => handle.as_text()
+        .None => ""
+    }
+    if l.session.len == 0 { fail blib_linux_desk.Trouble.Broken { why: "the portal gave no session" } }
+    let listed = l.portal.request(IFACE, "ListShortcuts", [object(l.session)], [], CALL_WAIT_NS, { => false })?
+    if listed.code == 0 {
+        if bound(listed.results) is .Some(described) {
+            if described.len > 0 {
+                l.described = described.clone()
+                return
+            }
+        }
+    }
+    let shortcut = blib_linux_desk.dbus.Value.Struct([
+        text(ID),
+        blib_linux_desk.dbus.dict([
+            entry("description", text(TITLE)),
+            entry("preferred_trigger", text(portal_trigger(keys))),
+        ]),
+    ])
+    let args: Vec<blib_linux_desk.dbus.Value> = [object(l.session), blib_linux_desk.dbus.Value.Array { of: "(sa{sv})", items: [shortcut] }, text("")]
+    let answer = l.portal.request(IFACE, "BindShortcuts", move args, [], ASK_WAIT_NS, { => false })?
+    if answer.code > CANCELLED { fail blib_linux_desk.Trouble.Missing { what: "a shortcut service of the desktop" } }
+    if answer.code == CANCELLED { fail blib_linux_desk.Trouble.Refused { why: "the shortcut was refused" } }
+    let .Some(described) = bound(answer.results) else { fail blib_linux_desk.Trouble.Refused { why: "the shortcut was not bound" } }
+    if described.len == 0 { fail blib_linux_desk.Trouble.Refused { why: "the shortcut got no keys, because they are taken" } }
+    l.described = described.clone()
+}
+
+pub fn listen(env: std.sys.EnvMap, app_id: str, spoken: str) -> Listener needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    let keys = wanted(spoken)?
+    let dialed = try blib_linux_desk.portal.open(shunt.linux.bus_address(env), app_id, OPEN_WAIT_NS)
+    match move dialed {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(portal) => {
+            let listener = Listener { portal: move portal, session: "", standing: .Active, described: "", pressed_at: 0, released: false, changed: false }
+            let ready = try settle(mut listener, keys)
+            match ready {
+                .Ok(_) => move listener
+                .Err(e) => {
+                    listener.end()
+                    fail shunt.linux.from_desk(e)
+                }
+            }
+        }
+    }
+}
+
+fn is_ours(l: Listener, m: blib_linux_desk.dbus.Message) -> bool { m.arg(0).as_text() == l.session && m.arg(1).as_text() == ID }
+
+pub fn Listener.turn(mut l: Listener) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let heard: Result<Vec<blib_linux_desk.dbus.Message>, blib_linux_desk.Trouble> = try l.portal.signals()
+    let presses: u64 = 0
+    match heard {
+        .Err(e) => {
+            l.standing = .Lost
+            fail shunt.linux.from_desk(e)
+        }
+        .Ok(messages) => {
+            for m in messages {
+                if m.member == "Activated" && is_ours(l, m) {
+                    let now = std.sys.Clock.now()
+                    if l.pressed_at == 0 || now - l.pressed_at >= HELD_NS { presses += 1 }
+                    l.pressed_at = now
+                } else if m.member == "Deactivated" && is_ours(l, m) {
+                    l.pressed_at = 0
+                    l.released = true
+                } else if m.member == "ShortcutsChanged" && m.arg(0).as_text() == l.session {
+                    let changed = blib_linux_desk.dbus.dict([entry("shortcuts", m.arg(1))])
+                    if bound(changed) is .Some(described) {
+                        l.described = described.clone()
+                        l.changed = true
+                        l.standing = if described.len == 0 { Standing.Refused } else { Standing.Active }
+                    }
+                } else if m.member == "Closed" && m.path == l.session {
+                    l.standing = .Lost
+                }
+            }
+        }
+    }
+    if l.pressed_at > 0 && std.sys.Clock.now() - l.pressed_at >= HELD_NS {
+        l.pressed_at = 0
+        l.released = true
+    }
+    if l.portal.gone() { l.standing = .Lost }
+    presses
+}
+
+pub fn Listener.is_down(l: Listener) -> bool { l.pressed_at > 0 }
+
+pub fn Listener.take_released(mut l: Listener) -> bool { std.mem.replace(mut l.released, false) }
+
+pub fn Listener.take_changed(mut l: Listener) -> bool { std.mem.replace(mut l.changed, false) }
+
+pub fn Listener.standing(l: Listener) -> Standing { l.standing }
+
+pub fn Listener.described(l: Listener) -> str { l.described.clone() }
+
+pub fn Listener.wake_fd(l: Listener) -> i32 { l.portal.wake_fd() }
+
+pub fn Listener.end(move l: Listener) needs { std.sys.Net, std.sys.Poll } {
+    let Listener { portal, session, .. } = move l
+    let told: Result<(), blib_linux_desk.Trouble> = try portal.close_session(session)
+    if told is .Err(_) {}
+    portal.close()
+}
+
+fn quoted(value: str) -> str { "'${value.replace("\\", "\\\\").replace("'", "\\'")}'" }
+
+fn listed(value: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(value)
+    let one: Vec<u8> = []
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < bytes.len() && out.len() < PATHS_MAX {
+        let b = bytes[i]
+        if quote == 0 {
+            if b == '\'' || b == '"' { quote = b }
+        } else if b == '\\' && i + 1 < bytes.len() {
+            one.push(bytes[i + 1])
+            i += 1
+        } else if b == quote {
+            out.push(std.text.from_utf8_lossy(one.view_of()))
+            one.clear()
+            quote = 0
+        } else {
+            one.push(b)
+        }
+        i += 1
+    }
+    out
+}
+
+fn path_array(all: [str]) -> str {
+    if all.len() == 0 { return "@as []" }
+    let out = "["
+    for i in 0..all.len() {
+        if i > 0 { out.push(", ") }
+        out.push(quoted(all[i]))
+    }
+    out.push("]")
+    out
+}
+
+fn gsettings(env: std.sys.EnvMap, argv: [str]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    let command: Vec<str> = [shunt.linux.system_program("gsettings")?]
+    for part in argv { command.push(part.clone()) }
+    let ask = blib_linux_desk.child.Ask {
+        argv: move command
+        env: .Some(shunt.linux.child_env(env))
+        limit_bytes: TOOL_BYTES
+        timeout_ms: TOOL_MS
+    }
+    let ran: Result<blib_linux_desk.child.Output, blib_linux_desk.Trouble> = try blib_linux_desk.child.run(ask, { => false })
+    match ran {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(output) => {
+            if !output.ok() { fail shunt.Trouble.Refused { why: "gsettings refused ${argv[0]}" } }
+            output.text().trim().clone()
+        }
+    }
+}
+
+fn bindings(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    listed(gsettings(env, ["get", LIST_SCHEMA, LIST_KEY])?)
+}
+
+pub fn custom_present(env: std.sys.EnvMap) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    for path in bindings(env)? {
+        if path == BINDING_PATH { return true }
+    }
+    false
+}
+
+pub fn custom_binding(env: std.sys.EnvMap, program: str, spoken: str, on: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    let others: Vec<str> = [path.clone() for path in bindings(env)? if path != BINDING_PATH]
+    let target = "$ENTRY_SCHEMA:$BINDING_PATH"
+    if !on {
+        let _ = gsettings(env, ["set", LIST_SCHEMA.clone(), LIST_KEY.clone(), path_array(others.view_of())])?
+        let _ = gsettings(env, ["reset-recursively", target.clone()])?
+        if custom_present(env)? { fail shunt.Trouble.Broken { why: "the key binding did not go away" } }
+        return
+    }
+    if !program.starts_with("/") { fail shunt.Trouble.Refused { why: "the program path is not a full path" } }
+    let keys = wanted(spoken)?
+    let command = "'${program.replace("'", "'\\''")}'"
+    let _ = gsettings(env, ["set", target.clone(), "name", quoted(TITLE)])?
+    let _ = gsettings(env, ["set", target.clone(), "command", quoted(command)])?
+    let _ = gsettings(env, ["set", target.clone(), "binding", quoted(accelerator(keys))])?
+    others.push(BINDING_PATH.clone())
+    let _ = gsettings(env, ["set", LIST_SCHEMA.clone(), LIST_KEY.clone(), path_array(others.view_of())])?
+    if !custom_present(env)? { fail shunt.Trouble.Broken { why: "the key binding was not kept" } }
+}

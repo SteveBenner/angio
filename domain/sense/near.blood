@@ -1,0 +1,785 @@
+namespace shunt
+
+priv const SENSE_CLIP: u64 = 4_000
+
+priv const SENSE_TECH: str = " sha256 sha384 sha512 sha-256 base64 base32 oauth2 argon2 argon2id pbkdf2 ed25519 x25519 chacha20 aes256 aes128 rsa2048 rsa4096 utf8mb4 utf-16 utf-32 ipv4only ipv6only x86_64 aarch64 riscv64 http2.0 log4j2 sqlite3 python3 pkcs11 pkcs12 base58 keccak256 blake2b blake3 totp2fa oauth2.0 s3cr3ts win32 win64 md5sum sha1sum sha256sum "
+
+priv const SENSE_QUIET: str = " label hint error title text placeholder message help description "
+
+priv const SENSE_HEAD: str = " password passwords passwd pwd pass passphrase passcode psk pin pw passwort kennwort senha wachtwoord contrasena token tokens secret secrets key keys apikey secretkey privatekey otpauth totp "
+
+priv const SENSE_COUNTING: str = " input output max min total per cached context completion prompt used usage limit price cost reasoning "
+
+priv fn sense_bare_heading(cell: [u8]) -> bool {
+    let low = sense_lowered(cell)
+    let text = sense_text_of(low)
+    if text == "key" || text == "keys" || text == "token" || text == "tokens" { return true }
+    if !(sense_has(low, "token")) { return false }
+    let i: u64 = 0
+    while i < low.len() {
+        let from: u64 = i
+        while i < low.len() && sense_alnum(low[i]) { i += 1 }
+        if sense_in_words(SENSE_COUNTING, low[from..i]) { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn sense_chord(v: [u8]) -> bool {
+    let low = sense_lowered(v)
+    if std.bytes.find_byte(low, 0, low.len(), '+') >= low.len() { return false }
+    sense_has(low, "ctrl+") || sense_has(low, "alt+") || sense_has(low, "shift+") || sense_has(low, "cmd+") || sense_has(low, "super+") || sense_has(low, "meta+")
+}
+
+priv fn sense_strong_cell(v: [u8]) -> bool {
+    if v.len() < 16 || !sense_value_like(v) || sense_chord(v) || sense_identifier(v) { return false }
+    if std.bytes.find_byte(v, 0, v.len(), '.') >= v.len() { return true }
+    for i in 0..v.len() {
+        if !(sense_lower(v[i]) || sense_digit(v[i]) || v[i] == '.' || v[i] == '_' || v[i] == '-') { return true }
+    }
+    false
+}
+
+priv const SENSE_HEAD_NOT: str = " label hint error title text placeholder message help description age length expires expiry changed updated modified created date policy strength id name type count url uri path file primary foreign public sort partition "
+
+priv fn sense_header_word(cell: [u8]) -> str {
+    let n: u64 = cell.len()
+    if n == 0 || n > 40 { return "" }
+    let spaces: u64 = 0
+    for i in 0..n {
+        let c: u8 = cell[i]
+        if c == ' ' { spaces += 1 } else if !(sense_alnum(c) || c == '_' || c == '-' || c == '.' || c == '/' || c >= 128) { return "" }
+    }
+    if spaces > 3 { return "" }
+    let low = sense_lowered(cell)
+    for phrase in ["mot de passe", "contraseña", "contraseÑa", "hasło", "пароль", "Пароль", "密码", "密碼", "パスワード"] {
+        if sense_has(low, phrase) { return "assign.password" }
+    }
+    if spaces > 1 { return "" }
+    let found: str = ""
+    let i: u64 = 0
+    while i < n {
+        if !sense_alnum(low[i]) {
+            i += 1
+            continue
+        }
+        let from: u64 = i
+        while i < n && sense_alnum(low[i]) { i += 1 }
+        let part: [u8] = low[from..i]
+        if sense_in_words(SENSE_HEAD_NOT, part) { return "" }
+        if sense_in_words(SENSE_HEAD, part) {
+            let text = sense_text_of(part)
+            found = if text.contains("token") { "assign.token" } else if text.contains("secret") || text == "otpauth" || text == "totp" { "assign.secret" } else if text.ends_with("key") || text == "keys" { "assign.key" } else { "assign.password" }
+        } else if text_ends_secret(part) {
+            found = "assign.password"
+        }
+    }
+    found
+}
+
+priv fn text_ends_secret(part: [u8]) -> bool {
+    let text = sense_text_of(part)
+    text.ends_with("password") || text.ends_with("passwort") || text.ends_with("kennwort")
+}
+
+priv fn sense_cells(line: [u8], delimiter: u8) -> Vec<u64> {
+    let marks: Vec<u64> = []
+    let quoted: bool = false
+    for i in 0..line.len() {
+        if line[i] == '"' { quoted = !quoted }
+        if line[i] == delimiter && !quoted {
+            marks.push(i)
+            if marks.len() > 64 { break }
+        }
+    }
+    marks
+}
+
+priv fn sense_cell(line: [u8], marks: Vec<u64>, index: u64) -> (u64, u64) {
+    let from: u64 = if index == 0 { 0 } else { marks[index - 1] + 1 }
+    let to: u64 = if index < marks.len() { marks[index] } else { line.len() }
+    while from < to && (sense_blank(line[from]) || line[from] == '"' || line[from] == '\'' || line[from] == '*' || line[from] == '`') { from += 1 }
+    while to > from && (sense_blank(line[to - 1]) || line[to - 1] == '"' || line[to - 1] == '\'' || line[to - 1] == '*' || line[to - 1] == '`') { to -= 1 }
+    (from, to)
+}
+
+priv fn sense_filled(v: [u8]) -> bool {
+    if v.len() == 0 { return false }
+    let dull: bool = true
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if !(c == '-' || c == ':' || c == '*' || c == '.' || c == '_' || c == '=' || sense_blank(c)) { dull = false }
+    }
+    if dull { return false }
+    let low = sense_lowered(v)
+    !sense_in_words(" null none n/a nil yes no true false empty hidden redacted required optional ", low)
+}
+
+priv fn sense_table(b: [u8], from: u64, to: u64, delimiter: u8, mut best: SenseBest) -> u64 {
+    let line: [u8] = b[from..to]
+    let marks = sense_cells(line, delimiter)
+    if marks.len() == 0 || marks.len() > 64 { return to }
+    let cells: u64 = marks.len() + 1
+    let wanted: Vec<u64> = []
+    let bare: Vec<bool> = []
+    let rule: str = ""
+    let named: u64 = 0
+    for k in 0..cells {
+        let (a, z) = sense_cell(line, marks, k)
+        if z == a { continue }
+        let cell: [u8] = line[a..z]
+        if cell.len() > 40 { return to }
+        for i in 0..cell.len() {
+            let c: u8 = cell[i]
+            if c == '(' || c == ')' || c == '=' || c == '{' || c == '}' || c == '<' || c == '>' || c == ':' { return to }
+        }
+        named += 1
+        let found = sense_header_word(cell)
+        if !found.is_empty() {
+            wanted.push(k)
+            bare.push(sense_bare_heading(cell))
+            rule = found.clone()
+        }
+    }
+    if wanted.len() == 0 || named < 2 { return to }
+    let n: u64 = b.len()
+    let at: u64 = to + 1
+    let rows: u64 = 0
+    while at < n && rows < 10_000 {
+        let end: u64 = sense_line_end(b, at)
+        let row: [u8] = b[at..end]
+        let parts = sense_cells(row, delimiter)
+        if parts.len() == 0 { return at }
+        let loose: bool = delimiter == '|' || std.bytes.find_byte(row, 0, row.len(), '"') < row.len()
+        if loose || parts.len() == marks.len() {
+            let filled: u64 = 0
+            for k in 0..parts.len() + 1 {
+                let (a, z) = sense_cell(row, parts, k)
+                if z > a { filled += 1 }
+            }
+            for w in 0..wanted.len() {
+                if wanted[w] <= parts.len() && filled >= 2 {
+                    let (a, z) = sense_cell(row, parts, wanted[w])
+                    if z > a && sense_filled(row[a..z]) && (!bare[w] || sense_strong_cell(row[a..z])) {
+                        sense_hit(mut best, RANK_ASSIGN, rule)
+                        return n
+                    }
+                }
+            }
+        }
+        rows += 1
+        at = end + 1
+    }
+    std.num.min(at, n)
+}
+
+priv fn sense_columns(b: [u8], mut best: SenseBest) {
+    let n: u64 = b.len()
+    if std.bytes.find_byte(b, 0, n, '\n') >= n { return }
+    let low = sense_lowered(b)
+    for word in ["pass", "pwd", "pin", "psk", "pw", "kennwort", "token", "secret", "key", "otpauth", "totp", "senha", "wachtwoord", "contrase", "mot de", "hasł", "hasŁ", "пароль", "Пароль", "密", "パス"] {
+        let at: u64 = sense_next(low, 0, word)
+        while at < n {
+            let from: u64 = at
+            while from > 0 && at - from < 1_000 && b[from - 1] != '\n' { from -= 1 }
+            let to: u64 = sense_line_end(b, at)
+            if to >= n { break }
+            let stop: u64 = if to > from && b[to - 1] == '\r' { to - 1 } else { to }
+            let resume: u64 = to + 1
+            if (from == 0 || b[from - 1] == '\n') && stop - from <= 1_000 {
+                let line: [u8] = b[from..stop]
+                let delimiters: Vec<u8> = [',', '\t', ';', '|']
+                for delimiter in delimiters {
+                    if std.bytes.find_byte(line, 0, line.len(), delimiter) < line.len() {
+                        resume = std.num.max(resume, sense_table(b, from, stop, delimiter, mut best))
+                        if best.rank <= RANK_ASSIGN { return }
+                    }
+                }
+            }
+            at = sense_next(low, resume, word)
+        }
+    }
+}
+
+priv fn sense_pod_name(v: [u8]) -> bool {
+    let n: u64 = v.len()
+    if n < 16 || v[n - 6] != '-' { return false }
+    for i in n - 5..n {
+        if !(sense_lower(v[i]) || sense_digit(v[i])) { return false }
+    }
+    let at: u64 = n - 6
+    let size: u64 = 0
+    while at > 0 && v[at - 1] != '-' {
+        if !(sense_lower(v[at - 1]) || sense_digit(v[at - 1])) { return false }
+        at -= 1
+        size += 1
+    }
+    if size < 8 || size > 10 || at < 2 { return false }
+    for i in 0..at {
+        if !(sense_lower(v[i]) || sense_digit(v[i]) || v[i] == '-') { return false }
+    }
+    true
+}
+
+priv fn sense_markup_value(b: [u8], start: u64) -> bool {
+    let i: u64 = start
+    while i > 0 && start - i < 200 && b[i - 1] != '<' && b[i - 1] != '\n' && b[i - 1] != '>' {
+        i -= 1
+        if (b[i] == '"' || b[i] == '\'') && i > 0 && b[i - 1] == '=' {
+            let quote: u8 = b[i]
+            if std.bytes.find_byte(b, i + 1, start, quote) < start { return false }
+            let name: u64 = i - 1
+            while name > 0 && sense_wordc(b[name - 1]) { name -= 1 }
+            let low = sense_lowered(b[name..i - 1])
+            return sense_in_words(" type name id class for autocomplete ", low)
+        }
+    }
+    false
+}
+
+priv fn sense_clip(b: [u8], mut best: SenseBest) {
+    if b.len() == 0 || b.len() > SENSE_CLIP { return }
+    let low = sense_lowered(b)
+    if best.rank > RANK_ASSIGN { sense_nearby(b, low, mut best) }
+    if best.rank > RANK_ASSIGN { sense_after_user(b, low, mut best) }
+    if best.rank > RANK_ASSIGN { sense_to_enter(b, low, mut best) }
+    if best.rank > RANK_ASSIGN { sense_network_key(b, low, mut best) }
+    if best.rank > RANK_NUMBER { sense_card_code(b, low, mut best) }
+    if best.rank > RANK_ASSIGN { sense_grouped(b, low, mut best) }
+    if best.rank > RANK_ASSIGN { sense_listing(b, low, mut best) }
+}
+
+priv fn sense_symbol(c: u8) -> bool { c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '*' || c == '?' || c == '@' || c == '^' || c == '~' }
+
+priv fn sense_wrapping(c: u8) -> bool { c == '"' || c == '\'' || c == '`' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '<' || c == '>' || c == ',' || c == '.' || c == ';' || c == ':' || c == '|' || c == '=' }
+
+priv fn sense_digits_then_letters(v: [u8]) -> bool {
+    let i: u64 = 0
+    while i < v.len() && (sense_digit(v[i]) || v[i] == '.' || v[i] == ',') { i += 1 }
+    if i == 0 { return false }
+    if i < v.len() && v[i] == '-' { i += 1 }
+    while i < v.len() && sense_letter(v[i]) { i += 1 }
+    i == v.len()
+}
+
+priv fn sense_pure_parts(v: [u8]) -> bool {
+    let parts: u64 = 0
+    let i: u64 = 0
+    while i < v.len() {
+        let digits: u64 = 0
+        let letters: u64 = 0
+        while i < v.len() && v[i] != '-' {
+            if sense_digit(v[i]) || v[i] == '.' { digits += 1 } else if sense_letter(v[i]) { letters += 1 } else { return false }
+            i += 1
+        }
+        if digits > 0 && letters > 0 { return false }
+        parts += 1
+        i += 1
+    }
+    parts > 1
+}
+
+priv fn sense_coded_name(v: [u8]) -> bool {
+    let unders: u64 = 0
+    let lowers: u64 = 0
+    let uppers: u64 = 0
+    let humps: u64 = 0
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if c == '_' { unders += 1 } else if sense_lower(c) { lowers += 1 } else if sense_upper(c) {
+            uppers += 1
+            if i > 0 && sense_lower(v[i - 1]) { humps += 1 }
+        } else if !sense_digit(c) { return false }
+    }
+    if unders > 0 { return lowers == 0 || uppers == 0 || sense_word_chain(v) }
+    humps > 0 && sense_lower(v[0]) && sense_identifier(v)
+}
+
+priv fn sense_value_like(v: [u8]) -> bool {
+    let n: u64 = v.len()
+    if n < 6 || n > 64 { return false }
+    let letters: u64 = 0
+    let digits: u64 = 0
+    let inner: bool = false
+    for i in 0..n {
+        let c: u8 = v[i]
+        if sense_blank(c) || c == '=' || c == '(' || c == ')' || c >= 128 { return false }
+        if sense_letter(c) { letters += 1 }
+        if sense_digit(c) { digits += 1 }
+        if i > 0 && i + 1 < n && sense_symbol(c) { inner = true }
+    }
+    if !((letters > 0 && digits > 0) || (inner && letters > 0)) { return false }
+    let first: u8 = v[0]
+    if first == '-' || first == '/' || first == '$' || first == '%' || first == '+' || sense_at(v, 0, "./") || sense_at(v, 0, "~/") { return false }
+    if (first == '#' || first == '@') && sense_reference_name(v[1..n]) { return false }
+    if first == '#' && n <= 9 && sense_all_hex(v[1..n]) { return false }
+    let low = sense_lowered(v)
+    if sense_has(low, "://") || sense_at(low, 0, "www.") || sense_at(low, 0, "0x") || sense_at(low, 0, "u+") || sense_at(low, 0, "sha1-") || sense_at(low, 0, "sha256-") || sense_at(low, 0, "sha256:") || sense_at(low, 0, "sha512-") || sense_at(low, 0, "arn:") { return false }
+    if sense_is_email(v) || sense_is_version(v) || sense_is_date(v) || sense_is_measure(v) || sense_is_color(v) || sense_is_file(v) { return false }
+    if sense_member(v) || sense_stands_for(v) || sense_type_word(v) || sense_coded_name(v) || sense_in_words(SENSE_TECH, v) { return false }
+    if sense_digits_then_letters(v) || sense_pure_parts(v) || sense_pod_name(v) { return false }
+    if (n == 40 || n == 64 || n == 32) && sense_all_hex(v) { return false }
+    if std.bytes.find_byte(v, 0, n, '/') < n && !inner { return false }
+    if std.bytes.find_byte(v, 0, n, '\\') < n && (first == '\\' || sense_has(v, ":\\")) { return false }
+    let at: u64 = std.bytes.find_byte(v, 0, n, '@')
+    if at < n && at + 1 < n && (sense_digit(v[at + 1]) || v[at + 1] == 'v') && std.bytes.find_byte(v, at, n, '.') < n { return false }
+    let colon: u64 = std.bytes.find_byte(v, 0, n, ':')
+    if colon < n && colon + 1 < n && sense_digit(v[colon + 1]) { return false }
+    true
+}
+
+priv fn sense_run_after(b: [u8], from: u64, to: u64) -> bool {
+    let i: u64 = from
+    while i < to {
+        if sense_blank(b[i]) || b[i] == '|' || b[i] == ',' || b[i] == ';' {
+            i += 1
+            continue
+        }
+        let start: u64 = i
+        while i < b.len() && !sense_blank(b[i]) && b[i] != '|' && b[i] != ',' && b[i] != ';' { i += 1 }
+        let first: u64 = start
+        let last: u64 = i
+        while first < last && sense_wrapping(b[first]) { first += 1 }
+        while last > first && (sense_wrapping(b[last - 1]) || ((b[last - 1] == '!' || b[last - 1] == '?') && !sense_has(b[first..last - 1], "!"))) { last -= 1 }
+        let eq: u64 = last
+        while eq > first && b[eq - 1] != '=' { eq -= 1 }
+        if eq > first { first = eq }
+        while first < last && sense_wrapping(b[first]) { first += 1 }
+        if sense_value_like(b[first..last]) && !sense_markup_value(b, first) {
+            let whole: u64 = start
+            while whole > 0 && start - whole < 80 && (sense_wordc(b[whole - 1])) { whole -= 1 }
+            if !sense_pod_name(b[whole..last]) { return true }
+        }
+    }
+    false
+}
+
+priv fn sense_next_line(b: [u8], from: u64) -> (u64, u64) {
+    let n: u64 = b.len()
+    let start: u64 = sense_line_end(b, from)
+    let lines: u64 = 0
+    while start < n && sense_blank(b[start]) {
+        if b[start] == '\n' { lines += 1 }
+        start += 1
+    }
+    if lines == 0 || lines > 2 { return (n, n) }
+    let end: u64 = sense_line_end(b, start)
+    (start, std.num.min(end, start + 100))
+}
+
+priv fn sense_follows(b: [u8], end: u64) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = end
+    if i < n && b[i] == '\'' && i + 1 < n && (b[i + 1] == 's' || b[i + 1] == 'S') { i += 2 } else {
+        while i < n && (sense_letter(b[i]) || b[i] == '_' || b[i] == '-') { i += 1 }
+    }
+    let stop: u64 = std.num.min(sense_line_end(b, i), i + 60)
+    if sense_run_after(b, i, stop) { return true }
+    let (from, to) = sense_next_line(b, i)
+    sense_run_after(b, from, to)
+}
+
+priv fn sense_precedes(b: [u8], at: u64) -> bool {
+    let chunk: u64 = at
+    while chunk > 0 && !sense_blank(b[chunk - 1]) && b[chunk - 1] != '(' && at - chunk < 80 { chunk -= 1 }
+    let from: u64 = if chunk < 40 { 0 } else { chunk - 40 }
+    while from > 0 && !sense_blank(b[from - 1]) && chunk - from < 110 { from -= 1 }
+    from < chunk && sense_run_after(b, from, chunk)
+}
+
+priv fn sense_to_enter(b: [u8], low: [u8], mut best: SenseBest) {
+    for verb in ["use ", "enter ", "type ", "with ", "nimm ", "utilisez ", "usa ", "gebruik "] {
+        let at: u64 = sense_next(low, 0, verb)
+        while at < low.len() {
+            let from: u64 = at + verb.len()
+            if (at == 0 || !sense_letter(b[at - 1])) && sense_opens(b, low, from) {
+                sense_hit(mut best, RANK_ASSIGN, "assign.password")
+                return
+            }
+            at = sense_next(low, from, verb)
+        }
+    }
+}
+
+priv fn sense_opens(b: [u8], low: [u8], from: u64) -> bool {
+    let n: u64 = b.len()
+    let end: u64 = from
+    while end < n && !sense_blank(b[end]) && end - from < 70 { end += 1 }
+    if end == from || !sense_run_after(b, from, from + 1) { return false }
+    let tail: [u8] = low[end..std.num.min(n, end + 40)]
+    for phrase in ["to get in", "to log in", "to login", "to log on", "to sign in", "to connect", "to unlock", "to access", "to join", "to authenticate", "to open", "for the server", "for the wifi", "to reach the", "anzumelden", "zum anmelden", "pour vous connecter", "pour se connecter", "para entrar", "para acceder", "om in te loggen"] {
+        if sense_has(tail, phrase) { return true }
+    }
+    false
+}
+
+priv fn sense_network_key(b: [u8], low: [u8], mut best: SenseBest) {
+    for name in ["wpa key", "wpa2 key", "wpa3 key", "wpa/wpa2 key", "wpa2-psk key", "network key", "security key", "wi-fi key", "wifi key", "wlan key", "key content", "wpa-schlüssel", "wlan-schlüssel", "netzwerkschlüssel", "clé wifi", "clé wpa"] {
+        let at: u64 = sense_next(low, 0, name)
+        while at < low.len() {
+            let end: u64 = at + name.len()
+            if (at == 0 || !sense_letter(b[at - 1])) && sense_keyed_value(b, low, end) {
+                sense_hit(mut best, RANK_ASSIGN, "assign.key")
+                return
+            }
+            at = sense_next(low, end, name)
+        }
+    }
+}
+
+priv fn sense_keyed_value(b: [u8], low: [u8], end: u64) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = end
+    let linked: bool = false
+    while i < n && i - end < 24 {
+        if b[i] == ':' || b[i] == '=' || b[i] == '\t' || b[i] == '\n' {
+            linked = true
+            i += 1
+        } else if b[i] == ' ' || b[i] == ')' || b[i] == '*' {
+            if i + 1 < n && b[i] == ' ' && b[i + 1] == ' ' { linked = true }
+            i += 1
+        } else if sense_at(low, i, "is ") || sense_at(low, i, "ist ") || sense_at(low, i, "est ") {
+            linked = true
+            i += 3
+        } else {
+            break
+        }
+    }
+    if !linked || i >= n { return false }
+    let quoted: bool = b[i] == '"' || b[i] == '\''
+    if quoted { i += 1 }
+    let stop: u64 = i
+    while stop < n && stop - i < 70 && b[stop] != '\n' && (if quoted { b[stop] != '"' && b[stop] != '\'' } else { !sense_blank(b[stop]) }) { stop += 1 }
+    while stop > i && (b[stop - 1] == '.' || b[stop - 1] == ',' || b[stop - 1] == '\r') { stop -= 1 }
+    let v: [u8] = b[i..stop]
+    v.len() >= 8 && v.len() <= 63 && !sense_stands_for(v) && !sense_in_words(SENSE_PLAIN, v) && !sense_has(v, "://")
+}
+
+priv fn sense_nearby(b: [u8], low: [u8], mut best: SenseBest) {
+    for name in ["password", "passwd", "pwd", "passphrase", "passcode", "kennwort", "passwort", "mot de passe", "contraseña", "contrasena", "senha", "wachtwoord", "hasło", "пароль", "密码", "密碼", "パスワード", "contraseÑa", "hasŁo", "Пароль", "ПАРОЛЬ"] { sense_near_name(b, low, name, false, "assign.password", mut best) }
+    for name in ["pass", "pw", "psk", "pin"] { sense_near_name(b, low, name, true, "assign.password", mut best) }
+    sense_near_name(b, low, "secret", false, "assign.secret", mut best)
+}
+
+priv fn sense_near_name(b: [u8], low: [u8], name: str, whole: bool, rule: str, mut best: SenseBest) {
+    if best.rank <= RANK_ASSIGN { return }
+    let at: u64 = sense_next(low, 0, name)
+    while at < low.len() {
+        let end: u64 = at + name.len()
+        let open: bool = !whole || at == 0 || !sense_letter(b[at - 1]) || (sense_upper(b[at]) && sense_lower(b[at - 1]))
+        let after: u64 = end
+        if after < b.len() && (b[after] == 's' || b[after] == 'S') { after += 1 }
+        let shut: bool = after >= b.len() || !sense_letter(b[after]) || (sense_upper(b[after]) && sense_lower(b[after - 1])) || name.len() > 8
+        if open && shut && (sense_follows(b, after) || sense_precedes(b, at)) {
+            sense_hit(mut best, RANK_ASSIGN, rule)
+            return
+        }
+        at = sense_next(low, end, name)
+    }
+}
+
+priv fn sense_after_user(b: [u8], low: [u8], mut best: SenseBest) {
+    for name in ["login", "user", "username", "user name", "email", "e-mail", "benutzer", "benutzername", "anmeldung", "usuario", "usuário", "utilisateur", "identifiant", "gebruiker", "użytkownik", "логин"] {
+        let at: u64 = sense_next(low, 0, name)
+        while at < low.len() {
+            let end: u64 = at + name.len()
+            if (at == 0 || !sense_letter(b[at - 1])) && (end >= b.len() || !sense_letter(b[end])) && sense_pair(b, end) {
+                sense_hit(mut best, RANK_ASSIGN, "assign.password")
+                return
+            }
+            at = sense_next(low, end, name)
+        }
+    }
+}
+
+priv fn sense_pair(b: [u8], end: u64) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = end
+    while i < n && i - end < 8 && (b[i] == ' ' || b[i] == '\t' || b[i] == ':' || b[i] == '=' || b[i] == '"' || b[i] == '\r' || (b[i] == '\n' && i - end < 3)) { i += 1 }
+    let name: u64 = i
+    while i < n && i - name < 80 && !sense_blank(b[i]) && b[i] != '/' && b[i] != ',' && b[i] != '|' { i += 1 }
+    if i == name { return false }
+    while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '"') { i += 1 }
+    if i >= n || !(b[i] == '/' || b[i] == ',' || b[i] == '|' || b[i] == '\n' || b[i] == '\r') { return false }
+    i += 1
+    let lines: u64 = 0
+    while i < n && sense_blank(b[i]) && lines < 3 {
+        if b[i] == '\n' { lines += 1 }
+        i += 1
+    }
+    let stop: u64 = i
+    while stop < n && !sense_blank(b[stop]) && stop - i < 80 { stop += 1 }
+    sense_run_after(b, i, stop)
+}
+
+priv fn sense_card_code(b: [u8], low: [u8], mut best: SenseBest) {
+    for name in ["cvv", "cvv2", "cvc", "cvc2", "security code", "card code", "kartenprüfnummer", "prüfziffer", "code de sécurité", "cryptogramme", "código de seguridad", "código de segurança"] {
+        let at: u64 = sense_next(low, 0, name)
+        while at < low.len() {
+            let end: u64 = at + name.len()
+            if (at == 0 || !sense_letter(b[at - 1])) && (end >= b.len() || !sense_alnum(b[end])) && sense_short_number(b, low, end) {
+                sense_hit(mut best, RANK_NUMBER, "number.card")
+                return
+            }
+            at = sense_next(low, end, name)
+        }
+    }
+}
+
+priv fn sense_short_number(b: [u8], low: [u8], end: u64) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = end
+    while i < n && i - end < 16 {
+        if sense_digit(b[i]) {
+            let len: u64 = sense_digits_at(b, i)
+            return (len == 3 || len == 4) && (i + len >= n || !(sense_alnum(b[i + len]) || (b[i + len] == '.' && i + len + 1 < n && sense_digit(b[i + len + 1]))))
+        }
+        if sense_letter(b[i]) {
+            if sense_at(low, i, "is ") || sense_at(low, i, "ist ") || sense_at(low, i, "est ") || sense_at(low, i, "es ") { i += 3 } else { return false }
+            continue
+        }
+        if b[i] == '\n' && i > end + 3 { return false }
+        i += 1
+    }
+    false
+}
+
+priv fn sense_group_char(c: u8) -> bool { sense_alnum(c) }
+
+priv fn sense_grouped(b: [u8], low: [u8], mut best: SenseBest) {
+    let told: bool = sense_has(low, "authenticator") || sense_has(low, "2fa") || sense_has(low, "secret") || sense_has(low, "setup key") || sense_has(low, "recovery key") || sense_has(low, "two-factor") || sense_has(low, "totp")
+    if !told { return }
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n {
+        if !sense_group_char(b[i]) || (i > 0 && sense_group_char(b[i - 1])) {
+            i += 1
+            continue
+        }
+        let size: u64 = 0
+        while i + size < n && sense_group_char(b[i + size]) { size += 1 }
+        if size < 4 || size > 8 {
+            i += size
+            continue
+        }
+        let at: u64 = i
+        let groups: u64 = 0
+        let digits: bool = false
+        let letters: bool = false
+        let coded: bool = true
+        let hexed: bool = true
+        while at < n {
+            let len: u64 = 0
+            while at + len < n && sense_group_char(b[at + len]) { len += 1 }
+            if len == 0 || len > size || (len < size && len < 2) { break }
+            for k in at..at + len {
+                let c: u8 = b[k]
+                if sense_digit(c) { digits = true } else { letters = true }
+                if c == '0' || c == '1' || c == '8' || c == '9' { coded = false }
+                if !sense_hexc(c) { hexed = false }
+            }
+            groups += 1
+            at += len
+            if len < size || at + 1 >= n || !(b[at] == ' ' || b[at] == '-') || !sense_group_char(b[at + 1]) { break }
+            at += 1
+        }
+        if groups >= 4 && letters && (coded || hexed) && (digits || (groups >= 8 && size == 4)) {
+            sense_hit(mut best, RANK_ASSIGN, "assign.secret")
+            return
+        }
+        i = if at > i { at } else { i + size }
+    }
+}
+
+priv fn sense_numbered(v: [u8]) -> bool {
+    let i: u64 = 0
+    while i < v.len() && sense_letter(v[i]) { i += 1 }
+    if i < 2 || i >= v.len() || v[i] != '-' { return false }
+    while i < v.len() && (sense_digit(v[i]) || v[i] == '-') { i += 1 }
+    i == v.len()
+}
+
+priv fn sense_commit_cell(v: [u8]) -> bool { v.len() >= 7 && v.len() <= 12 && sense_all_hex(v) }
+
+priv fn sense_cell_ok(v: [u8]) -> bool {
+    let n: u64 = v.len()
+    if n < 8 || n > 40 { return false }
+    let digits: u64 = 0
+    for i in 0..n {
+        let c: u8 = v[i]
+        if sense_digit(c) { digits += 1 } else if !(sense_letter(c) || c == '-') { return false }
+    }
+    if (n == 32 || n == 40) && sense_all_hex(v) { return false }
+    if sense_uuid(v) || sense_digits_then_letters(v) || sense_is_date(v) || sense_numbered(v) || sense_pod_name(v) { return false }
+    let i: u64 = 0
+    while i < n {
+        let from: u64 = i
+        while i < n && sense_letter(v[i]) { i += 1 }
+        let letters: u64 = i - from
+        let word: bool = letters >= 3 && (from == 0 || v[from - 1] == '-') && (i >= n || v[i] == '-') && sense_wordy(v[from..i])
+        if word && letters >= 4 { return false }
+        if from == 0 && letters >= 4 && i < n && sense_wordy(v[0..i]) {
+            let k: u64 = i
+            while k < n && sense_digit(v[k]) { k += 1 }
+            if k == n { return false }
+        }
+        if i == from { i += 1 }
+    }
+    true
+}
+
+priv fn sense_same_shape(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if (a[i] == '-') != (b[i] == '-') { return false }
+    }
+    true
+}
+
+priv fn sense_listing(b: [u8], low: [u8], mut best: SenseBest) {
+    let n: u64 = b.len()
+    let cells: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    let line: u64 = 0
+    let hashes: u64 = 0
+    while line < n {
+        let end: u64 = sense_line_end(b, line)
+        let i: u64 = line
+        let found: Vec<u64> = []
+        let lengths: Vec<u64> = []
+        let dirty: bool = false
+        while i < end {
+            if sense_blank(b[i]) || b[i] == ',' || b[i] == ';' || b[i] == '|' {
+                i += 1
+                continue
+            }
+            let from: u64 = i
+            while i < end && !sense_blank(b[i]) && b[i] != ',' && b[i] != ';' && b[i] != '|' { i += 1 }
+            let v: [u8] = b[from..i]
+            if sense_is_date(v) || sense_is_file(v) || (v.len() > 1 && v.len() <= 7 && sense_letter(v[v.len() - 1]) && sense_digits_then_letters(v)) { dirty = true }
+            if sense_commit_cell(v) { hashes += 1 }
+            if sense_cell_ok(v) {
+                found.push(from)
+                lengths.push(v.len())
+            }
+        }
+        if !dirty {
+            for k in 0..found.len() {
+                cells.push(found[k])
+                sizes.push(lengths[k])
+            }
+        }
+        line = end + 1
+    }
+    let count: u64 = cells.len()
+    if count < 4 { return }
+    let keyed: bool = sense_has(low, "backup") || sense_has(low, "recovery")
+    let headed: bool = keyed || sense_has(low, "code") || sense_has(low, "2fa") || sense_has(low, "wiederherstellung")
+    for k in 0..count {
+        let first: [u8] = b[cells[k]..cells[k] + sizes[k]]
+        let same: u64 = 0
+        let mixed: u64 = 0
+        let numbers: u64 = 0
+        let commits: u64 = 0
+        for j in 0..count {
+            let other: [u8] = b[cells[j]..cells[j] + sizes[j]]
+            if !sense_same_shape(first, other) { continue }
+            same += 1
+            if sense_mixed(other, 0, other.len()) { mixed += 1 }
+            if !sense_has_letter(other) { numbers += 1 }
+            if sense_commit_cell(other) { commits += 1 }
+        }
+        if !headed && hashes >= 5 && commits == same { continue }
+        if same >= 4 && (mixed * 2 >= same || (keyed && numbers == same)) {
+            sense_hit(mut best, RANK_ASSIGN, "assign.secret")
+            return
+        }
+    }
+}
+
+priv fn sense_command(b: [u8], mut best: SenseBest) {
+    let n: u64 = b.len()
+    for tool in ["sshpass", "mysql", "mariadb", "mongo", "redis-cli", "ldapsearch", "ldapmodify", "ldapadd", "smbclient", "openssl"] {
+        let at: u64 = sense_next(b, 0, tool)
+        while at < n {
+            if (at == 0 || !sense_alnum(b[at - 1])) && sense_command_line(b, at, tool) {
+                sense_hit(mut best, RANK_ASSIGN, "assign.password")
+                return
+            }
+            at = sense_next(b, at + tool.len(), tool)
+        }
+    }
+}
+
+priv fn sense_argument(b: [u8], from: u64) -> (u64, u64) {
+    let n: u64 = b.len()
+    let i: u64 = from
+    while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\\' || b[i] == '\n' || b[i] == '\r') && i - from < 16 { i += 1 }
+    if i < n && (b[i] == '"' || b[i] == '\'') {
+        let quote: u8 = b[i]
+        let stop: u64 = i + 1
+        while stop < n && b[stop] != quote && b[stop] != '\n' && stop - i < 256 { stop += 1 }
+        return (i + 1, stop)
+    }
+    let stop: u64 = i
+    while stop < n && !sense_blank(b[stop]) && stop - i < 256 { stop += 1 }
+    (i, stop)
+}
+
+priv fn sense_secret_argument(b: [u8], from: u64, to: u64) -> bool {
+    if to <= from + 1 { return false }
+    let v: [u8] = b[from..to]
+    v[0] != '$' && v[0] != '-' && v[0] != '<' && v[0] != '*' && !sense_stands_for(v)
+}
+
+priv fn sense_command_line(b: [u8], at: u64, tool: str) -> bool {
+    let n: u64 = b.len()
+    let end: u64 = sense_line_end(b, at)
+    let turns: u64 = 0
+    while turns < 8 && end < n && end > 0 && b[end - 1] == '\\' {
+        end = sense_line_end(b, end + 1)
+        turns += 1
+    }
+    end = std.num.min(end, at + 1_024)
+    let i: u64 = at + tool.len()
+    while i < end {
+        if !sense_blank(b[i]) {
+            i += 1
+            continue
+        }
+        let from: u64 = i + 1
+        i += 1
+        let stop: u64 = from
+        while stop < n && !sense_blank(b[stop]) && stop - from < 256 { stop += 1 }
+        let word: [u8] = b[from..stop]
+        if word.len() < 2 { continue }
+        if tool == "openssl" {
+            if sense_at(word, 0, "pass:") && sense_secret_argument(b, from + 5, stop) { return true }
+            continue
+        }
+        if tool == "smbclient" {
+            let mark: u64 = std.bytes.find_byte(word, 0, word.len(), '%')
+            if mark > 0 && sense_secret_argument(b, from + mark + 1, stop) { return true }
+            continue
+        }
+        if sense_at(word, 0, "--password") && !(tool == "redis-cli") {
+            let attached: bool = word.len() > 11 && word[10] == '='
+            let loose: bool = word.len() == 10 && !(tool == "mysql" || tool == "mariadb")
+            if attached || loose {
+                let (a, z) = sense_argument(b, if attached { from + 11 } else { stop })
+                if sense_secret_argument(b, a, z) { return true }
+            }
+            continue
+        }
+        let flag: str = if tool == "redis-cli" { "-a" } else if tool == "ldapsearch" || tool == "ldapmodify" || tool == "ldapadd" { "-w" } else { "-p" }
+        if !sense_at(word, 0, flag) { continue }
+        if word.len() > 2 {
+            let (a, z) = sense_argument(b, from + 2)
+            if sense_secret_argument(b, a, z) && !(tool == "mongo" && sense_digits_at(b, a) == z - a) { return true }
+        } else if !(tool == "mysql" || tool == "mariadb") {
+            let (a, z) = sense_argument(b, stop)
+            if sense_secret_argument(b, a, z) { return true }
+        }
+    }
+    false
+}

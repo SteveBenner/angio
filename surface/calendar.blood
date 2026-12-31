@@ -1,0 +1,114 @@
+namespace shunt.window
+
+priv const CALENDAR_DAY_MS: i64 = 86_400_000
+priv const CALENDAR_MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+priv const CALENDAR_LONG: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+priv const CALENDAR_WEEK: [str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+
+@derive(Copy)
+pub struct CalendarDate {
+    pub year: i64
+    pub month: i64
+    pub day: i64
+}
+
+priv fn calendar_floor(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0i64 && a < 0i64 { q - 1i64 } else { q }
+}
+
+pub fn calendar_date(serial: i64) -> CalendarDate {
+    let c = civil(serial)
+    CalendarDate { year: c.year, month: c.month.to_i64(), day: c.day }
+}
+
+pub fn calendar_serial(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2i64 { year - 1i64 } else { year }
+    let era = calendar_floor(y, 400i64)
+    let yoe = y - era * 400i64
+    let mp = if month > 2i64 { month - 3i64 } else { month + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + day - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146_097i64 + doe - 719_468i64
+}
+
+pub fn calendar_today(wall_ms: i64, zone_s: i64) -> i64 { calendar_floor(wall_ms + zone_s * 1_000i64, CALENDAR_DAY_MS) }
+
+pub fn calendar_begin_ms(serial: i64, zone_s: i64) -> i64 { serial * CALENDAR_DAY_MS - zone_s * 1_000i64 }
+
+pub fn calendar_weekday(serial: i64) -> u64 {
+    let shifted = serial + 3i64
+    (shifted - calendar_floor(shifted, 7i64) * 7i64).to_u64()
+}
+
+pub fn calendar_month_start(serial: i64) -> i64 {
+    let d = calendar_date(serial)
+    calendar_serial(d.year, d.month, 1i64)
+}
+
+pub fn calendar_month_step(serial: i64, by: i64) -> i64 {
+    let d = calendar_date(serial)
+    let months = d.year * 12i64 + d.month - 1i64 + by
+    let year = calendar_floor(months, 12i64)
+    let month = months - year * 12i64 + 1i64
+    let start = calendar_serial(year, month, 1i64)
+    let next = calendar_serial(if month == 12i64 { year + 1i64 } else { year }, if month == 12i64 { 1i64 } else { month + 1i64 }, 1i64)
+    start + std.num.min(d.day - 1i64, next - start - 1i64)
+}
+
+pub fn calendar_label(serial: i64) -> str {
+    let d = calendar_date(serial)
+    "${CALENDAR_MONTHS[(d.month - 1i64).to_u64()]} ${d.day}, ${d.year}"
+}
+
+pub fn calendar_since(wall_ms: i64, zone_s: i64) -> str {
+    let d = calendar_date(calendar_today(wall_ms, zone_s))
+    "${CALENDAR_LONG[(d.month - 1i64).to_u64()]} ${d.year}"
+}
+
+pub fn calendar_clock(wall_ms: i64, zone_s: i64) -> str {
+    let local = wall_ms + zone_s * 1_000i64
+    let inside = local - calendar_floor(local, CALENDAR_DAY_MS) * CALENDAR_DAY_MS
+    let minutes = inside / 60_000i64
+    let hour = minutes / 60i64
+    let rest = minutes % 60i64
+    let pad = if rest < 10i64 { "0" } else { "" }
+    "$hour:$pad$rest"
+}
+
+pub const CALENDAR_WIDE: f32 = 248.0
+pub const CALENDAR_TALL: f32 = 252.0
+
+pub fn calendar_draw(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, x: f32, y: f32, cursor: i64, chosen: i64) {
+    let start = calendar_month_start(cursor)
+    let d = calendar_date(start)
+    let lead = calendar_weekday(start)
+    let today = calendar_today(s.wall_ms, s.zone_s)
+    ctl_popover(k, mut v, "calendar", x, y, CALENDAR_WIDE, CALENDAR_TALL) { mut v =>
+        ctl_icon_button(s, k, mut v, .CalPrev, .ChevronRight, "Previous month", 8.0, 8.0, true)
+        ctl_text(k, mut v, "${CALENDAR_LONG[(d.month - 1i64).to_u64()]} ${d.year}", .Strong, k.text, 40.0, 12.0, 168.0, .Center)
+        ctl_icon_button(s, k, mut v, .CalNext, .ChevronRight, "Next month", 212.0, 8.0, false)
+        for i in 0..7u64 {
+            ctl_text(k, mut v, CALENDAR_WEEK[i], .Meta, k.text_quiet, 12.0 + 32.0 * i.to_f32(), 44.0, 32.0, .Center)
+        }
+        let count = calendar_month_step(start, 1i64) - start
+        for i in 0..count.to_u64() {
+            let cell = lead + i
+            let cx = 12.0 + 32.0 * (cell % 7u64).to_f32()
+            let cy = 66.0 + 30.0 * (cell / 7u64).to_f32()
+            let serial = start + i.to_i64()
+            let act = SettingsAct.CalDay { day: serial }
+            if serial == cursor && s.ring { ctl_ring(k, mut v, cx + 2.0, cy, 28.0, 26.0, 6.0) }
+            ctl_place(k, mut v, "d$i", cx + 2.0, cy, 28.0, 26.0, ui.Style {}) { mut v =>
+                let hovered = ctl_hit(mut v, act)
+                let ground = if serial == chosen { k.accent } else if hovered { ctl_hover(k, k.popover) } else { k.popover }
+                ctl_fill(k, mut v, 0.0, 0.0, 28.0, 26.0, ground, 6.0)
+                let ink = if serial == chosen { k.accent_contrast } else { k.text }
+                let face: Face = if serial == today { .Strong } else { .Body }
+                ctl_text(k, mut v, "${i + 1u64}", face, ink, 0.0, 3.0, 28.0, .Center)
+                if serial == today { ctl_fill(k, mut v, 10.0, 22.0, 8.0, 2.0, ink, 1.0) }
+                v.describe_label(calendar_label(serial))
+            }
+        }
+    }
+}

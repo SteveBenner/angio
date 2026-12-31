@@ -1,0 +1,471 @@
+namespace shunt.hands
+
+pub const APP_ID: str = "io.github.SteveBenner.Shunt"
+pub const TOKEN_NAME: str = "paste-token"
+pub const FOCUS_WAIT_NS: u64 = 500_000_000
+const ACTIVE_SETTLE_NS: u64 = 40_000_000
+const EMPTY_SETTLE_NS: u64 = 120_000_000
+const FOCUS_POLL_NS: u64 = 10_000_000
+const OPEN_WAIT_NS: u64 = 3_000_000_000
+const CALL_WAIT_NS: u64 = 3_000_000_000
+const ASK_WAIT_NS: u64 = 120_000_000_000
+const RESTORE_WAIT_NS: u64 = 10_000_000_000
+const PICK_WAIT_NS: u64 = 600_000_000_000
+const TOKEN_MAX_BYTES: u64 = 4_096
+const TITLE_MAX_BYTES: u64 = 200
+const PATH_MAX_BYTES: u64 = 4_096
+const REMOTE: str = "org.freedesktop.portal.RemoteDesktop"
+const CHOOSER: str = "org.freedesktop.portal.FileChooser"
+const KEYBOARD: u32 = 1
+const PERSIST_UNTIL_REVOKED: u32 = 2
+const KEY_CONTROL: i32 = 0xffe3
+const KEY_SHIFT: i32 = 0xffe1
+const KEY_V: i32 = 0x76
+const KEY_INSERT: i32 = 0xff63
+
+pub shareable service Consent {
+    fn ask_to_paste() fails { shunt.Trouble }
+}
+
+pub linear struct State {
+    address: str
+    display: str
+    xauthority: str
+    terminals: Vec<str>
+    portal: Option<blib_linux_desk.portal.Portal>
+    session: str
+    agreed: bool
+    refused: bool
+}
+
+pub struct Grant {
+    pub session: str
+    pub token: str
+}
+
+fn text(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.text(value) }
+
+fn object(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.path(value) }
+
+fn number(value: u32) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.Value.Uint32(value) }
+
+fn entry(key: str, value: blib_linux_desk.dbus.Value) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.entry(key, value) }
+
+pub fn State.new(env: std.sys.EnvMap, terminals: [str]) -> State {
+    State {
+        address: shunt.linux.bus_address(env)
+        display: env.get("DISPLAY") ?? ""
+        xauthority: env.get("XAUTHORITY") ?? ""
+        terminals: [name.lower() for name in terminals]
+        portal: .None
+        session: ""
+        agreed: false
+        refused: false
+    }
+}
+
+fn shut(move held: blib_linux_desk.portal.Portal) needs { std.sys.Net } { held.close() }
+
+fn discard(mut s: State) needs { std.sys.Net } {
+    let held = std.mem.replace(mut s.portal, .None)
+    if move held is .Some(portal) { shut(move portal) }
+    s.session = ""
+}
+
+fn install(mut s: State, move portal: blib_linux_desk.portal.Portal, session: str) needs { std.sys.Net } {
+    discard(mut s)
+    let empty = std.mem.replace(mut s.portal, .Some(move portal))
+    if move empty is .Some(old) { shut(move old) }
+    s.session = session.clone()
+}
+
+fn still_there(mut s: State) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let held = std.mem.replace(mut s.portal, .None)
+    if move held is .Some(portal) {
+        let heard: Result<Vec<blib_linux_desk.dbus.Message>, blib_linux_desk.Trouble> = try portal.signals()
+        match heard {
+            .Ok(messages) => {
+                for m in messages {
+                    if m.member == "Closed" && m.path == s.session { s.session = "" }
+                }
+                if !portal.gone() {
+                    let empty = std.mem.replace(mut s.portal, .Some(move portal))
+                    if move empty is .Some(old) { shut(move old) }
+                    return true
+                }
+                shut(move portal)
+            }
+            .Err(_) => shut(move portal)
+        }
+        s.session = ""
+    }
+    false
+}
+
+fn examine(mut portal: blib_linux_desk.portal.Portal, interface: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let version = portal.version(interface, CALL_WAIT_NS)?
+    if version == 0 { fail blib_linux_desk.Trouble.Missing { what: interface.clone() } }
+    portal.listen(blib_linux_desk.portal.SESSION_IFACE, "Closed")?
+    version
+}
+
+fn dial(address: str, interface: str) -> blib_linux_desk.portal.Portal needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let portal = blib_linux_desk.portal.open(address, APP_ID, OPEN_WAIT_NS)?
+    let seen: Result<u32, blib_linux_desk.Trouble> = try examine(mut portal, interface)
+    match seen {
+        .Ok(_) => move portal
+        .Err(e) => {
+            portal.close()
+            fail e
+        }
+    }
+}
+
+fn answered(answer: blib_linux_desk.portal.Answer, what: str) -> blib_linux_desk.dbus.Value fails { blib_linux_desk.Trouble } {
+    if answer.code != 0 { fail blib_linux_desk.Trouble.Refused { why: "$what was refused" } }
+    answer.results.clone()
+}
+
+fn result_text(results: blib_linux_desk.dbus.Value, name: str) -> str {
+    match results.lookup(name) {
+        .Some(value) => value.as_text()
+        .None => ""
+    }
+}
+
+pub fn open_session(mut portal: blib_linux_desk.portal.Portal, token: str, wait_ns: u64) -> Grant needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    let version = portal.version(REMOTE, CALL_WAIT_NS)?
+    let name = portal.token()
+    let made = portal.request(REMOTE, "CreateSession", [], [entry("session_handle_token", text(name))], CALL_WAIT_NS, { => false })?
+    let session = result_text(answered(made, "a remote keyboard")?, "session_handle")
+    if session.len == 0 { fail blib_linux_desk.Trouble.Broken { why: "the portal gave no session" } }
+    let devices: Vec<blib_linux_desk.dbus.Value> = [entry("types", number(KEYBOARD))]
+    if version >= 2 {
+        devices.push(entry("persist_mode", number(PERSIST_UNTIL_REVOKED)))
+        if token.len > 0 { devices.push(entry("restore_token", text(token))) }
+    }
+    let chosen = portal.request(REMOTE, "SelectDevices", [object(session)], move devices, CALL_WAIT_NS, { => false })?
+    let _ = answered(chosen, "a remote keyboard")?
+    let started = portal.request(REMOTE, "Start", [object(session), text("")], [], wait_ns, { => false })?
+    let results = answered(started, "pasting")?
+    let types = match results.lookup("devices") {
+        .Some(value) => value.as_number()
+        .None => 0
+    }
+    if types % 2 != 1 { fail blib_linux_desk.Trouble.Refused { why: "pasting was not allowed: no keyboard" } }
+    Grant { session, token: result_text(results, "restore_token") }
+}
+
+fn stored_token() -> str needs { shunt.Keyring } {
+    let loaded: Result<Option<Vec<u8>>, shunt.Trouble> = try shunt.Keyring.load(TOKEN_NAME)
+    match loaded {
+        .Ok(found) => {
+            if found is .Some(bytes) {
+                if bytes.len() <= TOKEN_MAX_BYTES { return std.text.from_utf8_lossy(bytes.view_of()) }
+            }
+            ""
+        }
+        .Err(_) => ""
+    }
+}
+
+fn store_token(token: str) needs { shunt.Keyring } fails { shunt.Trouble } {
+    if token.len > 0 { shunt.Keyring.save(TOKEN_NAME, std.bytes.of_str(token))? }
+    else { shunt.Keyring.forget(TOKEN_NAME)? }
+}
+
+fn forget_token() needs { shunt.Keyring } {
+    let done: Result<(), shunt.Trouble> = try shunt.Keyring.forget(TOKEN_NAME)
+    if done is .Err(_) {}
+}
+
+pub fn State.can_paste(mut s: State) -> bool needs { shunt.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if s.refused { return false }
+    if !still_there(mut s) {
+        let dialed = try dial(s.address, REMOTE)
+        match move dialed {
+            .Ok(portal) => install(mut s, move portal, "")
+            .Err(_) => return false
+        }
+    }
+    if s.session.len > 0 || s.agreed { return true }
+    s.agreed = stored_token().len > 0
+    s.agreed
+}
+
+pub fn State.ask(mut s: State) needs { shunt.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    let dialed = try dial(s.address, REMOTE)
+    match move dialed {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(portal) => {
+            let token = stored_token()
+            let opened: Result<Grant, blib_linux_desk.Trouble> = try open_session(mut portal, token, ASK_WAIT_NS)
+            match opened {
+                .Err(e) => {
+                    portal.close()
+                    if e is .Refused { .. } {
+                        s.refused = true
+                        s.agreed = false
+                        discard(mut s)
+                        forget_token()
+                    }
+                    fail shunt.linux.from_desk(e)
+                }
+                .Ok(grant) => {
+                    install(mut s, move portal, grant.session)
+                    s.refused = false
+                    s.agreed = true
+                    store_token(grant.token)?
+                }
+            }
+        }
+    }
+}
+
+fn restore(mut s: State) needs { shunt.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    if s.session.len > 0 { return }
+    let token = stored_token()
+    if token.len == 0 { fail shunt.Trouble.Refused { why: "pasting is not allowed yet" } }
+    let held = std.mem.replace(mut s.portal, .None)
+    let .Some(portal) = move held else { fail shunt.Trouble.Away { what: "the desktop portal" } }
+    let opened: Result<Grant, blib_linux_desk.Trouble> = try open_session(mut portal, token, RESTORE_WAIT_NS)
+    let empty = std.mem.replace(mut s.portal, .Some(move portal))
+    if move empty is .Some(old) { shut(move old) }
+    match opened {
+        .Ok(grant) => {
+            s.session = grant.session.clone()
+            store_token(grant.token)?
+        }
+        .Err(e) => {
+            s.agreed = false
+            if e is .Refused { .. } {
+                s.refused = true
+                forget_token()
+            }
+            fail shunt.linux.from_desk(e)
+        }
+    }
+}
+
+struct Focus {
+    window: u32
+    class: str
+}
+
+fn first_word(data: [u8]) -> u32 { shunt.x11.get32(data, 0) }
+
+fn pid_of(mut c: shunt.x11.Conn, window: u32, atom: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let asked: Result<Option<shunt.x11.Property>, shunt.Trouble> = try c.property(window, atom, 0, 1)
+    match asked {
+        .Ok(found) => {
+            if found is .Some(property) { return first_word(property.data.view_of()) }
+            0
+        }
+        .Err(_) => 0
+    }
+}
+
+fn class_of(mut c: shunt.x11.Conn, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let asked: Result<Option<shunt.x11.Property>, shunt.Trouble> = try c.property(window, shunt.x11.WM_CLASS_ATOM, 0, 64)
+    match asked {
+        .Ok(found) => {
+            if found is .Some(property) { return std.text.from_utf8_lossy(property.data.view_of()).lower() }
+            ""
+        }
+        .Err(_) => ""
+    }
+}
+
+fn watch_focus(mut c: shunt.x11.Conn, own_pid: u32) -> Focus needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let active_atom = c.atom("_NET_ACTIVE_WINDOW")?
+    let pid_atom = c.atom("_NET_WM_PID")?
+    let began = std.sys.Clock.now()
+    let seen: u32 = 0
+    let class = ""
+    let since: u64 = 0
+    let holding = false
+    loop {
+        let found = c.property(c.root, active_atom, 0, 1)?
+        let window = match found {
+            .Some(property) => first_word(property.data.view_of())
+            .None => 0u32
+        }
+        let ours = window != 0 && pid_of(mut c, window, pid_atom) == own_pid
+        let now = std.sys.Clock.now()
+        if ours {
+            holding = false
+        } else if !holding || window != seen {
+            holding = true
+            seen = window
+            since = now
+            class = if window == 0 { "" } else { class_of(mut c, window) }
+        }
+        let settle = if class.len == 0 { EMPTY_SETTLE_NS } else { ACTIVE_SETTLE_NS }
+        if holding && now - since >= settle { return Focus { window: seen, class: class.clone() } }
+        if now - began >= FOCUS_WAIT_NS { fail shunt.Trouble.TimedOut { what: "the app in use taking the focus back" } }
+        let _ = shunt.x11.wait_fd(c.raw(), std.sys.Interest.of(.Readable), FOCUS_POLL_NS)?
+        c.collect()?
+        while c.next_event() is .Some(_) {}
+    }
+}
+
+fn focused_elsewhere(display: str, xauthority: str) -> Focus needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    let c = shunt.x11.open(display, xauthority)?
+    let found: Result<Focus, shunt.Trouble> = try watch_focus(mut c, std.sys.Process.pid())
+    c.close()
+    match found {
+        .Ok(focus) => focus.clone()
+        .Err(e) => fail e.clone()
+    }
+}
+
+fn is_terminal(terminals: [str], class: str) -> bool {
+    for part in class.split("\0") {
+        for name in terminals {
+            if part.len > 0 && part == name { return true }
+        }
+    }
+    false
+}
+
+fn key(mut portal: blib_linux_desk.portal.Portal, session: str, symbol: i32, down: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let args: Vec<blib_linux_desk.dbus.Value> = [object(session), blib_linux_desk.dbus.dict([]), blib_linux_desk.dbus.Value.Int32(symbol), number(down)]
+    let _ = portal.invoke(REMOTE, "NotifyKeyboardKeysym", move args, CALL_WAIT_NS)?
+}
+
+fn chord(mut portal: blib_linux_desk.portal.Portal, session: str, insert: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let keys: Vec<i32> = if insert { [KEY_SHIFT, KEY_INSERT] } else { [KEY_CONTROL, KEY_V] }
+    let trouble: Option<blib_linux_desk.Trouble> = .None
+    for symbol in keys {
+        let pressed: Result<(), blib_linux_desk.Trouble> = try key(mut portal, session, symbol, 1)
+        if pressed is .Err(e) {
+            trouble = .Some(e.clone())
+            break
+        }
+    }
+    for i in 0..keys.len() {
+        let symbol = keys[keys.len() - 1 - i]
+        let released: Result<(), blib_linux_desk.Trouble> = try key(mut portal, session, symbol, 0)
+        if released is .Err(e) {
+            if trouble.is_none() { trouble = .Some(e.clone()) }
+        }
+    }
+    if trouble is .Some(e) { fail e.clone() }
+}
+
+pub fn State.paste(mut s: State, text: bool) needs { shunt.Keyring, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    if !s.can_paste() { fail shunt.Trouble.Refused { why: "pasting is not allowed here" } }
+    restore(mut s)?
+    let focus = focused_elsewhere(s.display, s.xauthority)?
+    let insert = text && (focus.class.is_empty() || is_terminal(s.terminals.view_of(), focus.class))
+    let held = std.mem.replace(mut s.portal, .None)
+    let .Some(portal) = move held else { fail shunt.Trouble.Away { what: "the desktop portal" } }
+    let sent: Result<(), blib_linux_desk.Trouble> = try chord(mut portal, s.session, insert)
+    let empty = std.mem.replace(mut s.portal, .Some(move portal))
+    if move empty is .Some(old) { shut(move old) }
+    if sent is .Err(e) {
+        discard(mut s)
+        fail shunt.linux.from_desk(e)
+    }
+}
+
+fn hex(code: u8) -> Option<u8> {
+    if code >= '0' && code <= '9' { .Some(code - '0') }
+    else if code >= 'a' && code <= 'f' { .Some(code - 'a' + 10) }
+    else if code >= 'A' && code <= 'F' { .Some(code - 'A' + 10) }
+    else { .None }
+}
+
+pub fn folder_of(uri: str) -> str fails { shunt.Trouble } {
+    if !uri.starts_with("file:///") || uri.len > PATH_MAX_BYTES * 3 { fail shunt.Trouble.Unsupported { what: "a folder that is not on this computer" } }
+    let bytes = std.bytes.of_str(uri)
+    let out: Vec<u8> = []
+    let i: u64 = 7
+    while i < bytes.len() {
+        if bytes[i] == '%' {
+            if i + 2 >= bytes.len() { fail shunt.Trouble.Broken { why: "a folder address with a bad escape" } }
+            let .Some(high) = hex(bytes[i + 1]) else { fail shunt.Trouble.Broken { why: "a folder address with a bad escape" } }
+            let .Some(low) = hex(bytes[i + 2]) else { fail shunt.Trouble.Broken { why: "a folder address with a bad escape" } }
+            if high == 0 && low == 0 { fail shunt.Trouble.Broken { why: "a folder address with a zero byte" } }
+            out.push(high * 16 + low)
+            i += 3
+        } else {
+            out.push(bytes[i])
+            i += 1
+        }
+    }
+    std.text.from_utf8_slice(out.view_of()) catch { _ => fail shunt.Trouble.Unsupported { what: "a folder name that is not UTF-8" } }
+}
+
+fn choose(mut portal: blib_linux_desk.portal.Portal, title: str, wait_ns: u64) -> blib_linux_desk.portal.Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    let options: Vec<blib_linux_desk.dbus.Value> = [entry("directory", blib_linux_desk.dbus.Value.Bool(true)), entry("modal", blib_linux_desk.dbus.Value.Bool(true))]
+    portal.request(CHOOSER, "OpenFile", [text(""), text(title)], move options, wait_ns, { => false })?
+}
+
+pub fn pick(address: str, title: str, wait_ns: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    if title.len > TITLE_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: title.len } }
+    let dialed = try dial(address, CHOOSER)
+    match move dialed {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(portal) => {
+            let asked: Result<blib_linux_desk.portal.Answer, blib_linux_desk.Trouble> = try choose(mut portal, title, wait_ns)
+            portal.close()
+            match asked {
+                .Err(e) => fail shunt.linux.from_desk(e)
+                .Ok(answer) => {
+                    if answer.code == 1 { return .None }
+                    if answer.code != 0 { fail shunt.Trouble.Refused { why: "the folder dialog ended without a folder" } }
+                    let uris = match answer.results.lookup("uris") {
+                        .Some(value) => value.items()
+                        .None => Vec<blib_linux_desk.dbus.Value>.new()
+                    }
+                    if uris.len() == 0 { return .None }
+                    .Some(folder_of(uris[0].as_text())?)
+                }
+            }
+        }
+    }
+}
+
+pub fn State.end(move s: State) needs { std.sys.Net } {
+    let State { portal, .. } = move s
+    if move portal is .Some(open) { shut(move open) }
+}
+
+fn opened(env: std.sys.EnvMap, terminals: Vec<str>) -> std.sync.Mutex<State> {
+    std.sync.Mutex.new(State.new(env, terminals.view_of()))
+}
+
+fn closed(move held: std.sync.Mutex<State>) needs { std.sys.Net } {
+    let state = std.sync.Mutex.into_inner(move held)
+    state.end()
+}
+
+pub layer shunt.Hands.Linux(move env: std.sys.EnvMap, move terminals: Vec<str>): shunt.Hands, shunt.hands.Consent needs { shunt.Keyring, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let address: str = shunt.linux.bus_address(env)
+    let held: std.sync.Mutex<State> = opened(env, terminals)
+    defer closed(move held)
+
+    fn can_paste() -> bool {
+        held.with { mut s => s.can_paste() }
+    }
+
+    fn paste(text: bool) fails { shunt.Trouble } {
+        let done: Result<(), shunt.Trouble> = held.with { mut s => try s.paste(text) }
+        if done is .Err(e) { fail e.clone() }
+    }
+
+    fn pick_folder(title: str) -> Option<str> fails { shunt.Trouble } {
+        shunt.hands.pick(address, title, PICK_WAIT_NS)?
+    }
+
+    fn start_at_login(on: bool) fails { shunt.Trouble } {
+        let program = std.sys.Process.self_path() catch { _ => fail shunt.Trouble.Broken { why: "the program's own path is unknown" } }
+        shunt.login.set(env, program, on)?
+    }
+
+    fn ask_to_paste() fails { shunt.Trouble } {
+        let done: Result<(), shunt.Trouble> = held.with { mut s => try s.ask() }
+        if done is .Err(e) { fail e.clone() }
+    }
+}

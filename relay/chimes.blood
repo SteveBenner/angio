@@ -1,0 +1,30 @@
+namespace shunt_relay
+
+const STOP_LOOK_NS: u64 = 1_000_000_000
+
+pub struct Chimes { seats: Vec<std.sync.Channel<bool>> }
+
+pub fn new_chimes() -> std.sync.Shared<Chimes> {
+    let seats: Vec<std.sync.Channel<bool>> = Vec.new_linear<std.sync.Channel<bool>>()
+    for _n in 0..POLLS_MAX { seats.push(std.sync.Channel.new<bool>(1)) }
+    std.sync.Shared.new(Chimes { seats })
+}
+
+fn shut_chimes(move c: Chimes) {
+    let Chimes { seats } = move c
+    for seat in move seats { seat.release() }
+}
+
+pub fn drop_chimes(move chimes: std.sync.Shared<Chimes>) {
+    std.sync.Shared.release_with(move chimes) { move c => shut_chimes(move c) }
+}
+
+pub fn ring(chimes: std.sync.Shared<Chimes>) {
+    std.sync.Shared.with(chimes) { c =>
+        for n in 0..c.seats.len() { let _sent = c.seats[n].try_send(true) }
+    }
+}
+
+pub fn rest(chimes: std.sync.Shared<Chimes>, seat: u64, wait_ns: u64) {
+    let _heard = std.sync.Shared.with(chimes) { c => c.seats[seat].recv_timeout(std.num.min(wait_ns, STOP_LOOK_NS)) }
+}

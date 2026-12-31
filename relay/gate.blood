@@ -1,0 +1,415 @@
+namespace shunt_relay
+
+pub const DEVICES_MAX: u64 = 64
+pub const RATE_PER_MINUTE: u64 = 600
+pub const STRANGERS_PER_MINUTE: u64 = 120
+pub const SLOTS_MAX: u64 = 5
+pub const SLOT_BYTES_MAX: u64 = 16_384
+pub const SLOT_LIFE_NS: u64 = 600_000_000_000
+pub const WRONG_SLOTS_PER_HOUR: u64 = 10
+pub const HOUR_NS: u64 = 3_600_000_000_000
+pub const MINUTE_NS: u64 = 60_000_000_000
+pub const POLLS_MAX: u64 = 96
+pub const POLLS_PER_DEVICE: u64 = 2
+pub const BODIES_MAX: u64 = 8
+pub const UPLOAD_HOLD_NS: u64 = 130_000_000_000
+pub const DOWNLOAD_HOLD_NS: u64 = 600_000_000_000
+
+pub shareable extern service RelayCrypto {
+    fn blake2b(mut hash: [u8], message: [u8]) = "crypto_blake2b"
+    fn verify32(@ptr a: [u8], @ptr b: [u8]) -> i32 = "crypto_verify32"
+}
+
+pub fn relay_digest(data: [u8]) -> Vec<u8> needs { RelayCrypto } {
+    let out = Vec.filled<u8>(32, 0)
+    RelayCrypto.blake2b(mut out, data)
+    out
+}
+
+pub fn same_digest(a: [u8], b: [u8]) -> bool needs { RelayCrypto } {
+    if a.len() != 32 || b.len() != 32 { return false }
+    RelayCrypto.verify32(a, b) == 0
+}
+
+@derive(std.Json)
+pub struct DeviceFile {
+    pub hash: str
+    pub made_by: str = ""
+    pub created_ms: i64
+    pub seen_ms: i64
+}
+
+pub struct Known {
+    pub id: str
+    pub made_by: str
+    pub hash: Vec<u8>
+    pub created_ms: i64
+    pub seen_ms: i64
+    pub saved_ms: i64
+}
+
+pub struct Meter {
+    pub stamps: Vec<u64>
+    pub at: u64
+}
+
+pub struct Slot {
+    pub name: str
+    pub sealed: Vec<u8>
+    pub ends_ns: u64
+}
+
+@derive(Copy)
+pub struct Held {
+    pub request: u64
+    pub ends_ns: u64
+}
+
+pub struct Gate {
+    pub vault: str
+    pub setup: Vec<u8>
+    pub devices: Vec<Known>
+    pub meters: Map<str, Meter>
+    pub strangers: Meter
+    pub bodies: Vec<Held>
+    pub polls: Map<str, u64>
+    pub seated: Set<u64>
+    pub slots: Vec<Slot>
+    pub wrong: Vec<u64>
+    pub last: u64
+    pub post: Post
+}
+
+@derive(Copy)
+pub struct Asked {
+    pub serial: u64
+    pub chunks: u64
+}
+
+pub struct Post {
+    pub boot: str
+    pub serial: u64
+    pub wants: Map<str, Set<str>>
+    pub asked: Map<str, Asked>
+    pub came: Map<str, u64>
+}
+
+@derive(std.Json)
+pub struct News {
+    pub boot: str
+    pub serial: u64
+    pub asked: Vec<str>
+    pub came: Vec<str>
+}
+
+pub fn Post.new(boot: str) -> Post {
+    Post { boot: boot.clone(), serial: 0, wants: Map.new<str, Set<str>>(), asked: Map.new<str, Asked>(), came: Map.new<str, u64>() }
+}
+
+fn Post.wanted(post: Post, id: str) -> bool {
+    for entry in post.wants.entries() {
+        if entry.1.contains(id) { return true }
+    }
+    false
+}
+
+fn Post.tidy(mut post: Post) {
+    let old: Vec<str> = []
+    for entry in post.asked.entries() {
+        if !post.wanted(entry.0) { old.push(entry.0.clone()) }
+    }
+    for entry in post.came.entries() {
+        if !post.wanted(entry.0) { old.push(entry.0.clone()) }
+    }
+    for id in old {
+        let _ = post.asked.remove(id)
+        let _ = post.came.remove(id)
+    }
+}
+
+pub fn Post.declare(mut post: Post, by: str, lacking: [Need]) {
+    let mine = Set.new<str>()
+    for need in lacking {
+        mine.insert(need.id.clone())
+        if !post.asked.contains(need.id) {
+            post.serial += 1
+            post.asked.insert(need.id.clone(), Asked { serial: post.serial, chunks: need.chunks })
+            let _ = post.came.remove(need.id)
+        }
+    }
+    let _ = post.wants.remove(by)
+    if mine.len() > 0 { post.wants.insert(by.clone(), mine) }
+    post.tidy()
+}
+
+pub fn Post.forget(mut post: Post, by: str) {
+    let _ = post.wants.remove(by)
+    post.tidy()
+}
+
+pub fn Post.arrived(mut post: Post, id: str) {
+    if post.asked.remove(id) is .None { return }
+    post.serial += 1
+    post.came.insert(id.clone(), post.serial)
+}
+
+pub fn Post.news(post: Post, by: str, boot: str, seen: u64) -> News {
+    let since: u64 = if boot == post.boot { seen } else { 0 }
+    let mine = post.wants.lookup(by)
+    let out = News { boot: post.boot.clone(), serial: post.serial, asked: [], came: [] }
+    for entry in post.asked.entries() {
+        let own = if mine is .Some(set) { set.contains(entry.0) } else { false }
+        if !own && entry.1.serial > since { out.asked.push(entry.0.clone()) }
+    }
+    if mine is .Some(set) {
+        for entry in post.came.entries() {
+            if set.contains(entry.0) && entry.1 > since { out.came.push(entry.0.clone()) }
+        }
+    }
+    out
+}
+
+pub fn Post.has_news(post: Post, by: str, boot: str, seen: u64) -> bool {
+    if boot != post.boot { return true }
+    if post.serial <= seen { return false }
+    let found = post.news(by, boot, seen)
+    found.asked.len() > 0 || found.came.len() > 0
+}
+
+pub fn is_hex(text: str, low: u64, high: u64) -> bool {
+    text.len() >= low && text.len() <= high && std.enc.is_lower_hex(text)
+}
+
+fn hex_bytes(text: str) -> Vec<u8> fails { Refusal } {
+    try { std.enc.hex_decode_vec(text)? } catch {
+        std.Malformed { .. } => fail Refusal { status: 400, why: "not hexadecimal" }
+    }
+}
+
+pub fn digest_of_token(token: str) -> Vec<u8> needs { RelayCrypto } fails { Refusal } {
+    if !is_hex(token, 64, 64) { fail Refusal { status: 401, why: "the token is refused" } }
+    let raw = hex_bytes(token)?
+    relay_digest(raw.view_of())
+}
+
+fn read_small(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Refusal } {
+    let raw = std.sys.Fs.read_regular_bounded(path, 4096)?
+    try { std.bytes.Bytes.to_str(raw)? } catch {
+        std.Malformed { .. } => fail Refusal { status: 500, why: "a state file is damaged" }
+    }
+}
+
+fn files_in(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return 0 }
+    std.sys.Fs.list(path)?.len()
+}
+
+pub fn inspect_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError, Refusal } {
+    let devices = files_in("$folder/devices")?
+    if std.sys.Fs.exists("$folder/vault")? {
+        for part in ["devices", "records", "blobs"] {
+            if !std.sys.Fs.exists("$folder/$part")? {
+                fail Refusal { status: 500, why: "the folder $part/ is missing: the relay will not start" }
+            }
+        }
+        if devices == 0 {
+            fail Refusal { status: 500, why: "the device files in devices/ are missing: the relay will not start" }
+        }
+        return
+    }
+    let records = files_in("$folder/records")?
+    let blobs = files_in("$folder/blobs")?
+    if records > 0 || blobs > 0 || devices > 1 {
+        fail Refusal { status: 500, why: "the file vault is missing while the folder holds data: the relay will not start" }
+    }
+}
+
+pub fn Gate.load(folder: str) -> Gate needs { std.sys.Fs, std.sys.Random, RelayCrypto } fails { std.sys.IoError, Refusal } {
+    let gate = Gate {
+        vault: "", setup: [], devices: [], meters: Map.new<str, Meter>(), strangers: Meter { stamps: [], at: 0 },
+        bodies: [], polls: Map.new<str, u64>(), seated: Set.new<u64>(), slots: [], wrong: [], last: 0,
+        post: Post.new(random_hex(8)?),
+    }
+    if std.sys.Fs.exists("$folder/vault")? {
+        gate.vault = read_small("$folder/vault")?
+        if !is_hex(gate.vault, 32, 32) { fail Refusal { status: 500, why: "the file vault is damaged" } }
+        for found in std.sys.Fs.list("$folder/devices")? {
+            let text = read_small("$folder/devices/${found.name}")?
+            let file = try { std.json.decode<DeviceFile>(text)? } catch {
+                std.json.Bad { .. } => fail Refusal { status: 500, why: "a device file is damaged" }
+            }
+            gate.devices.push(Known {
+                id: found.name.clone(), made_by: file.made_by.clone(), hash: hex_bytes(file.hash)?,
+                created_ms: file.created_ms, seen_ms: file.seen_ms, saved_ms: file.seen_ms,
+            })
+        }
+        let _ = remove_if_there("$folder/setup-code")
+        return gate
+    }
+    if std.sys.Fs.exists("$folder/setup-code")? {
+        let code = read_small("$folder/setup-code")?.trim().clone()
+        if !is_hex(code, 32, 32) { fail Refusal { status: 500, why: "the file setup-code is damaged: delete it and start again" } }
+        gate.setup = relay_digest(std.bytes.of_str(code).view_of())
+    }
+    for found in std.sys.Fs.list("$folder/devices")? {
+        let _ = remove_if_there("$folder/devices/${found.name}")
+    }
+    gate
+}
+
+pub fn Gate.who(gate: Gate, digest: [u8]) -> Option<str> needs { RelayCrypto } {
+    let found: Option<str> = .None
+    for device in gate.devices {
+        if same_digest(device.hash.view_of(), digest) { found = .Some(device.id.clone()) }
+    }
+    found
+}
+
+pub fn Gate.ids(gate: Gate, without: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for device in gate.devices {
+        if device.id != without { out.push(device.id.clone()) }
+    }
+    out
+}
+
+pub fn Gate.holds(gate: Gate, id: str) -> bool {
+    for device in gate.devices {
+        if device.id == id { return true }
+    }
+    false
+}
+
+fn Meter.spend(mut meter: Meter, cap: u64, now_ns: u64) -> u64 {
+    if meter.stamps.len() < cap {
+        meter.stamps.push(now_ns)
+        return 0
+    }
+    let oldest = meter.stamps[meter.at]
+    if now_ns - oldest < MINUTE_NS { return (oldest + MINUTE_NS - now_ns) / 1_000_000_000 + 1 }
+    meter.stamps[meter.at] = now_ns
+    meter.at = (meter.at + 1) % cap
+    0
+}
+
+pub fn Gate.spend(mut gate: Gate, id: str, now_ns: u64) -> u64 {
+    let meter = match gate.meters.remove(id.clone()) {
+        .Some(m) => m,
+        .None => Meter { stamps: [], at: 0 },
+    }
+    let wait = meter.spend(RATE_PER_MINUTE, now_ns)
+    gate.meters.insert(id.clone(), move meter)
+    wait
+}
+
+pub fn Gate.stranger(mut gate: Gate, now_ns: u64) -> u64 {
+    gate.strangers.spend(STRANGERS_PER_MINUTE, now_ns)
+}
+
+pub fn Gate.claim(mut gate: Gate, request: u64, now_ns: u64, ends_ns: u64) -> bool {
+    let kept: Vec<Held> = []
+    for held in gate.bodies {
+        if held.ends_ns > now_ns { kept.push(Held { request: held.request, ends_ns: held.ends_ns }) }
+    }
+    gate.bodies = kept
+    if gate.bodies.len() >= BODIES_MAX { return false }
+    gate.bodies.push(Held { request, ends_ns })
+    true
+}
+
+pub fn Gate.release(mut gate: Gate, request: u64) {
+    let kept: Vec<Held> = []
+    for held in gate.bodies {
+        if held.request != request { kept.push(Held { request: held.request, ends_ns: held.ends_ns }) }
+    }
+    gate.bodies = kept
+}
+
+pub fn Gate.begin_poll(mut gate: Gate, id: str) -> Option<u64> {
+    let mine = gate.polls.lookup(id) ?? 0
+    if mine >= POLLS_PER_DEVICE { return .None }
+    for seat in 0..POLLS_MAX {
+        if gate.seated.insert(seat) {
+            gate.polls.insert(id.clone(), mine + 1)
+            return .Some(seat)
+        }
+    }
+    .None
+}
+
+pub fn Gate.end_poll(mut gate: Gate, id: str, seat: u64) {
+    let mine = gate.polls.lookup(id) ?? 0
+    if mine > 0 { gate.polls.insert(id.clone(), mine - 1) }
+    let _ = gate.seated.remove(seat)
+}
+
+fn Gate.expire(mut gate: Gate, now_ns: u64) {
+    let kept: Vec<Slot> = []
+    for slot in gate.slots {
+        if slot.ends_ns > now_ns {
+            kept.push(Slot { name: slot.name.clone(), sealed: slot.sealed.clone(), ends_ns: slot.ends_ns })
+        }
+    }
+    gate.slots = kept
+    let recent: Vec<u64> = []
+    for stamp in gate.wrong {
+        if now_ns - stamp < HOUR_NS { recent.push(stamp) }
+    }
+    gate.wrong = recent
+}
+
+pub struct SlotAnswer {
+    pub status: u16
+    pub wait_s: u64
+    pub sealed: Vec<u8>
+}
+
+pub fn Gate.leave(mut gate: Gate, name: str, sealed: [u8], now_ns: u64) -> SlotAnswer {
+    gate.expire(now_ns)
+    for slot in gate.slots {
+        if slot.name == name {
+            let same = std.crypto.ct_eq(slot.sealed.view_of(), sealed)
+            return SlotAnswer { status: if same { 200 } else { 409 }, wait_s: 0, sealed: [] }
+        }
+    }
+    if gate.slots.len() >= SLOTS_MAX {
+        let soonest = gate.slots[0].ends_ns
+        return SlotAnswer { status: 429, wait_s: (soonest - now_ns) / 1_000_000_000 + 1, sealed: [] }
+    }
+    gate.slots.push(Slot { name: name.clone(), sealed: sealed.to_vec(), ends_ns: now_ns + SLOT_LIFE_NS })
+    SlotAnswer { status: 201, wait_s: 0, sealed: [] }
+}
+
+pub fn Gate.take(mut gate: Gate, name: str, known: bool, now_ns: u64) -> SlotAnswer {
+    gate.expire(now_ns)
+    let found: Vec<u8> = []
+    let kept: Vec<Slot> = []
+    for slot in gate.slots {
+        if slot.name == name {
+            found = slot.sealed.clone()
+        } else {
+            kept.push(Slot { name: slot.name.clone(), sealed: slot.sealed.clone(), ends_ns: slot.ends_ns })
+        }
+    }
+    gate.slots = kept
+    if found.len() > 0 { return SlotAnswer { status: 200, wait_s: 0, sealed: found } }
+    if known { return SlotAnswer { status: 404, wait_s: 0, sealed: [] } }
+    if gate.wrong.len() >= WRONG_SLOTS_PER_HOUR {
+        return SlotAnswer { status: 429, wait_s: (gate.wrong[0] + HOUR_NS - now_ns) / 1_000_000_000 + 1, sealed: [] }
+    }
+    let wait = gate.stranger(now_ns)
+    if wait > 0 { return SlotAnswer { status: 429, wait_s: wait, sealed: [] } }
+    gate.wrong.push(now_ns)
+    SlotAnswer { status: 404, wait_s: 0, sealed: [] }
+}
+
+pub fn announce_setup(folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>) needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, RelayCrypto } fails { std.sys.IoError, Refusal } {
+    if !gate.with_mutex({ mut g => g.vault.is_empty() }) { return }
+    if gate.with_mutex({ mut g => g.setup.len() == 0 }) {
+        let code = random_hex(16)?
+        write_aside(folder, "", "setup-code", std.bytes.of_str(code).view_of())?
+        let digest = relay_digest(std.bytes.of_str(code).view_of())
+        gate.with_mutex({ mut g => g.setup = digest.clone() })
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("the setup code is in $folder/setup-code\n").view_of())?
+}

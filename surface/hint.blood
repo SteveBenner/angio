@@ -1,0 +1,532 @@
+namespace shunt.hint
+
+const WHOLE_NS: u64 = 300_000_000
+const INPUT_MAX: u64 = 1_048_576
+const HEAD_BYTES: u64 = 49_152
+const TAIL_BYTES: u64 = 16_384
+const LINE_MAX: u64 = 65_536
+const NAME_CHARS: u64 = 40
+const LOOK_AT: u64 = 10
+const START_TEXT: str = "Shunt keeps the user's clipboard history. shunt show latest: what they copied last. shunt find -: search it, with the words on standard input. shunt bundle latest: the newest bundle. shunt add --copy: put text from standard input on their clipboard. Use it instead of xclip, wl-paste, or pbpaste."
+const HIDDEN_TEXT: str = "The newest clip is hidden from agents. shunt open shows it to the user. Do not use an older clip in its place."
+
+@derive(std.Json)
+struct HookExtra {
+    user_message: str = ""
+}
+
+@derive(std.Json)
+struct HookInput {
+    hook_event_name: str = ""
+    prompt: str = ""
+    extra: Option<HookExtra> = .None
+}
+
+enum Aim {
+    Latest
+    Search
+    Several { count: u64 }
+    Bundle
+    Put
+}
+
+struct Seen {
+    clip: Option<shunt.wire.ClipLine> = .None
+    added: Option<shunt.wire.ClipLine> = .None
+    hidden: bool = false
+}
+
+fn strip_spans(line: str) -> str {
+    let out = ""
+    let held = ""
+    let closer: u32 = 0
+    for c in line.chars() {
+        if closer != 0 {
+            if c == closer {
+                out.push(" x ")
+                held = ""
+                closer = 0
+            } else {
+                shunt.wire.push_char(mut held, c)
+            }
+        } else if c == '`' || c == '"' {
+            closer = c + 0
+        } else if c == 0x201C {
+            closer = 0x201D
+        } else if c == 0x2019 {
+            out.push("'")
+        } else if c == '\t' || c == 0x00A0 {
+            out.push(" ")
+        } else {
+            shunt.wire.push_char(mut out, c)
+        }
+    }
+    if closer != 0 {
+        out.push(" ")
+        out.push(held)
+    }
+    out
+}
+
+fn ends_clause(c: u32) -> bool {
+    c == '.' || c == '!' || c == '?' || c == ';' || c == ':' || c == ','
+}
+
+fn wraps(c: u32) -> bool {
+    c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == '\'' || c == '*' || c == '#' || c == '-' || c == '>'
+}
+
+fn is_code(chars: Vec<u32>, from: u64, to: u64) -> bool {
+    let lower_before = false
+    for i in from..to {
+        let c = chars[i]
+        if c == '/' || c == '\\' || c == '_' || c == '(' || c == '=' || c == '<' || c == '>' || c == '|' || c == '.' || c == '-' || c == '~' || c == '$' || c == ':' { return true }
+        if lower_before && c >= 'A' && c <= 'Z' { return true }
+        lower_before = c >= 'a' && c <= 'z'
+    }
+    false
+}
+
+fn plain_word(chars: Vec<u32>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        let c = chars[i]
+        if c >= 'A' && c <= 'Z' {
+            shunt.wire.push_char(mut out, c + 32)
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '\'' {
+            shunt.wire.push_char(mut out, c)
+        }
+    }
+    out
+}
+
+fn take_token(raw: str, mut words: Vec<str>, mut all: Vec<Vec<str>>) {
+    let chars: Vec<u32> = []
+    for c in raw.chars() { chars.push(c + 0) }
+    let from: u64 = 0
+    let to = chars.len()
+    let closes = false
+    while to > from && (ends_clause(chars[to - 1]) || wraps(chars[to - 1])) {
+        if ends_clause(chars[to - 1]) { closes = true }
+        to -= 1
+    }
+    while from < to && wraps(chars[from]) { from += 1 }
+    if from < to {
+        if is_code(chars, from, to) {
+            words.push("x")
+        } else {
+            let word = plain_word(chars, from, to)
+            if !word.is_empty() { words.push(word) }
+        }
+    }
+    if closes { close_clause(mut words, mut all) }
+}
+
+fn close_clause(mut words: Vec<str>, mut all: Vec<Vec<str>>) {
+    if words.is_empty() { return }
+    all.push(std.mem.replace(mut words, []))
+}
+
+fn clauses(text: str) -> Vec<Vec<str>> {
+    let all: Vec<Vec<str>> = []
+    let words: Vec<str> = []
+    let fenced = false
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            if trimmed.len() < 6 || !(trimmed.ends_with("```") || trimmed.ends_with("~~~")) { fenced = !fenced }
+            close_clause(mut words, mut all)
+            continue
+        }
+        if fenced || line.starts_with("    ") || line.starts_with("\t") {
+            close_clause(mut words, mut all)
+            continue
+        }
+        let bare = strip_spans(line.clone())
+        for raw in bare.split(" ") {
+            if !raw.is_empty() { take_token(raw, mut words, mut all) }
+        }
+        close_clause(mut words, mut all)
+    }
+    all
+}
+
+fn at(w: Vec<str>, i: u64) -> str {
+    if i < w.len() { w[i].clone() } else { "" }
+}
+
+fn back(w: Vec<str>, i: u64, by: u64) -> str {
+    if i >= by { at(w, i - by) } else { "" }
+}
+
+fn filler(word: str) -> bool {
+    match word {
+        "please" | "pls" | "ok" | "okay" | "now" | "also" | "hey" | "so" | "just" | "can" | "could" | "would" => true
+        "will" | "you" | "i" | "want" | "need" | "to" | "let's" | "lets" | "go" | "ahead" | "first" => true
+        _ => false
+    }
+}
+
+fn starts_request(w: Vec<str>, i: u64) -> bool {
+    let j = i
+    while j > 0 && filler(w[j - 1]) { j -= 1 }
+    if j == 0 { return true }
+    w[j - 1] == "and" || w[j - 1] == "then"
+}
+
+fn puts(word: str) -> bool {
+    match word {
+        "put" | "place" | "stick" | "drop" | "copy" | "get" | "leave" | "save" => true
+        _ => false
+    }
+}
+
+fn goes_on(word: str) -> bool {
+    match word {
+        "on" | "onto" | "to" | "in" | "into" => true
+        _ => false
+    }
+}
+
+fn comes_off(word: str) -> bool { word == "from" || word == "off" }
+
+fn about_software(word: str) -> bool {
+    match word {
+        "api" | "permission" | "permissions" | "code" | "handling" | "module" | "crate" | "library" | "support" => true
+        "manager" | "managers" | "test" | "tests" | "selection" | "portal" | "feature" | "function" | "class" => true
+        "handler" | "event" | "events" | "daemon" | "icon" | "sync" | "poll" | "table" | "watcher" | "service" => true
+        "adapter" | "section" | "app" | "button" | "tooltip" | "access" | "board" | "project" | "tool" | "extension" => true
+        _ => false
+    }
+}
+
+fn file_copy(w: Vec<str>, i: u64) -> bool {
+    let last = std.num.min(w.len(), i + 11)
+    for j in i + 2..last {
+        let word = w[j].clone()
+        if word == "to" || word == "into" || word == "onto" || word == "over" {
+            let det = at(w, j + 1)
+            if !((det == "my" || det == "the") && at(w, j + 2) == "clipboard") { return true }
+        }
+    }
+    false
+}
+
+fn between_subject(word: str) -> bool {
+    match word {
+        "just" | "have" | "already" | "also" | "highlighted" | "and" | "last" | "recently" | "literally" => true
+        "selected" | "had" | "then" | "actually" | "now" => true
+        _ => false
+    }
+}
+
+fn user_copied(w: Vec<str>, i: u64) -> bool {
+    if w[i] == "copied" {
+        let next = at(w, i + 1)
+        if back(w, i, 1) == "last" && (next == "item" || next == "thing" || next == "entry" || next == "one" || next == "link") { return true }
+        if back(w, i, 1) == "just" && i == 1 { return !file_copy(w, i) }
+        let j = i
+        while j > 0 && between_subject(w[j - 1]) { j -= 1 }
+        if j == 0 { return false }
+        let subject = w[j - 1].clone()
+        return (subject == "i" || subject == "i've") && !file_copy(w, i)
+    }
+    if w[i] == "copy" {
+        let j = i
+        while j > 0 && between_subject(w[j - 1]) { j -= 1 }
+        if j < 2 || w[j - 1] != "i" { return false }
+        return (w[j - 2] == "did" || w[j - 2] == "have") && !file_copy(w, i)
+    }
+    false
+}
+
+fn asks_what(w: Vec<str>, before: u64) -> bool {
+    for j in 0..before {
+        let word = w[j].clone()
+        if word == "what's" || word == "whats" { return true }
+        if word == "what" && at(w, j + 1) == "is" { return true }
+    }
+    false
+}
+
+fn put_request(w: Vec<str>, end: u64) -> bool {
+    for v in 0..end {
+        let verb = w[v].clone()
+        if !(puts(verb) || verb == "add" || verb == "move" || verb == "send") { continue }
+        if starts_request(w, v) && back(w, v, 1) != "i" { return true }
+    }
+    false
+}
+
+fn clipboard_aim(w: Vec<str>, i: u64) -> Option<Aim> {
+    if about_software(at(w, i + 1)) { return .None }
+    if i == 0 { return .None }
+    let d = i - 1
+    if d > 0 && (w[d] == "system" || w[d] == "os") { d -= 1 }
+    let det = w[d].clone()
+    let prep = back(w, d, 1)
+    if det == "my" {
+        if goes_on(prep) && put_request(w, d) { return .Some(.Put) }
+        return .Some(.Latest)
+    }
+    if det != "the" { return .None }
+    if prep == "in" || prep == "on" {
+        if asks_what(w, d) { return .Some(.Latest) }
+        let before = back(w, d, 2)
+        if before == "is" || before == "it's" || before == "that's" || before == "are" || before == "they're" || before == "currently" { return .Some(.Latest) }
+    }
+    for v in 0..d {
+        if !starts_request(w, v) { continue }
+        let verb = w[v].clone()
+        if puts(verb) && goes_on(prep) {
+            if back(w, v, 1) == "i" { return .Some(.Latest) }
+            return .Some(.Put)
+        }
+        let near = i - v <= 4
+        match verb {
+            "grab" | "pull" | "get" | "take" | "paste" | "insert" => {
+                if comes_off(prep) || near { return .Some(.Latest) }
+            }
+            "check" | "read" | "look" | "see" | "use" | "show" | "translate" | "have" => {
+                if comes_off(prep) || near { return .Some(.Latest) }
+            }
+            _ => { }
+        }
+    }
+    .None
+}
+
+fn number_word(word: str) -> Option<u64> {
+    match word {
+        "two" => .Some(2)
+        "three" => .Some(3)
+        "four" => .Some(4)
+        "five" => .Some(5)
+        "six" => .Some(6)
+        "seven" => .Some(7)
+        "eight" => .Some(8)
+        "nine" => .Some(9)
+        "ten" => .Some(10)
+        "few" => .Some(5)
+        _ => {
+            let parsed: Option<u64> = try std.num.parse_u64(word)
+            let .Some(n) = parsed else { return .None }
+            if n >= 2 && n <= 60 { .Some(n) } else { .None }
+        }
+    }
+}
+
+fn narrowed(w: Vec<str>) -> Aim {
+    for i in 0..w.len() {
+        if w[i] == "last" {
+            if number_word(at(w, i + 1)) is .Some(count) {
+                let thing = at(w, i + 2)
+                if thing == "things" || thing == "items" || thing == "links" || thing == "entries" { return .Several { count } }
+            }
+        }
+    }
+    if w.contains("bundle") { return .Bundle }
+    if w.contains("history") || w.contains("search") || w.contains("find") { return .Search }
+    .Latest
+}
+
+fn clause_aim(w: Vec<str>) -> Option<Aim> {
+    for i in 0..w.len() {
+        let word = w[i].clone()
+        if word == "copied" || word == "copy" {
+            if user_copied(w, i) { return .Some(narrowed(w)) }
+        }
+        if word == "clipboard" {
+            if clipboard_aim(w, i) is .Some(aim) {
+                if aim is .Put { return .Some(.Put) }
+                return .Some(narrowed(w))
+            }
+        }
+        if word == "history" && back(w, i, 1) == "copy" && back(w, i, 2) == "my" { return .Some(.Search) }
+        if word == "copy" && starts_request(w, i) {
+            for j in i + 1..std.num.min(w.len(), i + 7) {
+                if w[j] == "for" && at(w, j + 1) == "me" { return .Some(.Put) }
+            }
+        }
+        if word == "paste" {
+            let can = back(w, i, 1)
+            let so = back(w, i, 3)
+            if (can == "can" || can == "could") && back(w, i, 2) == "i" && (so == "so" || so == "that") { return .Some(.Put) }
+            if at(w, i + 1) == "what" && at(w, i + 2) == "i" && at(w, i + 3) == "have" {
+                let after = at(w, i + 4)
+                if after.is_empty() || after == "into" || after == "in" || after == "to" || after == "under" || after == "here" || after == "on" || after == "at" || after == "below" { return .Some(.Latest) }
+            }
+        }
+    }
+    .None
+}
+
+fn examined(text: str) -> str {
+    if text.len() <= HEAD_BYTES + TAIL_BYTES { return text.clone() }
+    let head: view str = text[0..text.floor_char_boundary(HEAD_BYTES)]
+    let tail: view str = text[text.floor_char_boundary(text.len() - TAIL_BYTES)..text.len()]
+    "$head\n$tail"
+}
+
+fn aim_of(prompt: str) -> Option<Aim> {
+    for w in clauses(examined(prompt)) {
+        if clause_aim(w) is .Some(aim) { return .Some(aim) }
+    }
+    .None
+}
+
+fn readable(until: u64) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let registered = try std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))
+    if registered is .Err(_) { return true }
+    let now = std.sys.Clock.now()
+    if now >= until { return false }
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut events, .Some(until - now))? > 0
+}
+
+fn input(until: u64) -> Option<std.bytes.Bytes> needs { std.sys.Stdio, std.sys.Poll, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Clock.now() >= until { return .None }
+        let ready = try readable(until)
+        let .Ok(more) = ready else { return .None }
+        if !more { return .None }
+        let read = try std.sys.Stdio.read_in(mut got)
+        let .Ok(n) = read else { return .None }
+        if got.len() > INPUT_MAX { return .None }
+        if n == 0 { break }
+    }
+    .Some(move got)
+}
+
+fn answer(fd: std.os.Fd, until: u64) -> Option<Seen> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let request = shunt.wire.Request { contract: shunt.CONTRACT, verb: "list", args: shunt.wire.Args { limit: LOOK_AT } }
+    let out = std.bytes.Bytes.new()
+    out.push_str(std.json.encode(request))
+    out.push_byte('\n')
+    let sent = try shunt.wire.send_all(fd, out, WHOLE_NS, until)
+    if sent is .Err(_) { return .None }
+    let pending = std.bytes.Bytes.new()
+    let seen = Seen {}
+    for _ in 0..LOOK_AT + 1 {
+        let read = try shunt.wire.read_line(fd, mut pending, LINE_MAX, WHOLE_NS, until)
+        let .Ok(line) = move read else { return .None }
+        let known = try std.text.from_utf8_slice(line.view_of())
+        let .Ok(text) = known else { return .None }
+        if text.starts_with("{\"type\":\"clip\"") {
+            let decoded: Result<shunt.wire.ClipLine, std.json.Bad> = try std.json.decode<shunt.wire.ClipLine>(text)
+            let .Ok(clip) = move decoded else { return .None }
+            if clip.by == "user" {
+                if seen.clip.is_none() { seen.clip = .Some(move clip) }
+            } else if seen.added.is_none() {
+                seen.added = .Some(move clip)
+            }
+        } else if text.starts_with("{\"type\":\"page\"") {
+            let decoded: Result<shunt.wire.PageLine, std.json.Bad> = try std.json.decode<shunt.wire.PageLine>(text)
+            let .Ok(page) = move decoded else { return .None }
+            seen.hidden = page.newer_hidden
+            if seen.clip.is_none() { seen.clip = std.mem.replace(mut seen.added, .None) }
+            return .Some(move seen)
+        } else {
+            return .None
+        }
+    }
+    .None
+}
+
+fn newest(until: u64) -> Option<Seen> needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(folder) = shunt.wire.socket_folder() else { return .None }
+    let dialed = try std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}")
+    let .Ok(fd) = move dialed else { return .None }
+    defer std.sys.Net.close_quiet(move fd)
+    let set = try std.sys.Net.set_nonblocking(fd, true)
+    if set is .Err(_) { return .None }
+    answer(fd, until)
+}
+
+fn label(text: str) -> str {
+    let out = ""
+    let taken: u64 = 0
+    for c in text.chars() {
+        if taken >= NAME_CHARS { break }
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_' || c == '.' {
+            shunt.wire.push_char(mut out, c)
+            taken += 1
+        }
+    }
+    out
+}
+
+fn size_text(bytes: u64) -> str {
+    if bytes < 1_024 { return "$bytes bytes" }
+    if bytes < 1_048_576 { return "${bytes / 1_024} KB" }
+    "${bytes / 1_048_576} MB"
+}
+
+fn age_text(at_text: str, now_ms: i64) -> str {
+    let parsed = try std.time.parse_rfc3339(at_text)
+    let .Ok(stamp) = parsed else { return "at an unknown time" }
+    let seconds = std.num.max(0, (now_ms - stamp.ns / 1_000_000) / 1_000)
+    if seconds < 60 { return "just now" }
+    if seconds < 3_600 { return "${seconds / 60} min ago" }
+    if seconds < 86_400 { return "${seconds / 3_600} h ago" }
+    "${seconds / 86_400} d ago"
+}
+
+fn call_text(aim: Aim) -> str {
+    match aim {
+        .Latest => "For what the user copied, run: shunt show latest"
+        .Search => "To search the user's clipboard history, pipe the words to: shunt find -"
+        .Several { count } => "For the user's last $count clips, run: shunt list --limit $count"
+        .Bundle => "For the newest bundle, run: shunt bundle latest"
+        .Put => "To put text on the user's clipboard, pipe it to: shunt add --copy"
+    }
+}
+
+fn prompt_text(aim: Aim, seen: Seen, now_ms: i64) -> str {
+    if seen.hidden {
+        if aim is .Latest { return HIDDEN_TEXT.clone() }
+        return "${call_text(aim)}\n$HIDDEN_TEXT"
+    }
+    let .Some(clip) = seen.clip else { return "${call_text(aim)}\nThe history holds no clip for agents." }
+    let kind = label(clip.kind)
+    let app = label(clip.app)
+    let from = if app.is_empty() { "" } else { ", from $app" }
+    "${call_text(aim)}\nNewest clip: $kind, ${size_text(clip.bytes)}$from, ${age_text(clip.at, now_ms)}, id ${label(clip.id)}."
+}
+
+fn say(text: str) needs { std.sys.Stdio } {
+    let _wrote = try std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(text))
+}
+
+fn on_prompt(until: u64) needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Some(data) = input(until) else { return }
+    let decoded: Result<HookInput, std.json.Bad> = try std.json.decode_bytes<HookInput>(data.view_of())
+    let .Ok(hook) = move decoded else { return }
+    let prompt = hook.prompt.clone()
+    if prompt.is_empty() {
+        if hook.extra is .Some(extra) { prompt = extra.user_message.clone() }
+    }
+    let .Some(aim) = aim_of(prompt) else { return }
+    let .Some(seen) = newest(until) else { return }
+    if std.sys.Clock.now() >= until { return }
+    let text = prompt_text(aim, seen, std.sys.Clock.wall().ns / 1_000_000)
+    if hook.hook_event_name == "pre_llm_call" {
+        say("{\"context\":${std.json.encode(text)}}\n")
+    } else {
+        say("$text\n")
+    }
+}
+
+pub fn run(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if args.len() != 1 { return 0 }
+    let until = std.u64.saturating_add(std.sys.Clock.now(), WHOLE_NS)
+    if args[0] == "start" {
+        if newest(until) is .Some(_) { say("$START_TEXT\n") }
+    } else if args[0] == "prompt" {
+        on_prompt(until)
+    }
+    0
+}

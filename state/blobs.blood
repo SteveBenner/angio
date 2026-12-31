@@ -1,0 +1,242 @@
+namespace shunt.store
+
+priv const EPOCH_BYTES: u64 = 4
+priv const CHUNKS_MAX: u64 = 16
+
+pub struct BlobWant {
+    id: str
+    bytes: u64
+}
+
+pub fn valid_blob(id: str) -> bool {
+    if id.len() != 64 { return false }
+    let bytes: [u8] = id
+    for b in bytes {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+pub fn blob_path(root: str, id: str) -> str {
+    let two: view str = id[0..2]
+    "$root/blobs/$two/$id"
+}
+
+priv fn chunk_ad(id: str, chunk: u64, count: u64, epoch: u32) -> Vec<u8> {
+    let ad = std.bytes.Bytes.new()
+    ad.push_str("perfuse.blob\n")
+    ad.push_str(id)
+    ad.push_str("\n")
+    ad.push_u64_le(chunk)
+    ad.push_u64_le(count)
+    ad.push_u32_le(epoch)
+    ad.into_vec()
+}
+
+priv fn chunk_count(len: u64) -> u64 {
+    if len == 0 { return 1 }
+    (len + shunt.CHUNK_BYTES - 1) / shunt.CHUNK_BYTES
+}
+
+priv fn write_chunks(keys: Keys, tmp: str, id: str, data: [u8]) needs { Cypher, std.sys.Random, std.sys.Fs } fails { shunt.Trouble } {
+    let count = chunk_count(data.len())
+    let epoch = keys.newest()
+    for chunk in 0..count {
+        let from = chunk * shunt.CHUNK_BYTES
+        let to = std.num.min(data.len(), from + shunt.CHUNK_BYTES)
+        let out = std.bytes.Bytes.with_capacity(to - from + SEAL_OVERHEAD + 8)
+        out.push_u32_le((to - from + SEAL_OVERHEAD + EPOCH_BYTES).to_u32())
+        out.push_u32_le(epoch)
+        keys.seal(.Blobs, chunk_ad(id, chunk, count, epoch), data[from..to], mut out)?
+        append_file(tmp, out.view_of())?
+    }
+}
+
+pub fn blob_write(keys: Keys, root: str, id: str, data: [u8]) needs { Cypher, std.sys.Random, std.sys.Fs } fails { shunt.Trouble } {
+    let path = blob_path(root, id)
+    if exists(path) { return }
+    if keys.names_epoch != 1u32 { fail shunt.Trouble.Refused { why: "a device without the first key cannot store large content" } }
+    let two: view str = id[0..2]
+    make_dir("$root/blobs/$two")?
+    let tmp = "$path.tmp"
+    drop_file(tmp)?
+    write_chunks(keys, tmp, id, data) catch {
+        e => {
+            let _dropped = try drop_file(tmp)
+            fail e
+        }
+    }
+    try { std.sys.Fs.rename(tmp, path)? } catch { e => fail io_trouble(e) }
+    sync_dir("$root/blobs/$two")?
+}
+
+pub fn chunk_spans(bytes: [u8]) -> Option<Vec<(u64, u64)>> {
+    let spans: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        if bytes.len() - at < 8 || spans.len() == CHUNKS_MAX { return .None }
+        let len = std.bytes.load_u32_le(bytes, at).to_u64()
+        if len < SEAL_OVERHEAD + EPOCH_BYTES || len > bytes.len() - at - 4 { return .None }
+        spans.push((at, at + 4 + len))
+        at += 4 + len
+    }
+    if spans.is_empty() { return .None }
+    .Some(spans)
+}
+
+pub fn blob_open(keys: Keys, id: str, bytes: [u8]) -> Option<Vec<u8>> needs { Cypher } {
+    let .Some(spans) = chunk_spans(bytes) else { return .None }
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for chunk in 0..spans.len() {
+        let span = spans[chunk]
+        let epoch = std.bytes.load_u32_le(bytes, span.0 + 4)
+        let opened = keys.open_epoch(.Blobs, epoch, chunk_ad(id, chunk, spans.len(), epoch), bytes[span.0 + 8..span.1])
+        let .Some(plain) = opened else { return .None }
+        out.push_bytes(plain)
+        wipe(mut plain)
+    }
+    let whole = out.into_vec()
+    if keys.name_of(whole) != id { return .None }
+    .Some(whole)
+}
+
+pub fn blob_read(keys: Keys, root: str, id: str) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    if !valid_blob(id) { fail broken("a clip names content that cannot exist") }
+    let path = blob_path(root, id)
+    if !exists(path) { fail shunt.Trouble.Away { what: "clip content" } }
+    let data = read_whole(path)?
+    let .Some(whole) = blob_open(keys, id, data.view_of()) else { fail broken("damaged blob $path") }
+    whole
+}
+
+priv fn incoming_path(root: str, id: str, of: u64, n: u64) -> str {
+    "$root/incoming/$id.$of.$n"
+}
+
+pub fn drop_incoming(root: str, keep: (str) -> bool) needs { std.sys.Fs } fails { shunt.Trouble } {
+    for name in names_in("$root/incoming")? {
+        if name.len() < 64 { continue }
+        let id = name[0..64].clone()
+        if !keep(id) { drop_file("$root/incoming/$name")? }
+    }
+}
+
+pub fn Store.blob_chunks(s: Store, id: str) -> u64 needs { std.sys.Fs } fails { shunt.Trouble } {
+    if !s.refs.contains(id) { fail shunt.Trouble.Missing { what: "blob" } }
+    let path = blob_path(s.root, id)
+    if !exists(path) { fail shunt.Trouble.Away { what: "clip content" } }
+    let data = read_whole(path)?
+    let .Some(spans) = chunk_spans(data.view_of()) else { fail broken("damaged blob $path") }
+    spans.len()
+}
+
+pub fn Store.blob_chunk(s: Store, id: str, n: u64) -> Vec<u8> needs { std.sys.Fs } fails { shunt.Trouble } {
+    if !s.refs.contains(id) { fail shunt.Trouble.Missing { what: "blob" } }
+    let path = blob_path(s.root, id)
+    if !exists(path) { fail shunt.Trouble.Away { what: "clip content" } }
+    let data = read_whole(path)?
+    let bytes: [u8] = data.view_of()
+    let .Some(spans) = chunk_spans(bytes) else { fail broken("damaged blob $path") }
+    if n >= spans.len() { fail shunt.Trouble.Missing { what: "blob chunk" } }
+    let span = spans[n]
+    bytes[span.0..span.1].to_vec()
+}
+
+pub fn Store.take_chunk(mut s: Store, id: str, n: u64, of: u64, data: [u8]) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    if !valid_blob(id) { fail shunt.Trouble.Refused { why: "not a content id" } }
+    if !s.refs.contains(id) { fail shunt.Trouble.Missing { what: "blob" } }
+    if of == 0 || of > CHUNKS_MAX || n >= of { fail shunt.Trouble.Refused { why: "a blob has 1 to 16 chunks" } }
+    if data.len() > shunt.CHUNK_BYTES + SEAL_OVERHEAD + 8 { fail shunt.Trouble.TooLarge { bytes: data.len() } }
+    let path = blob_path(s.root, id)
+    if exists(path) { return true }
+    if s.keys.names_epoch != 1u32 { fail shunt.Trouble.Refused { why: "a device without the first key cannot check this content" } }
+    let framed = if chunk_spans(data) is .Some(spans) { spans.len() == 1 } else { false }
+    if !framed { fail shunt.Trouble.Refused { why: "not one blob chunk" } }
+    make_dir("${s.root}/incoming")?
+    replace_file(incoming_path(s.root, id, of, n), data)?
+    for i in 0..of {
+        if !exists(incoming_path(s.root, id, of, i)) { return false }
+    }
+    let whole = std.bytes.Bytes.new()
+    for i in 0..of {
+        let part = read_whole(incoming_path(s.root, id, of, i))?
+        whole.push_bytes(part.view_of())
+    }
+    let fits = if blob_open(s.keys, id, whole.view_of()) is .Some(plain) {
+        wipe(mut plain)
+        true
+    } else { false }
+    if fits {
+        let two: view str = id[0..2]
+        make_dir("${s.root}/blobs/$two")?
+        replace_file(path, whole.view_of())?
+    }
+    for i in 0..of { drop_file(incoming_path(s.root, id, of, i))? }
+    if !fits { fail shunt.Trouble.Refused { why: "the received content does not open under its name" } }
+    true
+}
+
+pub fn Store.content_here(s: Store, id: str) -> bool needs { std.sys.Fs } {
+    let .Some(slot) = s.slots.lookup(id) else { return false }
+    for blob in s.blob_list[slot.to_u64()].split(" ") {
+        let owned = blob.clone()
+        if !owned.is_empty() && !exists(blob_path(s.root, owned)) { return false }
+    }
+    true
+}
+
+pub fn Store.needs_of(s: Store, record: [u8]) -> Vec<shunt.Need> needs { Cypher, std.sys.Fs } {
+    let out: Vec<shunt.Need> = []
+    let seen: Set<str> = Set.new()
+    let .Some(head) = wire_head(record) else { return out }
+    let body = record[1 + head.0.len()..]
+    let .Some(found) = scan(body, 0) else { return out }
+    if found.frames.len() != 1 { return out }
+    let .Some(plain) = open_frame(s.keys, head.0, body, found.frames[0]) else { return out }
+    let decoded = try std.json.decode<shunt.Change>(std.text.from_utf8_lossy(plain.view_of()))
+    wipe(mut plain)
+    let .Some(change) = (move decoded).ok() else { return out }
+    let .Some(clip) = change.clip else { return out }
+    for f in clip.formats {
+        if f.inline.is_some() || !valid_blob(f.blob) || !seen.insert(f.blob.clone()) { continue }
+        out.push(shunt.Need { id: f.blob.clone(), chunks: chunk_count(f.bytes), away: !s.refs.contains(f.blob) || !exists(blob_path(s.root, f.blob)) })
+    }
+    out
+}
+
+pub fn Store.chunk_locked(s: Store, data: [u8]) -> bool {
+    if s.keys.names_epoch != 1u32 { return true }
+    let .Some(spans) = chunk_spans(data) else { return false }
+    for span in spans {
+        if !s.keys.knows(std.bytes.load_u32_le(data, span.0 + 4)) { return true }
+    }
+    false
+}
+
+pub fn Store.blobs_wanted(s: Store, limit: u64) -> Vec<BlobWant> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let out: Vec<BlobWant> = []
+    let asked: Set<str> = Set.new()
+    let total = s.heads.len()
+    for k in 0..total {
+        if out.len() >= limit { break }
+        let slot = total - 1 - k
+        if s.heads[slot].gone || s.blob_list[slot].is_empty() { continue }
+        let wanted: Vec<str> = []
+        for blob in s.blob_list[slot].split(" ") {
+            let owned = blob.clone()
+            if owned.is_empty() || asked.contains(owned) { continue }
+            if !exists(blob_path(s.root, owned)) { wanted.push(owned) }
+        }
+        if wanted.is_empty() { continue }
+        let clip = s.read_clip(slot)?
+        for id in wanted {
+            for f in clip.formats {
+                if f.blob == id && out.len() < limit && !asked.contains(id) {
+                    out.push(BlobWant { id: id.clone(), bytes: f.bytes })
+                    asked.insert(id.clone())
+                }
+            }
+        }
+    }
+    out
+}

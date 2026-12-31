@@ -1,0 +1,117 @@
+namespace shunt.store
+
+pub const SEGMENT_BYTES: u64 = 8_388_608
+pub const FRAME_MAX: u64 = 4_194_304
+priv const HEADER: u64 = 21
+priv const RECORD_TYPE: u8 = 1u8
+priv const INNER: u64 = 13
+
+@derive(Copy)
+pub struct Frame {
+    at: u64
+    end: u64
+    seq: u64
+}
+
+pub struct Scan {
+    frames: Vec<Frame>
+    good: u64
+    torn: bool
+}
+
+pub fn segment_name(seg: u64) -> str {
+    let digits = "$seg"
+    let out = ""
+    for _i in digits.len()..8 { out.push("0") }
+    out.push(digits)
+    out.push(".seg")
+    out
+}
+
+pub fn segment_number(name: str) -> Option<u64> {
+    if !name.ends_with(".seg") { return .None }
+    let n = std.num.parse_u64(name[0..name.len() - 4]) ?? 0
+    if n == 0 { return .None }
+    .Some(n)
+}
+
+pub fn record_ad(vault: str, device: str, seq: u64, epoch: u32) -> Vec<u8> {
+    let ad = std.bytes.Bytes.new()
+    ad.push_str("perfuse.record\n")
+    ad.push_str(vault)
+    ad.push_str("\n")
+    ad.push_str(device)
+    ad.push_str("\n")
+    ad.push_u64_le(seq)
+    ad.push_byte(RECORD_TYPE)
+    ad.push_u32_le(epoch)
+    ad.into_vec()
+}
+
+pub fn frame(keys: Keys, device: str, seq: u64, plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
+    let len = plain.len() + SEAL_OVERHEAD + INNER
+    if len > FRAME_MAX { fail shunt.Trouble.TooLarge { bytes: len } }
+    let epoch = keys.newest()
+    out.push_u32_le(len.to_u32())
+    out.push_u32_le(len.to_u32() ^ 0xFFFF_FFFFu32)
+    out.push_u64_le(seq)
+    out.push_byte(RECORD_TYPE)
+    out.push_u32_le(epoch)
+    keys.seal(.Records, record_ad(keys.vault, device, seq, epoch), plain, mut out)?
+}
+
+pub fn frame_epoch(data: [u8], f: Frame) -> u32 {
+    std.bytes.load_u32_le(data, f.at + 17)
+}
+
+pub fn open_frame(keys: Keys, device: str, data: [u8], f: Frame) -> Option<Vec<u8>> needs { Cypher } {
+    if data[f.at + 16] != RECORD_TYPE { return .None }
+    let epoch = frame_epoch(data, f)
+    let body = data[f.at + HEADER..f.end]
+    keys.open_epoch(.Records, epoch, record_ad(keys.vault, device, f.seq, epoch), body)
+}
+
+pub fn half_written(data: [u8], f: Frame) -> bool {
+    f.end == data.len() && f.end - f.at > 16 && all_zero(data[f.end - 16..f.end])
+}
+
+priv fn all_zero(data: [u8]) -> bool {
+    for b in data { if b != 0u8 { return false } }
+    true
+}
+
+pub struct Partial {
+    scan: Scan
+    damaged: bool
+}
+
+fn walk(data: [u8], from: u64) -> Partial {
+    let frames: Vec<Frame> = []
+    let at = from
+    while at < data.len() {
+        let left = data.len() - at
+        if left < 8 { return Partial { scan: Scan { frames, good: at, torn: true }, damaged: false } }
+        let len = std.bytes.load_u32_le(data, at).to_u64()
+        let check = std.bytes.load_u32_le(data, at + 4)
+        if (std.bytes.load_u32_le(data, at) ^ 0xFFFF_FFFFu32) != check || len < INNER + SEAL_OVERHEAD || len > FRAME_MAX {
+            let zeros = all_zero(data[at..])
+            return Partial { scan: Scan { frames, good: at, torn: zeros }, damaged: !zeros }
+        }
+        if len > left - 8 { return Partial { scan: Scan { frames, good: at, torn: true }, damaged: false } }
+        let seq = std.bytes.load_u64_le(data, at + 8)
+        frames.push(Frame { at, end: at + 8 + len, seq })
+        at += 8 + len
+    }
+    Partial { scan: Scan { frames, good: at, torn: false }, damaged: false }
+}
+
+pub fn scan_valid(data: [u8]) -> Partial {
+    walk(data, 0)
+}
+
+pub fn scan(data: [u8], from: u64) -> Option<Scan> {
+    let found = walk(data, from)
+    if found.damaged { return .None }
+    let Partial { scan, .. } = found
+    .Some(scan)
+}

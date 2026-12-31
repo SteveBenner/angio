@@ -1,0 +1,341 @@
+namespace shunt.host.linux
+
+const SETTINGS_IFACE: str = "org.freedesktop.portal.Settings"
+const APPEARANCE: str = "org.freedesktop.appearance"
+const CALL_NS: u64 = 3_000_000_000
+const LOOK_NS: u64 = 60_000_000_000
+const AGAIN_NS: u64 = 5_000_000_000
+const LOST_NS: u64 = 2_000_000_000
+const DOWN_NS: u64 = 500_000_000
+const EAR_NS: u64 = 30_000_000_000
+const RINGS: u64 = 64
+const TOOL_MS: u64 = 10_000
+const TOOL_BYTES: u64 = 4_096
+const NAME_FILE: str = "/proc/sys/kernel/hostname"
+
+struct Bell {
+    ring: Option<std.os.Fd>
+    heard: Option<std.os.Fd>
+}
+
+struct Wants {
+    mood: shunt.tray_app.Mood
+    keys: str
+    listening: bool
+}
+
+fn new_bell() -> Bell needs { std.sys.Unix } {
+    let made = try std.sys.Unix.pair_nonblocking()
+    match move made {
+        .Ok((ring, heard)) => Bell { ring: .Some(move ring), heard: .Some(move heard) }
+        .Err(_) => Bell { ring: .None, heard: .None }
+    }
+}
+
+fn Bell.sound(b: Bell) needs { std.sys.Net } {
+    if b.ring is .Some(fd) { let _ = try std.sys.Net.send(fd, "a") }
+}
+
+fn Bell.fd(b: Bell) -> i32 { if b.heard is .Some(fd) { fd.borrow().raw_fd() } else { -1 } }
+
+fn Bell.hush(b: Bell) needs { std.sys.Net } {
+    if b.heard is .Some(fd) {
+        let got = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.recv_upto(fd, mut got, RINGS)
+    }
+}
+
+fn Bell.end(move b: Bell) needs { std.sys.Net } {
+    let Bell { ring, heard } = move b
+    if move ring is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    if move heard is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+fn wait_any(first: i32, second: i32, wait_ns: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    if first >= 0 { std.sys.Poll.register(mut poller, first, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))? }
+    if second >= 0 { std.sys.Poll.register(mut poller, second, std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))? }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))?
+}
+
+fn rest(fd: i32, bell: Bell, wait_ns: u64) needs { std.sys.Poll, std.sys.Net, std.sys.Clock } {
+    let waited = try wait_any(fd, bell.fd(), wait_ns)
+    if waited is .Err(_) { std.sys.Clock.sleep(std.time.nanos(std.num.min(wait_ns, 200_000_000))) }
+    bell.hush()
+}
+
+fn tray_served(mut tray: shunt.tray_app.Tray, wants: std.sync.Mutex<Wants>, bell: Bell, move shown: shunt.tray_app.Mood, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    let worn = shown
+    loop {
+        if !hear(.Nothing) { return false }
+        let mood = wants.with { w => w.mood }
+        if mood != worn {
+            tray.set(mood)?
+            worn = mood
+        }
+        for choice in tray.turn()? { if !hear(.Chosen { choice }) { return false } }
+        rest(tray.wake_fd(), bell, LOOK_NS)
+    }
+}
+
+fn tray_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    while hear(.Nothing) {
+        let mood = wants.with { w => w.mood }
+        let shown = try shunt.tray_app.show(env, mood)
+        if move shown is .Ok(tray) {
+            let going = try tray_served(mut tray, wants, bell, mood, hear)
+            tray.end()
+            if going is .Ok(false) { return }
+        }
+        rest(-1, bell, AGAIN_NS)
+    }
+}
+
+fn wanted_keys(wants: std.sync.Mutex<Wants>) -> str { wants.with { w => w.keys.clone() } }
+
+fn bind_custom(env: std.sys.EnvMap, program: str, spoken: str) -> shunt.host.Keys needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let bound: Result<(), shunt.Trouble> = try shunt.shortcut.custom_binding(env, program, spoken, true)
+    if bound is .Ok(_) { .Custom } else { .Missing }
+}
+
+fn unbind_custom(env: std.sys.EnvMap, program: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let _gone: Result<(), shunt.Trouble> = try shunt.shortcut.custom_binding(env, program, "", false)
+}
+
+fn has_custom(env: std.sys.EnvMap) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let there: Result<bool, shunt.Trouble> = try shunt.shortcut.custom_present(env)
+    there is .Ok(true)
+}
+
+fn other_keys(env: std.sys.EnvMap, spoken: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(held) = shunt.shortcut.granted(env, shunt.host.APP_ID) else { return .None }
+    if shunt.shortcut.parse(spoken) is .Some(keys) && keys == held { return .None }
+    .Some(shunt.shortcut.spoken(held))
+}
+
+fn keys_served(mut listener: shunt.shortcut.Listener, env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, spoken: str, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    loop {
+        if !hear(.Nothing) { return false }
+        if listener.turn()? > 0 && !hear(.Pressed { held: true }) { return false }
+        if listener.take_released() && !hear(.Released) { return false }
+        if listener.take_changed() {
+            if other_keys(env, spoken) is .Some(keys) { if !hear(.Rekeyed { keys }) { return false } }
+        }
+        if listener.standing() is .Lost || wanted_keys(wants) != spoken { return true }
+        rest(listener.wake_fd(), bell, if listener.is_down() { DOWN_NS } else { LOOK_NS })
+    }
+}
+
+fn keys_lane(env: std.sys.EnvMap, program: str, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let settled = ""
+    while hear(.Nothing) {
+        let spoken = wanted_keys(wants)
+        if spoken.is_empty() && !settled.is_empty() {
+            settled = ""
+            if has_custom(env) { unbind_custom(env, program) }
+        }
+        if spoken.is_empty() || spoken == settled {
+            rest(-1, bell, LOOK_NS)
+            continue
+        }
+        let aligned: Result<(), shunt.Trouble> = try shunt.shortcut.align(env, shunt.host.APP_ID, spoken)
+        if aligned is .Err(_) {
+            settled = spoken.clone()
+            if !hear(.Bound { keys: .Missing }) { return }
+            continue
+        }
+        let opened = try shunt.shortcut.listen(env, shunt.host.APP_ID, spoken)
+        match move opened {
+            .Ok(listener) => {
+                if has_custom(env) { unbind_custom(env, program) }
+                let told = hear(.Bound { keys: .Ready })
+                let going: Result<bool, shunt.Trouble> = if told { try keys_served(mut listener, env, wants, bell, spoken, hear) } else { .Ok(false) }
+                let down = listener.is_down()
+                listener.end()
+                if going is .Ok(false) { return }
+                if down && !hear(.Released) { return }
+                settled = ""
+                if wanted_keys(wants) == spoken { rest(-1, bell, LOST_NS) }
+            }
+            .Err(e) => {
+                let e = move e
+                if e is .Refused { .. } {
+                    settled = spoken.clone()
+                    if !hear(.Bound { keys: .Refused }) { return }
+                } else if e is .Missing { .. } || e is .Unsupported { .. } {
+                    settled = spoken.clone()
+                    if !hear(.Bound { keys: bind_custom(env, program, spoken) }) { return }
+                } else {
+                    rest(-1, bell, AGAIN_NS)
+                }
+            }
+        }
+    }
+}
+
+fn is_listening(wants: std.sync.Mutex<Wants>) -> bool { wants.with { w => w.listening } }
+
+fn struck(keys: shunt.shortcut.Keys) -> shunt.host.Signal {
+    let plain = !keys.ctrl && !keys.alt && !keys.logo
+    if plain && (keys.key == "Escape" || keys.key == "Tab") { return .Struck { keys: "" } }
+    .Struck { keys: shunt.shortcut.spoken(keys) }
+}
+
+fn ear_served(mut ear: shunt.x11.panel.Ear, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let began = std.sys.Clock.now()
+    while is_listening(wants) {
+        if !hear(.Nothing) { return false }
+        for keys in ear.turn()? {
+            began = std.sys.Clock.now()
+            if !hear(struck(keys)) { return false }
+        }
+        if std.sys.Clock.now() - began >= EAR_NS { return hear(.Struck { keys: "" }) }
+        rest(ear.wake_fd(), bell, EAR_NS)
+    }
+    true
+}
+
+fn ear_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let served = false
+    while hear(.Nothing) {
+        let wanted = is_listening(wants)
+        if wanted && !served {
+            served = true
+            let opened = try shunt.x11.panel.listen(env, shunt.host.SETTINGS_TITLE, std.sys.Process.pid())
+            if move opened is .Ok(ear) {
+                let going = try ear_served(mut ear, wants, bell, hear)
+                ear.end()
+                if going is .Ok(false) { return }
+            }
+            continue
+        }
+        if !wanted { served = false }
+        rest(-1, bell, LOOK_NS)
+    }
+}
+
+fn look_of(name: str, value: blib_linux_desk.dbus.Value) -> shunt.host.Signal {
+    let number = value.as_number()
+    if name == "color-scheme" { return .Dark { on: number == 1 } }
+    if name == "reduced-motion" { return .Reduced { on: number == 1 } }
+    .Nothing
+}
+
+fn look_served(mut portal: blib_linux_desk.portal.Portal, bell: Bell, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    portal.listen(SETTINGS_IFACE, "SettingChanged")?
+    let spaces = blib_linux_desk.dbus.Value.Array { of: "s", items: [blib_linux_desk.dbus.text(APPEARANCE)] }
+    let answer = portal.invoke(SETTINGS_IFACE, "ReadAll", [spaces], CALL_NS)?
+    if answer.arg(0).lookup(APPEARANCE) is .Some(space) {
+        for name in ["color-scheme", "reduced-motion"] {
+            if space.lookup(name) is .Some(value) { if !hear(look_of(name, value)) { return false } }
+        }
+    }
+    loop {
+        if !hear(.Nothing) { return false }
+        for m in portal.signals()? {
+            if m.member == "SettingChanged" && m.arg(0).as_text() == APPEARANCE { if !hear(look_of(m.arg(1).as_text(), m.arg(2))) { return false } }
+        }
+        if portal.gone() { return true }
+        rest(portal.wake_fd(), bell, LOOK_NS)
+    }
+}
+
+fn look_lane(env: std.sys.EnvMap, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while hear(.Nothing) {
+        let opened = try blib_linux_desk.portal.open(shunt.linux.bus_address(env), shunt.host.APP_ID, CALL_NS)
+        if move opened is .Ok(portal) {
+            let going = try look_served(mut portal, bell, hear)
+            portal.close()
+            if going is .Ok(false) { break }
+        }
+        rest(-1, bell, AGAIN_NS)
+    }
+}
+
+fn host_name() -> str needs { std.sys.Fs } {
+    let read: Option<str> = try std.sys.Fs.read_text(NAME_FILE)
+    if read is .Some(name) { return name.trim().clone() }
+    ""
+}
+
+fn open_with_system(env: std.sys.EnvMap, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    let .Some(program) = shunt.linux.find_program(env, "xdg-open") else { fail shunt.Trouble.Missing { what: "xdg-open" } }
+    let ask = blib_linux_desk.child.Ask { argv: [program, path.clone()], env: .Some(shunt.linux.child_env(env)), limit_bytes: TOOL_BYTES, timeout_ms: TOOL_MS }
+    let ran: Result<blib_linux_desk.child.Output, blib_linux_desk.Trouble> = try blib_linux_desk.child.run(ask, { => false })
+    match ran {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(output) => if !output.ok() { fail shunt.Trouble.Refused { why: "the file could not be opened" } }
+    }
+}
+
+pub struct Wires {
+    wants: std.sync.Mutex<Wants>
+    for_tray: Bell
+    for_keys: Bell
+    for_look: Bell
+    for_ear: Bell
+}
+
+pub fn new_wires() -> Wires needs { std.sys.Unix } {
+    Wires { wants: std.sync.Mutex.new(Wants { mood: shunt.tray_app.Mood {}, keys: "", listening: false }), for_tray: new_bell(), for_keys: new_bell(), for_look: new_bell(), for_ear: new_bell() }
+}
+
+fn end_wires(move wires: Wires) needs { std.sys.Net } {
+    let Wires { wants, for_tray, for_keys, for_look, for_ear } = move wires
+    let Wants { .. } = std.sync.Mutex.into_inner(move wants)
+    for_tray.end()
+    for_keys.end()
+    for_look.end()
+    for_ear.end()
+}
+
+pub layer shunt.host.Front.Linux(move env: std.sys.EnvMap, move program: str, move given: Wires): shunt.host.Front needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let wires: Wires = move given
+    defer end_wires(move wires)
+
+    fn keep_tray(hear: (shunt.host.Signal) -> bool) { tray_lane(env, wires.wants, wires.for_tray, hear) }
+
+    fn keep_keys(hear: (shunt.host.Signal) -> bool) { keys_lane(env, program, wires.wants, wires.for_keys, hear) }
+
+    fn keep_look(hear: (shunt.host.Signal) -> bool) { look_lane(env, wires.for_look, hear) }
+
+    fn keep_ear(hear: (shunt.host.Signal) -> bool) { ear_lane(env, wires.wants, wires.for_ear, hear) }
+
+    fn hear_keys(on: bool) {
+        wires.wants.with { mut w => w.listening = on }
+        wires.for_ear.sound()
+    }
+
+    fn holder(keys: str) -> Option<str> { shunt.shortcut.holder(env, shunt.host.APP_ID, keys) }
+
+    fn turn() -> Vec<shunt.host.Signal> { [] }
+
+    fn turn_ms() -> Option<i64> { .None }
+
+    fn mood(mood: shunt.tray_app.Mood) {
+        wires.wants.with { mut w => w.mood = mood }
+        wires.for_tray.sound()
+    }
+
+    fn keys(spoken: str) {
+        wires.wants.with { mut w => w.keys = spoken.clone() }
+        wires.for_keys.sound()
+    }
+
+    fn dress(title: str, bare: bool) -> bool { shunt.x11.panel.dress(env, title, std.sys.Process.pid(), bare) }
+
+    fn take_keyboard(title: str) { let _ = shunt.x11.panel.take_keyboard(env, title, std.sys.Process.pid()) }
+
+    fn own_name() -> str { host_name() }
+
+    fn leave() {
+        wires.for_tray.sound()
+        wires.for_keys.sound()
+        wires.for_look.sound()
+        wires.for_ear.sound()
+    }
+
+    fn open_file(path: str) fails { shunt.Trouble } { open_with_system(env, path)? }
+}

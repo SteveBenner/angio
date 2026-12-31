@@ -1,0 +1,133 @@
+namespace shunt.store
+
+pub const FILE_LIMIT: u64 = 805_306_368
+pub const DISK_FULL: str = "the disk is full"
+
+pub fn broken(why: str) -> shunt.Trouble {
+    shunt.Trouble.Broken { why: why.clone() }
+}
+
+pub fn io_trouble(e: std.sys.IoError) -> shunt.Trouble {
+    match e.kind {
+        .NotFound => shunt.Trouble.Missing { what: e.path.clone() },
+        .Denied | .NotPermitted => shunt.Trouble.Refused { why: "no access to ${e.path}" },
+        .Other { code } => shunt.Trouble.Broken { why: if code == 28 || code == 122 || code == 69 { DISK_FULL } else { "system error $code at ${e.path}" } },
+        _ => shunt.Trouble.Broken { why: "file error at ${e.path}" },
+    }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+pub fn file_len(path: str) -> u64 needs { std.sys.Fs } fails { shunt.Trouble } {
+    let st = try { std.sys.Fs.stat(path)? } catch { e => fail io_trouble(e) }
+    st.len
+}
+
+pub fn make_dir(path: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+    if exists(path) { return }
+    try { std.sys.Fs.create_dir_mode(path, 448u32)? } catch {
+        e => { if !exists(path) { fail io_trouble(e) } }
+    }
+    match std.path.parent(path) ?? "" {
+        up => { if !up.is_empty() { sync_dir(up)? } },
+    }
+}
+
+pub fn sync_dir(path: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+    try { std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))? } catch { e => fail io_trouble(e) }
+}
+
+pub fn names_in(path: str) -> Vec<str> needs { std.sys.Fs } fails { shunt.Trouble } {
+    let out: Vec<str> = []
+    if !exists(path) { return out }
+    let entries = try { std.sys.Fs.list(path)? } catch { e => fail io_trouble(e) }
+    for entry in entries { out.push(entry.name.clone()) }
+    out.sort()
+    out
+}
+
+pub fn drop_file(path: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+    if !exists(path) { return }
+    try { std.sys.Fs.remove(path)? } catch { e => fail io_trouble(e) }
+}
+
+pub fn read_range(path: str, at: u64, len: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { shunt.Trouble } {
+    if len > FILE_LIMIT { fail shunt.Trouble.TooLarge { bytes: len } }
+    let out = std.bytes.Bytes.with_capacity(len)
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { e => fail io_trouble(e) }
+    try {
+        while out.len() < len {
+            let got = std.sys.Fs.read_at(fd, at + out.len(), len - out.len(), mut out)?
+            if got == 0 { break }
+        }
+    } catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail io_trouble(e)
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    out
+}
+
+pub fn read_whole(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { shunt.Trouble } {
+    let len = file_len(path)?
+    read_range(path, 0, len)?
+}
+
+pub fn append_file(path: str, data: [u8]) needs { std.sys.Fs } fails { shunt.Trouble } {
+    let fresh = !exists(path)
+    let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 384u32)? } catch { e => fail io_trouble(e) }
+    try {
+        std.sys.Fs.write_all(fd, data)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail io_trouble(e)
+        }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { e => fail io_trouble(e) }
+    if fresh { sync_dir(std.path.parent(path) ?? ".")? }
+}
+
+pub fn cut_file(path: str, len: u64) needs { std.sys.Fs } fails { shunt.Trouble } {
+    let fd = try { std.sys.Fs.open(path, .ReadWrite)? } catch { e => fail io_trouble(e) }
+    try {
+        std.sys.Fs.truncate(fd, len)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail io_trouble(e)
+        }
+    }
+    try { std.sys.Fs.close(move fd)? } catch { e => fail io_trouble(e) }
+}
+
+pub fn append_or_cut(path: str, data: [u8], at: u64) needs { std.sys.Fs } fails { shunt.Trouble } {
+    append_file(path, data) catch {
+        e => {
+            if exists(path) { let _undone = try cut_file(path, at) }
+            fail e
+        }
+    }
+}
+
+pub fn replace_file(path: str, data: [u8]) needs { std.sys.Fs } fails { shunt.Trouble } {
+    place_file("$path.tmp", path, data)?
+}
+
+pub fn place_file(tmp: str, path: str, data: [u8]) needs { std.sys.Fs } fails { shunt.Trouble } {
+    drop_file(tmp)?
+    append_file(tmp, data) catch {
+        e => {
+            let _dropped = try drop_file(tmp)
+            fail e
+        }
+    }
+    try { std.sys.Fs.rename(tmp, path)? } catch { e => fail io_trouble(e) }
+    sync_dir(std.path.parent(path) ?? ".")?
+}

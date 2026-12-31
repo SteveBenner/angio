@@ -1,0 +1,236 @@
+namespace shunt.window
+
+priv const PREVIEW_LEFT: f32 = 401.0
+priv const PREVIEW_WIDE: f32 = 399.0
+priv const PREVIEW_GUTTER: f32 = 17.0
+priv const BOX_WIDE: f32 = 364.0
+priv const BOX_TALL: f32 = 276.0
+
+priv fn looks_like_code(text: str) -> bool {
+    let head = clip_text(text, 2048u64)
+    head.contains("\n    ") || head.contains("\n\t") || head.contains("{\n") || head.contains(";\n") || head.starts_with("#!")
+}
+
+priv fn preview_lines(k: Kit, s: State, mut v: ui.View<PanelMsg>, text: str, face: Face, wrap: bool, ink: ui.Color) {
+    let line = k.u(20.0)
+    let shown = (BOX_TALL / 20.0).to_u64()
+    let body = clip_text(text, 65536u64).replace("\t", "    ").replace("\r", "")
+    let most = s.preview_line + shown
+    if wrap {
+        let lines = k.wrap(mut v, body, face, k.u(BOX_WIDE), most)
+        let start = std.num.min(s.preview_line, lines.len() - std.num.min(lines.len(), shown))
+        for i in start..lines.len() {
+            if i >= start + shown { break }
+            let part = body[lines[i].from..lines[i].to].clone()
+            k.ink(mut v, part, face, ink, ui.Rect.new(0.0, (i - start).to_f32() * line, k.u(BOX_WIDE), line))
+        }
+    } else {
+        let all: Vec<str> = []
+        for raw in body.split("\n") {
+            if all.len() >= most { break }
+            all.push(raw.clone())
+        }
+        let start = std.num.min(s.preview_line, all.len() - std.num.min(all.len(), shown))
+        for i in start..all.len() {
+            if i >= start + shown { break }
+            k.ink(mut v, all[i], face, ink, ui.Rect.new(0.0, (i - start).to_f32() * line, k.u(BOX_WIDE), line))
+        }
+    }
+}
+
+priv fn preview_center(k: Kit, mut v: ui.View<PanelMsg>, glyph: Glyph, head: str, under: str, ink: ui.Color) {
+    let wide = k.u(BOX_WIDE)
+    let size = k.u(32.0)
+    k.icon(mut v, "stateglyph", glyph, (wide - size) / 2.0, k.u(84.0), 32.0, ink)
+    k.ink(mut v, head, .Strong, k.text, ui.Rect.new(0.0, k.u(128.0), wide, k.u(20.0)), .Center)
+    if under.is_empty() { return }
+    let lines = k.wrap(mut v, under, .Body, wide - k.u(32.0), 4u64)
+    for i in 0..lines.len() {
+        let line = under[lines[i].from..lines[i].to].clone()
+        k.paint(mut v, line, .Body, k.text_quiet, ui.Rect.new(0.0, k.u(152.0) + i.to_f32() * k.u(20.0), wide, k.u(20.0)), .Center)
+    }
+}
+
+priv fn preview_files(k: Kit, mut v: ui.View<PanelMsg>, text: str) {
+    let at: u64 = 0u64
+    for raw in text.split("\n") {
+        let path: str = raw.clone()
+        if path.is_empty() { continue }
+        if at >= 7u64 {
+            k.ink(mut v, "and more", .Meta, k.text_quiet, ui.Rect.new(k.u(28.0), at.to_f32() * k.u(36.0) + k.u(4.0), k.u(320.0), k.u(16.0)))
+            break
+        }
+        let cut: u64 = path.rfind("/") ?? 0u64
+        let name = if cut + 1u64 < path.len() { path[cut + 1u64..path.len()].clone() } else { path.clone() }
+        let folder = path[0u64..cut].clone()
+        let top = at.to_f32() * k.u(36.0)
+        k.icon(mut v, "file$at", .File, 0.0, top + k.u(8.0), 18.0, k.text_quiet)
+        k.ink(mut v, name, .Name, k.text, ui.Rect.new(k.u(28.0), top, k.u(336.0), k.u(20.0)))
+        k.ink(mut v, folder, .Meta, k.text_quiet, ui.Rect.new(k.u(28.0), top + k.u(18.0), k.u(336.0), k.u(16.0)))
+        at += 1u64
+    }
+}
+
+priv fn link_host(url: str) -> str {
+    let mark: u64 = url.find("://") ?? url.len()
+    let start: u64 = if mark < url.len() { mark + 3u64 } else { 0u64 }
+    let rest = url[start..url.len()].clone()
+    let end: u64 = rest.find("/") ?? rest.len()
+    rest[0u64..end].clone()
+}
+
+priv fn color_values(color: ui.Color, text: str) -> str {
+    let hex: str = std.text.trim(text).clone()
+    let digits: [u8] = hex
+    let r = std.f64.clamp(std.f64.pow(color.r.to_f64(), 1.0 / 2.2) * 255.0, 0.0, 255.0)
+    if digits.len < 7u64 || r < 0.0 { return hex }
+    let parts: Vec<u64> = []
+    for i in 0..3u64 {
+        let high = nibble(digits[1u64 + i * 2u64])
+        let low = nibble(digits[2u64 + i * 2u64])
+        parts.push(high * 16u64 + low)
+    }
+    "rgb(${parts[0u64]}, ${parts[1u64]}, ${parts[2u64]})"
+}
+
+priv fn nibble(b: u8) -> u64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_u64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_u64() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_u64() }
+    0u64
+}
+
+priv fn preview_content(k: Kit, s: State, mut v: ui.View<PanelMsg>, row: shunt.Row, look: shunt.desk.Look) {
+    let wide = k.u(BOX_WIDE)
+    let tall = k.u(BOX_TALL)
+    if row.kind is .Image {
+        if s.pictures.shown(row.id, panel_preview_side(s)) is .Some(found) {
+            let (image, pw, ph) = found
+            let ratio = pw.to_f32() / std.num.max(ph, 1u32).to_f32()
+            let w = if wide / ratio > tall { tall * ratio } else { wide }
+            let h = w / ratio
+            k.place(mut v, "shot", ui.Rect.new((wide - w) / 2.0, (tall - h) / 2.0, w, h), ui.Style {}) { mut v =>
+                v.image("picture", ui.Size { w: w, h: h }, image)
+            }
+        } else if s.pictures.find(row.id, panel_preview_side(s)) is .Some(at) && s.pictures.held[at].failed {
+            preview_center(k, mut v, .Warn, "This picture could not be read", "", k.warn)
+        } else {
+            preview_center(k, mut v, .Working, "Loading", "", k.text_quiet)
+        }
+        return
+    }
+    if row.kind is .Bundle {
+        for i in 0..look.parts.len() {
+            if i >= 9u64 { break }
+            let part = look.parts[i]
+            let top = i.to_f32() * k.u(28.0)
+            k.icon(mut v, "part$i", if part.sensitive { .Shield } else { kind_glyph(part.kind) }, 0.0, top + k.u(5.0), 18.0, k.text_quiet)
+            let title = if part.sensitive && !s.alt { "••••••••••••" } else { one_line(part.title, 120u64) }
+            k.ink(mut v, title, .Body, k.text, ui.Rect.new(k.u(28.0), top + k.u(4.0), wide - k.u(28.0), k.u(20.0)))
+        }
+        return
+    }
+    let text = if look.text is .Some(known) { known.clone() } else { row.preview.clone() }
+    if row.kind is .Color {
+        if parse_color(text) is .Some(color) {
+            k.place(mut v, "swatch", ui.Rect.new(0.0, 0.0, wide, k.u(180.0)), ui.Style { bg: .Some(color), radius: k.u(8.0), border_w: k.u(1.0), border: .Some(k.edge) }) { mut _ => }
+            let written: str = std.text.trim(text).clone()
+            k.ink(mut v, written, .Title, k.text, ui.Rect.new(0.0, k.u(196.0), wide, k.u(28.0)), .Center)
+            k.ink(mut v, color_values(color, text), .Code, k.text_quiet, ui.Rect.new(0.0, k.u(228.0), wide, k.u(20.0)), .Center)
+            return
+        }
+    }
+    if row.kind is .Files {
+        preview_files(k, mut v, text)
+        return
+    }
+    if row.kind is .Link {
+        let url: str = std.text.trim(text).clone()
+        k.ink(mut v, link_host(url), .Title, k.text, ui.Rect.new(0.0, 0.0, wide, k.u(28.0)))
+        let lines = k.wrap(mut v, url, .Code, wide, 10u64)
+        for i in 0..lines.len() {
+            let part = url[lines[i].from..lines[i].to].clone()
+            k.ink(mut v, part, .Code, k.text_quiet, ui.Rect.new(0.0, k.u(40.0) + i.to_f32() * k.u(20.0), wide, k.u(20.0)))
+        }
+        return
+    }
+    if looks_like_code(text) {
+        preview_lines(k, s, mut v, text, .Code, false, k.text)
+    } else {
+        preview_lines(k, s, mut v, text, .Body, true, k.text)
+    }
+}
+
+priv fn preview_facts(s: State, row: shunt.Row, cut: bool) -> str {
+    let out = kind_words(row.kind)
+    if row.kind is .Image && row.width > 0u32 {
+        out.push(", ${row.width} by ${row.height}")
+    }
+    if row.parts > 0u32 { out.push(", ${row.parts} clips") }
+    out.push(", ${size_words(row.bytes)}")
+    let day = date_words(row.at_ms, s.wall_ms, s.zone_s)
+    let clock = clock_words(row.at_ms, s.zone_s)
+    out.push(", $day $clock")
+    if cut { out.push(", first part only") }
+    out
+}
+
+priv fn preview_origin(s: State, row: shunt.Row) -> str {
+    let out = row.app.clone()
+    let device = s.device_label(row.device)
+    if !device.is_empty() {
+        out.push(if out.is_empty() { "" } else { " on " })
+        out.push(device)
+    }
+    if !row.link.is_empty() && !row.sensitive {
+        if !out.is_empty() { out.push(", ") }
+        out.push(row.link)
+    }
+    out
+}
+
+priv fn panel_preview(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
+    let .Some(index) = s.row_at(s.chosen) else { return }
+    let row = s.listing.rows[index]
+    let area = ui.Rect.new(k.u(PREVIEW_LEFT), k.u(28.0), k.u(PREVIEW_WIDE), k.u(LIST_TALL))
+    k.placed(mut v, "preview", area, ui.Style { clip_children: true }, { mut v =>
+        let box = ui.Rect.new(k.u(PREVIEW_GUTTER), k.u(18.0), k.u(BOX_WIDE), k.u(BOX_TALL))
+        let found = s.seen_at(row.id)
+        let cut = if found is .Some(at) { if s.seen[at].look is .Some(look) { look.cut } else { false } } else { false }
+        k.placed(mut v, "content", box, ui.Style { clip_children: true }, { mut v =>
+            if found is .Some(at) {
+                if s.seen[at].look is .Some(look) {
+                    if row.sensitive && !s.alt {
+                        let reason = rule_sentence(look.clip.verdict.rule)
+                        preview_center(k, mut v, .Shield, reason, "Hold Alt to show it", k.warn)
+                    } else {
+                        preview_content(k, s, mut v, row, look)
+                    }
+                } else if s.seen[at].failed is .Some(why) {
+                    preview_center(k, mut v, .Warn, "Cannot show this clip", trouble_words(why), k.warn)
+                }
+            } else {
+                preview_center(k, mut v, .Working, "Loading", "", k.text_quiet)
+            }
+        }) { mut _ => }
+        k.ink(mut v, preview_facts(s, row, cut), .Meta, k.text_quiet, ui.Rect.new(k.u(PREVIEW_GUTTER), k.u(306.0), k.u(BOX_WIDE), k.u(16.0)))
+        k.ink(mut v, preview_origin(s, row), .Meta, k.text_quiet, ui.Rect.new(k.u(PREVIEW_GUTTER), k.u(330.0), k.u(BOX_WIDE), k.u(16.0)))
+    }) { mut v =>
+        v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down).with(.Up)) { move e =>
+            match e.kind {
+                .Down { .. } => .Take,
+                .Up { .. } => .Send(PanelMsg.Keep),
+                .Wheel { dx: _, dy, precise: _ } => {
+                    if dy > 0.0 {
+                        .Send(PanelMsg.PreviewScroll { by: 1i64 })
+                    } else if dy < 0.0 {
+                        .Send(PanelMsg.PreviewScroll { by: -1i64 })
+                    } else {
+                        .Pass
+                    }
+                }
+                _ => .Pass,
+            }
+        }
+    }
+}

@@ -1,0 +1,374 @@
+namespace shunt.window
+
+priv const FIRST_KEYS: str = "Super+Shift+V"
+
+@derive(std.Eq, Copy, std.Show)
+pub enum FirstPart { Choose, Join, Restore, Shortcut, Size, Paste, Recovery }
+
+priv fn first_length(path: u64) -> u64 {
+    if path == 0u64 { 5u64 } else { 4u64 }
+}
+
+pub fn first_part(s: SettingsState) -> FirstPart {
+    if s.first_step == 0u64 { return .Choose }
+    if s.first_path == 0u64 {
+        match s.first_step {
+            1u64 => .Shortcut,
+            2u64 => .Size,
+            3u64 => .Paste,
+            _ => .Recovery,
+        }
+    } else {
+        match s.first_step {
+            1u64 => (if s.first_path == 1u64 { FirstPart.Join } else { FirstPart.Restore }),
+            2u64 => .Shortcut,
+            _ => .Paste,
+        }
+    }
+}
+
+priv fn first_last(s: SettingsState) -> bool { s.first_step + 1u64 >= first_length(s.first_path) }
+
+priv fn first_blocked(s: SettingsState) -> bool {
+    if s.facts is .Some(facts) { return !facts.can_paste }
+    true
+}
+
+pub fn first_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
+    if s.popup is .Cap {
+        for i in 0..9u64 { out.push(.CapItem { at: i }) }
+        return
+    }
+    match first_part(s) {
+        .Choose => {
+            out.push(.FirstFresh)
+            out.push(.FirstJoin)
+            out.push(.FirstRestore)
+        }
+        .Join => {
+            join_fields(s, mut out)
+            out.push(.JoinApart)
+            out.push(.Join)
+            out.push(.FirstBack)
+        }
+        .Restore => {
+            out.push(.FirstFolder)
+            out.push(.RestoreCode)
+            out.push(.Restore)
+            out.push(.FirstBack)
+        }
+        .Shortcut => {
+            if s.recording {
+                out.push(.Recorder)
+                return
+            }
+            out.push(.FirstUse)
+            out.push(.Change)
+            out.push(.FirstSkip)
+        }
+        .Size => {
+            out.push(.FirstSize)
+            out.push(.FirstNext)
+            out.push(.FirstSkip)
+        }
+        .Paste => {
+            if first_blocked(s) { out.push(.FirstAllow) }
+            out.push(.FirstNext)
+            if !first_last(s) { out.push(.FirstSkip) }
+        }
+        .Recovery => {
+            out.push(.FirstCopy)
+            out.push(.FirstSave)
+            out.push(.FirstKept)
+            out.push(.FirstDone)
+        }
+    }
+}
+
+priv fn first_enter(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.popup = .Closed
+    s.recording = false
+    s.keys_note = ""
+    s.refused_keys = false
+    s.note = ""
+    let part = first_part(s)
+    if part == .Recovery && s.recovery.is_empty() { s.errands.push(.RecoveryCode) }
+    let act: SettingsAct = match part {
+        .Choose => .FirstFresh,
+        .Join => (if s.join_apart { SettingsAct.JoinAddress } else { SettingsAct.JoinLine }),
+        .Restore => .FirstFolder,
+        .Shortcut => .FirstUse,
+        .Size => .FirstNext,
+        .Paste => (if s.facts is .Some(facts) && !facts.can_paste { SettingsAct.FirstAllow } else { SettingsAct.FirstNext }),
+        .Recovery => .FirstCopy,
+    }
+    settings_focus_to(mut s, act, mut cmds)
+}
+
+pub fn first_advance(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.first_step = std.num.min(first_length(s.first_path) - 1u64, s.first_step + 1u64)
+    first_enter(mut s, mut cmds)
+}
+
+priv fn first_start_at(mut s: SettingsState, path: u64, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.first_path = path
+    s.first_step = 1u64
+    s.path_tag = 0u64
+    first_enter(mut s, mut cmds)
+}
+
+priv fn first_finish(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    let _ = settings_send(mut s, .StartedOnce)
+    if s.facts is .Some(facts) && reader_due(facts) { reader_open(mut s, mut cmds) } else { s.closed = true }
+}
+
+pub fn first_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
+    match act {
+        .FirstFresh => first_start_at(mut s, 0u64, mut cmds),
+        .FirstJoin => first_start_at(mut s, 1u64, mut cmds),
+        .FirstRestore => first_start_at(mut s, 2u64, mut cmds),
+        .FirstBack => {
+            s.first_step = 0u64
+            s.first_path = 0u64
+            s.path_tag = 0u64
+            first_enter(mut s, mut cmds)
+        }
+        .FirstFolder => s.errands.push(.PickFolder { title: "Choose the mirror folder" }),
+        .FirstAllow => {
+            let _ = settings_send(mut s, .AskPaste)
+        }
+        .FirstUse => {
+            let keys: str = if s.facts is .Some(facts) && !facts.settings.shortcut.is_empty() { facts.settings.shortcut.clone() } else { FIRST_KEYS }
+            if s.keys_tag != 0u64 { return }
+            settings_ask_keys(mut s, keys)
+            s.keys_then = true
+        }
+        .FirstSkip => {
+            if first_part(s) == .Shortcut { let _ = settings_send(mut s, .Shortcut { keys: "" }) }
+            first_advance(mut s, mut cmds)
+        }
+        .FirstSize => {
+            s.popup = if s.popup is .Cap { SettingsPopup.Closed } else { SettingsPopup.Cap }
+            if s.popup is .Cap { s.focus = .CapItem { at: s.first_cap } }
+        }
+        .FirstNext => {
+            if first_part(s) == .Size {
+                let bytes: Option<u64> = if s.first_cap >= 8u64 { .None } else { .Some(SETTINGS_CAPS[s.first_cap]) }
+                let _ = settings_send(mut s, .Cap { bytes: bytes })
+            }
+            if first_last(s) {
+                first_finish(mut s, mut cmds)
+            } else {
+                first_advance(mut s, mut cmds)
+            }
+        }
+        .FirstCopy => {
+            if !s.recovery.is_empty() {
+                let text = s.recovery.clone()
+                let _ = settings_send(mut s, .CopySecret { text: text })
+                s.copied = true
+            }
+        }
+        .FirstSave => s.errands.push(.PickFolder { title: "Save the recovery code to a folder" }),
+        .FirstKept => s.kept = !s.kept,
+        .FirstDone => {
+            if s.kept { first_finish(mut s, mut cmds) }
+        }
+        _ => {}
+    }
+}
+
+priv fn first_dots(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    for i in 0..first_length(s.first_path) {
+        let color = if i <= s.first_step { k.text } else { ui.Color.over_srgb(k.canvas, k.text, 0.18) }
+        ctl_fill(k, mut v, 48.0 + 32.0 * i.to_f32(), 36.0, 24.0, 4.0, color, 2.0)
+    }
+}
+
+priv fn first_footer(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, disabled: bool, other: SettingsAct) {
+    let wide = ctl_button_width(k, mut v, label, .Primary)
+    ctl_button(s, k, mut v, act, label, 592.0 - wide, 492.0, wide, .Primary, disabled, k.canvas)
+    if other != .Nothing {
+        let words: str = if other == .FirstBack { "Back" } else { "Skip" }
+        let across = ctl_button_width(k, mut v, words, .Quiet)
+        ctl_button(s, k, mut v, other, words, 48.0, 494.0, across, .Quiet, false, k.canvas)
+    }
+}
+
+priv fn first_heading(k: Kit, mut v: ui.View<SettingsMsg>, title: str, text: str) -> f32 {
+    ctl_text(k, mut v, title, .Title, k.text, 48.0, 72.0, 544.0, .Left)
+    ctl_lines(k, mut v, text, .Body, k.text_quiet, 48.0, 108.0, 544.0, 4u64)
+}
+
+priv fn first_choice(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, title: str, text: str, y: f32) {
+    ctl_focus(s, k, mut v, act, 48.0, y, 544.0, 64.0, 8.0)
+    ctl_place(k, mut v, "$act", 48.0, y, 544.0, 64.0, ui.Style {}) { mut v =>
+        let hovered = ctl_hit(mut v, act)
+        ctl_box(k, mut v, 0.0, 0.0, 544.0, 64.0, if hovered { ctl_hover(k, k.control) } else { k.control }, k.control_edge, 1.0, 8.0)
+        ctl_text(k, mut v, title, .Name, k.text, 16.0, 12.0, 488.0, .Left)
+        ctl_text(k, mut v, text, .Meta, k.text_quiet, 16.0, 36.0, 488.0, .Left)
+        ctl_icon(k, mut v, "go", .ChevronRight, 512.0, 24.0, 16.0, k.text_quiet)
+        v.describe_label(title)
+    }
+}
+
+priv fn first_choose(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    let y = first_heading(k, mut v, "Welcome to Shunt", "Shunt keeps what you copy, encrypted, on your own devices. How do you want to begin?")
+    first_choice(s, k, mut v, .FirstFresh, "Start fresh", "This is your first device.", y + 32.0)
+    first_choice(s, k, mut v, .FirstJoin, "Join my other devices", "Another device already runs Shunt.", y + 108.0)
+    first_choice(s, k, mut v, .FirstRestore, "Restore from a mirror", "You have a mirror folder and your recovery code.", y + 184.0)
+}
+
+priv fn first_join(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    let y = first_heading(k, mut v, "Join my other devices", "On a device that already runs Shunt, open Settings, then Devices, and press Add a device. Copy the line that it shows.")
+    draw_join(s, k, mut v, 48.0, y + 32.0, 544.0)
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 48.0, y + 136.0, 544.0, .Left) }
+    first_footer(s, k, mut v, .Join, "Join", settings_join_line(s).is_empty() || s.path_tag != 0u64, .FirstBack)
+}
+
+priv fn first_restore(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    let y = first_heading(k, mut v, "Restore from a mirror", "Choose the folder of the mirror, and type the recovery code that you kept.")
+    ctl_text(k, mut v, "Mirror folder", .Meta, k.text_quiet, 48.0, y + 32.0, 544.0, .Left)
+    ctl_box(k, mut v, 48.0, y + 52.0, 544.0, 52.0, k.control, k.control_edge, 1.0, 6.0)
+    ctl_icon(k, mut v, "folder", .Folder, 64.0, y + 70.0, 16.0, k.text_quiet)
+    let folder: str = if s.restore_folder.is_empty() { "Not chosen yet" } else { s.restore_folder.clone() }
+    ctl_text(k, mut v, folder, .Body, if s.restore_folder.is_empty() { k.text_quiet } else { k.text }, 92.0, y + 68.0, 340.0, .Left)
+    let _ = ctl_button_right(s, k, mut v, .FirstFolder, "Choose folder", 580.0, y + 64.0, .Quiet, false, k.control)
+    ctl_text(k, mut v, "Recovery code", .Meta, k.text_quiet, 48.0, y + 120.0, 544.0, .Left)
+    ctl_focus(s, k, mut v, .RestoreCode, 48.0, y + 140.0, 544.0, 28.0, 6.0)
+    ctl_field(s, k, mut v, .RestoreCode, s.restore_field, "Type or paste the code", 48.0, y + 140.0, 544.0)
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 48.0, y + 184.0, 544.0, .Left) }
+    let waiting = s.restore_folder.is_empty() || s.restore_field.value.is_empty() || s.path_tag != 0u64
+    first_footer(s, k, mut v, .Restore, "Restore", waiting, .FirstBack)
+}
+
+priv fn first_shortcut(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    let y = first_heading(k, mut v, "Open Shunt with one shortcut", "It works in every app. Choose any keys that nothing else uses.")
+    let keys: str = if s.facts is .Some(facts) && !facts.settings.shortcut.is_empty() { facts.settings.shortcut.clone() } else { FIRST_KEYS }
+    ctl_box(k, mut v, 48.0, y + 32.0, 544.0, 76.0, k.control, k.control_edge, 1.0, 6.0)
+    if s.recording {
+        let act = SettingsAct.Recorder
+        k.placed(mut v, "$act", ctl_rect(k, 160.0, y + 56.0, 320.0, 28.0), ui.Style {}, { mut v =>
+            ctl_text(k, mut v, "Press the new keys", .Body, k.text, 0.0, 4.0, 320.0, .Center)
+        }) { mut v =>
+            v.on_input_masked(ui.InputMask.keys().with(ui.InputMask.Flag.Text).with(ui.InputMask.Flag.Focus)) { move event =>
+                match event.kind {
+                    .Key { key, repeat } => if repeat {
+                        .Take
+                    } else if key is .Escape || key is .Tab {
+                        .Send(SettingsMsg.RecordCancel)
+                    } else {
+                        .Send(SettingsMsg.Recorded { key: settings_shortcut_name(key), mods: event.mods })
+                    },
+                    .Text { text } => .Send(SettingsMsg.Recorded { key: std.text.upper(text), mods: event.mods }),
+                    _ => .Pass,
+                }
+            }
+        }
+    } else {
+        let wide: f32 = 0.0
+        for name in keys.split("+") { wide += std.f32.max(28.0, ctl_width(k, mut v, name, .MetaStrong) + 16.0) + 4.0 }
+        let _ = ctl_caps(k, mut v, keys, 320.0 + wide / 2.0, y + 56.0)
+    }
+    if s.refused_keys { ctl_text(k, mut v, "Add Super, Ctrl, or Alt.", .Meta, k.danger, 48.0, y + 116.0, 544.0, .Center) }
+    if !s.keys_note.is_empty() { ctl_text(k, mut v, s.keys_note, .Meta, k.danger, 48.0, y + 116.0, 544.0, .Center) }
+    let change = ctl_button_width(k, mut v, "Choose other keys", .Quiet)
+    ctl_button(s, k, mut v, .Change, "Choose other keys", 320.0 - change / 2.0, y + 140.0, change, .Quiet, false, k.canvas)
+    first_footer(s, k, mut v, .FirstUse, "Use this shortcut", false, .FirstSkip)
+}
+
+priv fn first_size(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    let y = first_heading(k, mut v, "How much history to keep", "Pinned clips and snippets count, and are never removed by themselves. At the limit, the oldest other clips go first.")
+    let _ = ctl_row_at(k, mut v, y + 32.0, "Size limit", 544.0)
+    ctl_drop(s, k, mut v, .FirstSize, SETTINGS_CAP_NAMES[s.first_cap], 452.0, y + 38.0, 140.0, k.canvas)
+    let bytes: u64 = if s.first_cap >= 8u64 { 0u64 } else { SETTINGS_CAPS[s.first_cap] }
+    ctl_text(k, mut v, settings_cap_note(bytes), .Meta, k.text_quiet, 48.0, y + 80.0, 544.0, .Left)
+    first_footer(s, k, mut v, .FirstNext, "Continue", false, .FirstSkip)
+}
+
+priv fn ctl_row_at(k: Kit, mut v: ui.View<SettingsMsg>, y: f32, label: str, w: f32) -> f32 {
+    ctl_text(k, mut v, label, .Body, k.text, 48.0, y + 10.0, w - 160.0, .Left)
+    ctl_fill(k, mut v, 48.0, y + 43.0, w, 1.0, ctl_line(k), 0.0)
+    y + 44.0
+}
+
+priv fn first_paste(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    let allowed = !first_blocked(s)
+    let y = first_heading(k, mut v, "Paste into the app you use", "Shunt can press Ctrl+V for you, so a clip lands where your cursor is. Ubuntu asks you the first time.")
+    ctl_box(k, mut v, 48.0, y + 32.0, 544.0, 52.0, k.control, k.control_edge, 1.0, 6.0)
+    ctl_icon(k, mut v, "state", if allowed { Glyph.Check } else { Glyph.Paste }, 64.0, y + 50.0, 16.0, if allowed { k.ok } else { k.text_quiet })
+    let words = if allowed { "Pasting is ready." } else { "Not allowed yet. Until then, Enter copies the clip." }
+    ctl_text(k, mut v, words, .Body, k.text, 92.0, y + 48.0, if allowed { 480.0f32 } else { 344.0f32 }, .Left)
+    if !allowed {
+        let _ = ctl_button_right(s, k, mut v, .FirstAllow, "Allow pasting", 580.0, y + 44.0, .Quiet, false, k.control)
+    }
+    let last = first_last(s)
+    let skip = if last { SettingsAct.Nothing } else { SettingsAct.FirstSkip }
+    first_footer(s, k, mut v, .FirstNext, if last { "Finish" } else { "Continue" }, false, skip)
+}
+
+priv fn first_recovery(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    let y = first_heading(k, mut v, "Keep your recovery code", "It opens a mirror on a new computer. Without it, nobody can read your history there, not even you.")
+    ctl_box(k, mut v, 48.0, y + 24.0, 544.0, 60.0, k.control, k.control_edge, 1.0, 6.0)
+    if s.recovery.is_empty() {
+        ctl_text(k, mut v, "Making the code", .Body, k.text_quiet, 48.0, y + 44.0, 544.0, .Center)
+    } else {
+        let font = k.font(.Code)
+        let big = ui.Font.sized(k.u(18.0), font.face)
+        big.align = .Center
+        let code = s.recovery.clone()
+        ctl_place(k, mut v, "code", 56.0, y + 41.0, 528.0, 28.0, ui.Style {}) { mut v =>
+            let _ = v.paint_text(code, ui.PaintText { at: ctl_rect(k, 0.0, 0.0, 528.0, 28.0), color: k.text, font: big })
+        }
+    }
+    let copy = ctl_button_width(k, mut v, "Copy", .Quiet)
+    let save = ctl_button_width(k, mut v, "Save as file", .Quiet)
+    ctl_button(s, k, mut v, .FirstCopy, "Copy", 48.0, y + 100.0, copy, .Quiet, s.recovery.is_empty(), k.canvas)
+    ctl_button(s, k, mut v, .FirstSave, "Save as file", 56.0 + copy, y + 100.0, save, .Quiet, s.recovery.is_empty(), k.canvas)
+    let done: str = if s.copied && s.saved { "Copied and saved" } else if s.copied { "Copied" } else if s.saved { "Saved" } else { "" }
+    if !done.is_empty() { ctl_text(k, mut v, done, .Meta, k.text_quiet, 72.0 + copy + save, y + 106.0, 200.0, .Left) }
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 48.0, y + 184.0, 544.0, .Left) }
+    let box_y = y + 148.0
+    ctl_focus(s, k, mut v, .FirstKept, 48.0, box_y, 20.0, 20.0, 4.0)
+    ctl_place(k, mut v, "kept", 44.0, box_y - 4.0, 240.0, 28.0, ui.Style {}) { mut v =>
+        let _ = ctl_hit(mut v, .FirstKept)
+        if s.kept {
+            ctl_fill(k, mut v, 4.0, 4.0, 20.0, 20.0, k.accent, 4.0)
+            ctl_icon(k, mut v, "check", .Check, 6.0, 6.0, 16.0, k.accent_contrast)
+        } else {
+            ctl_box(k, mut v, 4.0, 4.0, 20.0, 20.0, k.control, k.text_quiet, 1.5, 4.0)
+        }
+        ctl_text(k, mut v, "I have kept it", .Body, k.text, 36.0, 4.0, 200.0, .Left)
+        v.describe_label("I have kept it")
+        v.describe_switch(s.kept)
+    }
+    first_footer(s, k, mut v, .FirstDone, "Finish", !s.kept, .Nothing)
+}
+
+pub fn draw_first_start(s: SettingsState, mut v: ui.View<SettingsMsg>) {
+    let k = s.kit()
+    let wide = v.width() / k.scale
+    let tall = v.height() / k.scale
+    let root = v.open_stack("first", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill })
+    defer v.end(move root)
+    view_keys(s, mut v)
+    view_sink(k, mut v)
+    ctl_fill(k, mut v, 0.0, 0.0, wide, tall, k.canvas, 0.0)
+    ctl_place(k, mut v, "page", std.f32.max(0.0, (wide - FIRST_WIDE) / 2.0), std.f32.max(0.0, (tall - FIRST_TALL) / 2.0), FIRST_WIDE, FIRST_TALL, ui.Style {}) { mut v =>
+        first_dots(s, k, mut v)
+        match first_part(s) {
+            .Choose => first_choose(s, k, mut v),
+            .Join => first_join(s, k, mut v),
+            .Restore => first_restore(s, k, mut v),
+            .Shortcut => first_shortcut(s, k, mut v),
+            .Size => first_size(s, k, mut v),
+            .Paste => first_paste(s, k, mut v),
+            .Recovery => first_recovery(s, k, mut v),
+        }
+    }
+    if s.popup is .Cap {
+        view_catcher(s, k, mut v, wide, tall)
+        ctl_menu(s, k, mut v, "caps", SETTINGS_CAP_NAMES[0u64..9u64], s.first_cap, { i => SettingsAct.CapItem { at: i } }, 452.0, 236.0, 140.0)
+    }
+    if s.reader { draw_reader_dialog(s, k, mut v, wide, tall) }
+}

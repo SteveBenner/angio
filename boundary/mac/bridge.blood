@@ -1,0 +1,331 @@
+namespace shunt.mac
+
+pub const UTF8_ENCODING: u64 = 4
+pub const WORD_BYTES: u64 = 8
+pub const DATA_MAX_BYTES: u64 = 67_108_864
+pub const ITEMS_MAX: u64 = 4_096
+pub const NAME_MAX_BYTES: u64 = 4_096
+const PUMP_MAX: u64 = 256
+const ALL_EVENTS: u64 = 18_446_744_073_709_551_615
+
+@derive(Copy)
+@repr(transparent) pub struct Obj { priv raw: u64 }
+
+@derive(Copy)
+@repr(C)
+pub struct Size {
+    pub width: f64
+    pub height: f64
+}
+
+@derive(Copy)
+@repr(C)
+pub struct HotKeyId {
+    pub signature: u32
+    pub id: u32
+}
+
+@derive(Copy)
+@repr(C)
+pub struct EventSpec {
+    pub class: u32
+    pub kind: u32
+}
+
+pub shareable extern service Sys {
+    @target(os: "macos")
+    fn pool_push() -> u64 = "objc_autoreleasePoolPush"
+    @target(os: "macos")
+    fn pool_pop(token: u64) = "objc_autoreleasePoolPop"
+    @target(os: "macos")
+    fn retain(obj: Obj) -> Obj = "objc_retain"
+    @target(os: "macos")
+    fn release(obj: Obj) = "objc_release"
+    @target(os: "macos")
+    fn selector(name: std.ffi.CStr) -> Obj = "sel_registerName"
+    @target(os: "macos")
+    fn cf_release(value: u64) = "CFRelease"
+    @target(os: "macos")
+    fn copy_word(from: std.ffi.Ptr<u8>, mut into: u64, bytes: u64) = "bcopy"
+    @target(os: "macos")
+    fn main_thread() -> i32 = "pthread_main_np"
+    @target(os: "macos")
+    @c_symbol("_dispatch_main_q")
+    fn main_queue() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("NSDefaultRunLoopMode")
+    fn default_mode() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    fn global_queue(identifier: i64, flags: u64) -> u64 = "dispatch_get_global_queue"
+    @target(os: "macos")
+    fn dispatch_time(when: u64, delta_ns: i64) -> u64 = "dispatch_time"
+    @target(os: "macos")
+    fn dispatch_later(when: u64, queue: u64, context: Obj, work: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_after_f"
+    @target(os: "macos")
+    fn dispatch_main(queue: std.ffi.Ptr<u8>, context: Obj, work: std.ffi.CFn<fn(u64) -> ()>) = "dispatch_async_f"
+    @target(os: "macos")
+    fn semaphore_new(value: i64) -> Obj = "dispatch_semaphore_create"
+    @target(os: "macos")
+    fn semaphore_signal(semaphore: Obj) -> i64 = "dispatch_semaphore_signal"
+    @target(os: "macos")
+    fn semaphore_wait(semaphore: Obj, until: u64) -> i64 = "dispatch_semaphore_wait"
+
+    @target(os: "macos")
+    @objc_class("NSString")
+    fn string_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSData")
+    fn data_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSNumber")
+    fn number_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSNull")
+    fn null_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSDate")
+    fn date_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSLocale")
+    fn locale_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSBundle")
+    fn bundle_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSTimer")
+    fn timer_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSURL")
+    fn url_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSMutableArray")
+    fn array_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSMutableDictionary")
+    fn dictionary_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSApplication")
+    fn application_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSWorkspace")
+    fn workspace_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSPasteboard")
+    fn pasteboard_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSPasteboardItem")
+    fn pasteboard_item_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSOpenPanel")
+    fn open_panel_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSStatusBar")
+    fn status_bar_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSImage")
+    fn image_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSBitmapImageRep")
+    fn bitmap_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSMenu")
+    fn menu_class() -> Obj
+    @target(os: "macos")
+    @objc_class("NSMenuItem")
+    fn menu_item_class() -> Obj
+    @target(os: "macos")
+    @objc_class("SMAppService")
+    fn app_service_class() -> Obj
+    @target(os: "macos")
+    @objc_class("VNRecognizeTextRequest")
+    fn text_request_class() -> Obj
+    @target(os: "macos")
+    @objc_class("VNImageRequestHandler")
+    fn image_handler_class() -> Obj
+    @target(os: "macos")
+    @objc_class("UNUserNotificationCenter")
+    fn notification_center_class() -> Obj
+    @target(os: "macos")
+    @objc_class("UNMutableNotificationContent")
+    fn notification_content_class() -> Obj
+    @target(os: "macos")
+    @objc_class("UNNotificationRequest")
+    fn notification_request_class() -> Obj
+
+    @target(os: "macos")
+    @objc("alloc")
+    fn alloc(class: Obj) -> Obj
+    @target(os: "macos")
+    @objc("init")
+    fn init(obj: Obj) -> Option<Obj>
+    @target(os: "macos")
+    @objc("autorelease")
+    fn autorelease(obj: Obj) -> Obj
+    @target(os: "macos")
+    @objc("respondsToSelector:")
+    fn responds(obj: Obj, selector: Obj) -> bool
+
+    @target(os: "macos")
+    @objc("initWithBytes:length:encoding:")
+    fn string_with_bytes(obj: Obj, bytes: [u8], encoding: u64) -> Option<Obj>
+    @target(os: "macos")
+    @objc("UTF8String")
+    fn utf8(string: Obj) -> Option<str>
+    @target(os: "macos")
+    @objc("lengthOfBytesUsingEncoding:")
+    fn string_bytes(string: Obj, encoding: u64) -> u64
+    @target(os: "macos")
+    @objc("lowercaseString")
+    fn lowercased(string: Obj) -> Obj
+
+    @target(os: "macos")
+    @objc("dataWithBytes:length:")
+    fn data_with_bytes(class: Obj, bytes: [u8]) -> Option<Obj>
+    @target(os: "macos")
+    @objc("length")
+    fn data_length(data: Obj) -> u64
+    @target(os: "macos")
+    @objc("getBytes:length:")
+    fn data_copy(data: Obj, mut into: [u8])
+
+    @target(os: "macos")
+    @objc("array")
+    fn array_new(class: Obj) -> Obj
+    @target(os: "macos")
+    @objc("count")
+    fn count(collection: Obj) -> u64
+    @target(os: "macos")
+    @objc("objectAtIndex:")
+    fn at(array: Obj, index: u64) -> Obj
+    @target(os: "macos")
+    @objc("addObject:")
+    fn push(array: Obj, value: Obj)
+    @target(os: "macos")
+    @objc("removeAllObjects")
+    fn clear(array: Obj)
+
+    @target(os: "macos")
+    @objc("dictionary")
+    fn dictionary_new(class: Obj) -> Obj
+    @target(os: "macos")
+    @objc("setObject:forKey:")
+    fn put(dictionary: Obj, value: Obj, key: Obj)
+    @target(os: "macos")
+    @objc("objectForKey:")
+    fn get(dictionary: Obj, key: Obj) -> Option<Obj>
+
+    @target(os: "macos")
+    @objc("numberWithBool:")
+    fn number_bool(class: Obj, value: bool) -> Obj
+    @target(os: "macos")
+    @objc("null")
+    fn null_value(class: Obj) -> Obj
+
+    @target(os: "macos")
+    @objc("sharedApplication")
+    fn shared_application(class: Obj) -> Obj
+    @target(os: "macos")
+    @objc("setActivationPolicy:")
+    fn set_activation_policy(app: Obj, policy: i64) -> bool
+    @target(os: "macos")
+    @objc("finishLaunching")
+    fn finish_launching(app: Obj)
+    @target(os: "macos")
+    @objc("isRunning")
+    fn is_running(app: Obj) -> bool
+    @target(os: "macos")
+    @objc("activateIgnoringOtherApps:")
+    fn activate(app: Obj, ignoring: bool)
+    @target(os: "macos")
+    @objc("performSelectorOnMainThread:withObject:waitUntilDone:")
+    fn perform_on_main(target: Obj, selector: Obj, argument: Option<Obj>, wait: bool)
+    @target(os: "macos")
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:")
+    fn next_event(app: Obj, mask: u64, until: Obj, mode: Obj, dequeue: bool) -> Option<Obj>
+    @target(os: "macos")
+    @objc("sendEvent:")
+    fn send_event(app: Obj, event: Obj)
+    @target(os: "macos")
+    @objc("distantPast")
+    fn distant_past(class: Obj) -> Obj
+    @target(os: "macos")
+    @objc("mainBundle")
+    fn main_bundle(class: Obj) -> Obj
+    @target(os: "macos")
+    @objc("bundleIdentifier")
+    fn bundle_identifier(obj: Obj) -> Option<Obj>
+    @target(os: "macos")
+    @objc("preferredLanguages")
+    fn preferred_languages(class: Obj) -> Obj
+}
+
+pub fn obj_of(word: u64) -> Option<Obj> {
+    if word == 0 { .None } else { .Some(Obj { raw: word }) }
+}
+
+pub fn constant(address: std.ffi.Ptr<u8>) -> Obj needs { Sys } fails { shunt.Trouble } {
+    let word: u64 = 0
+    Sys.copy_word(address, mut word, WORD_BYTES)
+    let .Some(obj) = obj_of(word) else { fail shunt.Trouble.Missing { what: "a system constant" } }
+    obj
+}
+
+pub fn string(value: str) -> Obj needs { Sys } fails { shunt.Trouble } {
+    let made = Sys.string_with_bytes(Sys.alloc(Sys.string_class()), std.bytes.of_str(value), UTF8_ENCODING)
+    let .Some(obj) = made else { fail shunt.Trouble.Broken { why: "a text that the system cannot read" } }
+    Sys.autorelease(obj)
+}
+
+pub fn text(obj: Obj, most: u64) -> str needs { Sys } fails { shunt.Trouble } {
+    let bytes = Sys.string_bytes(obj, UTF8_ENCODING)
+    if bytes > most { fail shunt.Trouble.TooLarge { bytes } }
+    Sys.utf8(obj) ?? ""
+}
+
+pub fn text_of(found: Option<Obj>, most: u64) -> str needs { Sys } fails { shunt.Trouble } {
+    let .Some(obj) = found else { return "" }
+    text(obj, most)?
+}
+
+pub fn data(bytes: [u8]) -> Obj needs { Sys } fails { shunt.Trouble } {
+    if bytes.len() > DATA_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: bytes.len() } }
+    let .Some(obj) = Sys.data_with_bytes(Sys.data_class(), bytes) else { fail shunt.Trouble.Broken { why: "the system could not take the content" } }
+    obj
+}
+
+pub fn bytes_of(obj: Obj, most: u64) -> Vec<u8> needs { Sys } fails { shunt.Trouble } {
+    let length = Sys.data_length(obj)
+    if length > most { fail shunt.Trouble.TooLarge { bytes: length } }
+    if length == 0 { return [] }
+    let held = std.bytes.Bytes.zeroed(length)
+    let into: [u8] = held.slice_mut(0, length)
+    Sys.data_copy(obj, mut into)
+    held.into_vec()
+}
+
+pub fn on_main_thread() -> bool needs { Sys } { Sys.main_thread() != 0 }
+
+pub fn require_main(what: str) needs { Sys } fails { shunt.Trouble } {
+    if !on_main_thread() { fail shunt.Trouble.Refused { why: "$what works only on the main thread" } }
+}
+
+pub fn application() -> Obj needs { Sys } { Sys.shared_application(Sys.application_class()) }
+
+pub fn bundled() -> bool needs { Sys } {
+    Sys.bundle_identifier(Sys.main_bundle(Sys.bundle_class())) is .Some
+}
+
+pub fn pump() needs { Sys } {
+    let pool = Sys.pool_push()
+    let app = application()
+    let mode: u64 = 0
+    Sys.copy_word(Sys.default_mode(), mut mode, WORD_BYTES)
+    if obj_of(mode) is .Some(name) {
+        let past = Sys.distant_past(Sys.date_class())
+        for _ in 0..PUMP_MAX {
+            let .Some(event) = Sys.next_event(app, ALL_EVENTS, past, name, true) else { break }
+            Sys.send_event(app, event)
+        }
+    }
+    Sys.pool_pop(pool)
+}

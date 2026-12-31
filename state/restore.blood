@@ -1,0 +1,143 @@
+namespace shunt.store
+
+pub struct Restoring {
+    from: str
+    folder: str
+    device: str
+    vault: str
+}
+
+pub struct Restored {
+    records: u64
+    skipped_files: Vec<str>
+    missing_blobs: u64
+}
+
+priv fn skip(mut report: Restored, path: str) {
+    for i in 0..report.skipped_files.len() {
+        if report.skipped_files[i] == path { return }
+    }
+    report.skipped_files.push(path.clone())
+}
+
+priv fn Store.restore_blobs(s: Store, base: str, mut report: Restored) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    for two in names_in("$base/blobs")? {
+        if two.len() != 2 { continue }
+        for name in names_in("$base/blobs/$two")? {
+            if !valid_blob(name) { continue }
+            let there = "$base/blobs/$two/$name"
+            let .Some(data) = (try read_whole(there)).ok() else {
+                skip(mut report, there)
+                continue
+            }
+            let fits = if blob_open(s.keys, name, data.view_of()) is .Some(plain) {
+                wipe(mut plain)
+                true
+            } else { false }
+            if !fits {
+                skip(mut report, there)
+                continue
+            }
+            make_dir("${s.root}/blobs/$two")?
+            replace_file(blob_path(s.root, name), data.view_of())?
+        }
+    }
+}
+
+priv fn Store.restore_segment(mut s: Store, origin: str, path: str, mut report: Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let .Some(data) = (try read_whole(path)).ok() else {
+        skip(mut report, path)
+        return
+    }
+    let bytes: [u8] = data.view_of()
+    let found = scan_valid(bytes)
+    if found.damaged || found.scan.torn { skip(mut report, path) }
+    let log = s.log_index(origin)
+    let records: Vec<Vec<u8>> = []
+    for f in found.scan.frames {
+        if !s.seen(log, f.seq) { records.push(wire(origin, bytes[f.at..f.end])) }
+    }
+    let got = s.receive(records)?
+    report.records += got.taken
+    if got.skipped > 0 || got.unknown_epoch > 0 { skip(mut report, path) }
+    s.bloom_pending()
+}
+
+priv fn Store.fill_from(mut s: Store, base: str, mut report: Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    s.restore_blobs(base, mut report)?
+    let writers: Vec<str> = []
+    let origins: Set<str> = Set.new()
+    for writer in names_in("$base/stores")? {
+        if !valid_device(writer) { continue }
+        match try names_in("$base/stores/$writer/log") {
+            .Ok(found) => {
+                writers.push(writer.clone())
+                for origin in found {
+                    if valid_device(origin) { origins.insert(origin.clone()) }
+                }
+            },
+            .Err(_) => skip(mut report, "$base/stores/$writer"),
+        }
+    }
+    let ordered: Vec<str> = []
+    for origin in origins.items_view() { ordered.push(origin.clone()) }
+    ordered.sort()
+    for origin in ordered {
+        let turn: Vec<str> = []
+        if writers.contains(origin) { turn.push(origin.clone()) }
+        for writer in writers {
+            if writer != origin { turn.push(writer.clone()) }
+        }
+        for writer in turn {
+            let folder = "$base/stores/$writer/log/$origin"
+            let .Some(names) = (try names_in(folder)).ok() else {
+                skip(mut report, folder)
+                continue
+            }
+            for name in names {
+                if segment_number(name).is_none() { continue }
+                s.restore_segment(origin, "$folder/$name", mut report)?
+            }
+        }
+    }
+    s.bloom_pending()
+    s.purge()?
+    s.sweep_blobs()?
+    for blob in s.refs.keys_view() {
+        if !exists(blob_path(s.root, blob)) { report.missing_blobs += 1 }
+    }
+    match try recovery_from_mirror(base) {
+        .Ok(data) => replace_file("${s.root}/recovery", data)?,
+        .Err(e) => {
+            match e {
+                .Missing { .. } => {},
+                _ => skip(mut report, "$base/stores"),
+            }
+        },
+    }
+    s.save_index()?
+}
+
+priv fn recovery_from_mirror(base: str) -> Vec<u8> needs { std.sys.Fs } fails { shunt.Trouble } {
+    let folder = std.path.parent(base) ?? "."
+    let all = recovery_from(folder)?
+    all[0].clone()
+}
+
+pub fn restore(what: Restoring, keys: [(u32, Vec<u8>)]) -> (Store, Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let base = mirror_base(what.from)
+    let .Some(marker) = read_marker(base) else { fail shunt.Trouble.Away { what: "mirror" } }
+    let checked = Keys.of(what.vault, keys)?
+    checked.wipe()
+    if marker.vault != what.vault { fail shunt.Trouble.Refused { why: "this key does not open this mirror" } }
+    if exists("${what.folder}/format.json") { fail shunt.Trouble.Refused { why: "a store exists there already" } }
+    lay_out(what.folder, what.vault)?
+    let s = open(what.folder, what.device, what.vault, keys)?
+    let report = Restored { records: 0, skipped_files: [], missing_blobs: 0 }
+    let filled = try s.fill_from(base, mut report)
+    if filled is .Err(e) {
+        s.release()
+        fail e
+    }
+    (s, report)
+}

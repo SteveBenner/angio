@@ -1,0 +1,120 @@
+namespace shunt.host
+
+pub const RUN_WORD: str = "run"
+const KEPT_WAYLAND: str = "SHUNT_WAYLAND_DISPLAY"
+const HIDDEN_WAYLAND: str = "WAYLAND_DISPLAY"
+const START_TRIES: u64 = 100
+const START_PAUSE_MS: i64 = 50
+const FOLDER_MODE: u32 = 0o700
+const LOCK_NAME: str = "app.lock"
+const LAST_ERROR: str = "last-error.txt"
+const LAST_ERROR_MAX: u64 = 65_536
+const FIRST_NAME_FOLDER: str = ".perfuse"
+
+pub fn home_folder() -> str needs { std.sys.Env } fails { shunt.Trouble } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    if !home.starts_with("/") { fail shunt.Trouble.Missing { what: "the home folder" } }
+    "$home/.shunt"
+}
+
+pub fn adopt_first_name(folder: str) needs { std.sys.Env, std.sys.Fs } fails { shunt.Trouble } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let before = "$home/$FIRST_NAME_FOLDER"
+    if (try std.sys.Fs.lstat(folder)) is .Ok(_) { return }
+    if !((try std.sys.Fs.lstat("$before/format.json")) is .Ok(_)) { return }
+    std.sys.Fs.rename(before, folder) catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Broken { why: "the history in $before cannot be moved: ${kind.message()}" } }
+}
+
+fn last_error(folder: str) -> std.sys.Stream needs { std.sys.Fs } fails { shunt.Trouble } {
+    make_home(folder)?
+    let path = "$folder/$LAST_ERROR"
+    let large = if (try std.sys.Fs.lstat(path)) is .Ok(st) { st.len > LAST_ERROR_MAX } else { false }
+    .File { path: path, append: !large }
+}
+
+fn make_home(folder: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+    let made = try std.sys.Fs.create_dir_mode(folder, FOLDER_MODE)
+    if made is .Err(e) {
+        if !(e.kind is .Exists) { fail shunt.Trouble.Broken { why: "the folder $folder cannot be made: ${e.kind.message()}" } }
+    }
+}
+
+fn start_env() -> Vec<str> needs { std.sys.Env } {
+    let env = std.sys.Env.snapshot()
+    let screen = env.get("DISPLAY") ?? ""
+    let hides = std.os.linux() && !screen.is_empty()
+    let out: Vec<str> = []
+    for entry in env.entries_bytes() {
+        let name = std.text.from_utf8_lossy(entry.key.view_of())
+        let value = std.text.from_utf8_lossy(entry.value.view_of())
+        if name == KEPT_WAYLAND { continue }
+        if hides && name == HIDDEN_WAYLAND {
+            out.push("$KEPT_WAYLAND=$value")
+            continue
+        }
+        out.push("$name=$value")
+    }
+    out
+}
+
+pub fn desk_env() -> std.sys.EnvMap needs { std.sys.Env } {
+    let env = std.sys.Env.snapshot()
+    let kept = env.get(KEPT_WAYLAND)
+    let base = std.sys.EnvMap.unset(move env, KEPT_WAYLAND)
+    let .Some(value) = kept else { return base }
+    let spare = base.clone()
+    std.sys.EnvMap.set(move base, HIDDEN_WAYLAND, value) catch { std.Malformed { .. } => spare }
+}
+
+pub fn own_program() -> str needs { std.sys.Process } fails { shunt.Trouble } {
+    std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Broken { why: "Shunt cannot find its own program: ${kind.message()}" } }
+}
+
+pub fn start_apart() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { shunt.Trouble } {
+    let folder = home_folder()?
+    adopt_first_name(folder)?
+    let cmd = std.sys.command(own_program()?)
+    std.sys.arg(mut cmd, RUN_WORD)
+    cmd.env = .Some(start_env())
+    let options = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null
+        stdout: std.sys.Stream.Null
+        stderr: last_error(folder)?
+        own_group: true
+        reset_sigpipe: true
+        detached: true
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Broken { why: "Shunt could not start: ${kind.message()}" } }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(refused) => {
+            let std.sys.IoDetachError { child: held, error: _ } = move refused
+            std.sys.IoChild.abort(move held)
+            fail shunt.Trouble.Broken { why: "Shunt could not be left running" }
+        }
+    }
+}
+
+pub fn answers() -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let .Some(folder) = shunt.wire.socket_folder() else { return false }
+    let dialed = try std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}")
+    if move dialed is .Ok(fd) {
+        std.sys.Net.close_quiet(move fd)
+        return true
+    }
+    false
+}
+
+pub fn start_and_wait() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Net } fails { shunt.Trouble } {
+    start_apart()?
+    for _ in 0..START_TRIES {
+        std.sys.Clock.sleep(std.time.millis(START_PAUSE_MS))
+        if answers() { return true }
+    }
+    false
+}
+
+pub fn take_seat(folder: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { shunt.Trouble } {
+    make_home(folder)?
+    std.sys.Fs.try_lock_path("$folder/$LOCK_NAME") catch { e => fail shunt.Trouble.Broken { why: "the lock of Shunt cannot be opened: ${e.kind.message()}" } }
+}

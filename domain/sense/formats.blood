@@ -1,0 +1,424 @@
+namespace shunt
+
+@derive(std.Copy)
+priv enum SenseSet { Alnum, Upper, Hex, Word, Dotted, B64 }
+
+priv fn sense_in(set: SenseSet, c: u8) -> bool {
+    match set {
+        .Alnum => sense_alnum(c),
+        .Upper => sense_upper(c) || sense_digit(c),
+        .Hex => sense_hexc(c),
+        .Word => sense_wordc(c),
+        .Dotted => sense_runc(c),
+        .B64 => sense_alnum(c) || c == '+' || c == '/' || c == '-' || c == '_',
+    }
+}
+
+priv fn sense_count(b: [u8], from: u64, set: SenseSet, cap: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len() && i - from < cap && sense_in(set, b[i]) { i += 1 }
+    i - from
+}
+
+priv fn sense_body(b: [u8], at: u64, pre: str, set: SenseSet, min: u64, max: u64, joined: bool) -> bool {
+    if !sense_at(b, at, pre) { return false }
+    let n: u64 = sense_count(b, at + pre.len(), set, 4_096)
+    n >= min && (joined || n <= max)
+}
+
+priv fn sense_jwt(b: [u8], at: u64) -> bool {
+    if !sense_at(b, at, "eyJ") { return false }
+    let head: u64 = sense_count(b, at, .Word, 4_096)
+    let dot: u64 = at + head
+    if head < 10 || dot >= b.len() || b[dot] != '.' { return false }
+    let body: u64 = sense_count(b, dot + 1, .Word, 65_536)
+    let second: u64 = dot + 1 + body
+    if body < 4 || second >= b.len() || b[second] != '.' { return false }
+    let plain = sense_b64_decode(b[at..dot])
+    plain.len() > 2 && plain[0] == '{' && sense_has(plain, "\"alg\"")
+}
+
+priv fn sense_service(b: [u8], at: u64, joined: bool) -> str {
+    let c: u8 = b[at]
+    if c == 'A' {
+        if sense_body(b, at, "AKIA", .Upper, 16, 16, joined) || sense_body(b, at, "ASIA", .Upper, 16, 16, joined) { return "key.aws" }
+        if sense_body(b, at, "ATATT3", .Word, 40, 1_024, joined) || sense_body(b, at, "ATCTT3", .Word, 40, 1_024, joined) { return "key.atlassian" }
+        if sense_body(b, at, "ATBB", .Word, 24, 64, joined) { return "key.bitbucket" }
+        if sense_body(b, at, "AIza", .Word, 35, 35, joined) { return "key.google-api" }
+        if sense_body(b, at, "AGE-SECRET-KEY-1", .Upper, 40, 80, joined) { return "key.age" }
+        if sense_body(b, at, "AC", .Hex, 32, 32, joined) { return "key.twilio" }
+    } else if c == 'g' {
+        if sense_body(b, at, "ghp_", .Alnum, 36, 255, joined) || sense_body(b, at, "gho_", .Alnum, 36, 255, joined) || sense_body(b, at, "ghu_", .Alnum, 36, 255, joined) || sense_body(b, at, "ghs_", .Alnum, 36, 255, joined) || sense_body(b, at, "ghr_", .Alnum, 36, 255, joined) { return "key.github" }
+        if sense_body(b, at, "github_pat_", .Word, 60, 255, joined) { return "key.github" }
+        if sense_body(b, at, "glpat-", .Dotted, 20, 300, joined) || sense_body(b, at, "gldt-", .Word, 20, 300, joined) || sense_body(b, at, "glrt-", .Dotted, 20, 300, joined) || sense_body(b, at, "glptt-", .Word, 20, 300, joined) || sense_body(b, at, "glsoat-", .Word, 20, 300, joined) || sense_body(b, at, "glcbt-", .Word, 20, 300, joined) || sense_body(b, at, "glft-", .Word, 20, 300, joined) || sense_body(b, at, "glagent-", .Word, 20, 300, joined) { return "key.gitlab" }
+    } else if c == 'x' {
+        if sense_body(b, at, "xoxb-", .Word, 10, 300, joined) || sense_body(b, at, "xoxp-", .Word, 10, 300, joined) || sense_body(b, at, "xoxa-", .Word, 10, 300, joined) || sense_body(b, at, "xoxr-", .Word, 10, 300, joined) || sense_body(b, at, "xoxs-", .Word, 10, 300, joined) || sense_body(b, at, "xoxe-", .Word, 10, 300, joined) || sense_body(b, at, "xapp-", .Word, 20, 300, joined) { return "key.slack" }
+        if sense_body(b, at, "xoxe.xoxp-", .Word, 10, 300, joined) { return "key.slack" }
+    } else if c == 's' {
+        if sense_body(b, at, "sk-ant-", .Word, 32, 300, joined) { return "key.anthropic" }
+        if sense_at(b, at, "sk-") && sense_has(b[at + 3..at + 3 + sense_count(b, at + 3, .Word, 256)], "T3BlbkFJ") { return "key.openai" }
+        if sense_body(b, at, "sk-proj-", .Word, 32, 300, joined) || sense_body(b, at, "sk-svcacct-", .Word, 32, 300, joined) || sense_body(b, at, "sk-admin-", .Word, 32, 300, joined) || sense_body(b, at, "sk-", .Alnum, 32, 64, joined) { return "key.openai" }
+        if sense_body(b, at, "sk_live_", .Alnum, 10, 250, joined) || sense_body(b, at, "sk_test_", .Alnum, 10, 250, joined) || sense_body(b, at, "sk_prod_", .Alnum, 10, 250, joined) { return "key.stripe" }
+        if sense_body(b, at, "shpat_", .Hex, 32, 32, joined) || sense_body(b, at, "shpca_", .Hex, 32, 32, joined) || sense_body(b, at, "shppa_", .Hex, 32, 32, joined) || sense_body(b, at, "shpss_", .Hex, 32, 32, joined) { return "key.shopify" }
+        if sense_body(b, at, "sq0atp-", .Word, 22, 64, joined) || sense_body(b, at, "sq0csp-", .Word, 40, 64, joined) { return "key.square" }
+        if sense_body(b, at, "sntrys_", .B64, 40, 400, joined) || sense_body(b, at, "sntryu_", .Hex, 40, 128, joined) { return "key.sentry" }
+        if sense_body(b, at, "secret_", .Alnum, 43, 43, joined) { return "key.notion" }
+        if sense_body(b, at, "sbp_", .Hex, 40, 40, joined) || sense_body(b, at, "sb_secret_", .Word, 20, 80, joined) { return "key.supabase" }
+    } else if c == 'r' {
+        if sense_body(b, at, "rk_live_", .Alnum, 10, 250, joined) || sense_body(b, at, "rk_test_", .Alnum, 10, 250, joined) || sense_body(b, at, "rk_prod_", .Alnum, 10, 250, joined) { return "key.stripe" }
+    } else if c == 'w' {
+        if sense_body(b, at, "whsec_", .Alnum, 24, 128, joined) { return "key.stripe" }
+    } else if c == 'G' {
+        if sense_body(b, at, "GOCSPX-", .Word, 28, 28, joined) { return "key.google-oauth" }
+    } else if c == 'y' {
+        if sense_body(b, at, "ya29.", .Dotted, 30, 2_048, joined) { return "key.google-oauth" }
+    } else if c == 'h' {
+        if sense_body(b, at, "hf_", .Alnum, 30, 64, joined) { return "key.huggingface" }
+        if sense_body(b, at, "hvs.", .Word, 24, 300, joined) || sense_body(b, at, "hvb.", .Word, 24, 300, joined) || sense_body(b, at, "hvr.", .Word, 24, 300, joined) { return "key.vault" }
+    } else if c == 'n' {
+        if sense_body(b, at, "npm_", .Alnum, 36, 255, joined) { return "key.npm" }
+        if sense_body(b, at, "ntn_", .Alnum, 40, 80, joined) { return "key.notion" }
+        if sense_body(b, at, "nfp_", .Alnum, 36, 80, joined) || sense_body(b, at, "nfc_", .Alnum, 36, 80, joined) || sense_body(b, at, "nfo_", .Alnum, 36, 80, joined) || sense_body(b, at, "nfu_", .Alnum, 36, 80, joined) { return "key.netlify" }
+    } else if c == 'p' {
+        if sense_body(b, at, "pypi-", .Word, 50, 1_024, joined) { return "key.pypi" }
+        if sense_at(b, at, "pat") && sense_count(b, at + 3, .Alnum, 64) == 14 && at + 18 <= b.len() && b[at + 17] == '.' && sense_body(b, at + 18, "", .Hex, 64, 64, joined) { return "key.airtable" }
+    } else if c == 'c' {
+        if sense_body(b, at, "cio", .Alnum, 32, 32, joined) { return "key.crates" }
+        if sense_body(b, at, "cfut_", .Word, 40, 80, joined) || sense_body(b, at, "cfat_", .Word, 40, 80, joined) || sense_body(b, at, "cfk_", .Word, 40, 80, joined) { return "key.cloudflare" }
+    } else if c == 'v' {
+        if sense_at(b, at, "v1.0-") && sense_count(b, at + 5, .Hex, 64) == 24 && at + 30 <= b.len() && b[at + 29] == '-' && sense_body(b, at + 30, "", .Hex, 100, 200, joined) { return "key.cloudflare" }
+        if sense_body(b, at, "vercel_", .Word, 24, 128, joined) || sense_body(b, at, "vcp_", .Alnum, 24, 128, joined) || sense_body(b, at, "vci_", .Alnum, 24, 128, joined) || sense_body(b, at, "vca_", .Alnum, 24, 128, joined) || sense_body(b, at, "vcr_", .Alnum, 24, 128, joined) || sense_body(b, at, "vck_", .Alnum, 24, 128, joined) { return "key.vercel" }
+    } else if c == 'd' {
+        if sense_body(b, at, "dckr_pat_", .Word, 27, 64, joined) || sense_body(b, at, "dckr_oat_", .Word, 27, 64, joined) { return "key.docker" }
+        if sense_body(b, at, "dop_v1_", .Hex, 64, 64, joined) || sense_body(b, at, "doo_v1_", .Hex, 64, 64, joined) || sense_body(b, at, "dor_v1_", .Hex, 64, 64, joined) { return "key.digitalocean" }
+        if sense_body(b, at, "dapi", .Hex, 32, 32, joined) { return "key.databricks" }
+        if sense_body(b, at, "dp.pt.", .Alnum, 40, 64, joined) || sense_body(b, at, "dp.st.", .Dotted, 40, 100, joined) || sense_body(b, at, "dp.ct.", .Alnum, 40, 64, joined) || sense_body(b, at, "dp.sa.", .Alnum, 40, 64, joined) || sense_body(b, at, "dp.scim.", .Alnum, 40, 64, joined) || sense_body(b, at, "dp.audit.", .Alnum, 40, 64, joined) { return "key.doppler" }
+    } else if c == 'S' {
+        if sense_at(b, at, "SG.") && sense_count(b, at + 3, .Word, 64) == 22 && at + 26 <= b.len() && b[at + 25] == '.' && sense_body(b, at + 26, "", .Word, 43, 43, joined) { return "key.sendgrid" }
+        if sense_body(b, at, "SG.", .Dotted, 60, 80, joined) && sense_mixed(b, at + 3, 60) { return "key.sendgrid" }
+        if sense_body(b, at, "SK", .Hex, 32, 32, joined) { return "key.twilio" }
+    } else if c == 'k' {
+        if sense_body(b, at, "key-", .Hex, 32, 32, joined) { return "key.mailgun" }
+    } else if c == 'N' && sense_at(b, at, "NR") {
+        if sense_body(b, at, "NRAK-", .Upper, 27, 27, joined) || sense_body(b, at, "NRAA-", .Hex, 27, 64, joined) || sense_body(b, at, "NRII-", .Word, 32, 64, joined) || sense_body(b, at, "NRJS-", .Hex, 19, 64, joined) { return "key.newrelic" }
+    } else if c == 'l' {
+        if sense_body(b, at, "lin_api_", .Alnum, 40, 40, joined) || sense_body(b, at, "lin_oauth_", .Hex, 40, 80, joined) { return "key.linear" }
+    } else if c == 'f' {
+        if sense_body(b, at, "figd_", .Word, 40, 128, joined) || sense_body(b, at, "figo_", .Word, 40, 128, joined) || sense_body(b, at, "figu_", .Word, 40, 128, joined) { return "key.figma" }
+        if sense_body(b, at, "fo1_", .Word, 43, 100, joined) || sense_body(b, at, "fm1_", .B64, 40, 4_000, joined) || sense_body(b, at, "fm2_", .B64, 40, 4_000, joined) { return "key.fly" }
+    } else if c == 't' {
+        if sense_body(b, at, "tskey-", .Word, 20, 128, joined) { return "key.tailscale" }
+    } else if c == 'o' {
+        if sense_body(b, at, "ops_eyJ", .B64, 80, 4_000, joined) { return "key.1password" }
+    } else if c == 'B' {
+        if sense_body(b, at, "BBDC-", .B64, 30, 80, joined) { return "key.bitbucket" }
+    } else if c == 'e' {
+        if sense_jwt(b, at) { return "token.jwt" }
+    } else if c == 'E' {
+        if sense_body(b, at, "EAAA", .Word, 22, 64, joined) { return "key.square" }
+    } else if c == 'M' || c == 'N' || c == 'O' {
+        let first: u64 = sense_count(b, at, .Word, 64)
+        if first >= 24 && first <= 28 && at + first + 8 <= b.len() && b[at + first] == '.' && sense_count(b, at + first + 1, .Word, 64) == 6 && b[at + first + 7] == '.' && sense_count(b, at + first + 8, .Word, 64) >= 27 { return "key.discord" }
+    }
+    if sense_count(b, at, .Upper, 64) >= 36 && sense_count(b, at, .Alnum, 64) == 40 && sense_at(b, at + 36, "NRAL") { return "key.newrelic" }
+    ""
+}
+
+priv fn sense_runs(b: [u8], joined: bool, mut best: SenseBest) {
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n && best.rank > RANK_FORMAT {
+        if !sense_runc(b[i]) {
+            i += 1
+            continue
+        }
+        let start: u64 = i
+        while i < n && sense_runc(b[i]) { i += 1 }
+        let len: u64 = i - start
+        if len < 3 { continue }
+        if i < n && b[i] == ':' && len >= 5 && sense_at(b, i + 1, "A") && sense_count(b, i + 1, .Word, 64) >= 35 {
+            let k: u64 = i
+            let digits: u64 = 0
+            while k > start && sense_digit(b[k - 1]) {
+                digits += 1
+                k -= 1
+            }
+            if digits >= 5 && digits <= 16 { sense_hit(mut best, RANK_FORMAT, "key.telegram") }
+        }
+        let at: u64 = start
+        while at < i {
+            if at == start || b[at - 1] == '_' || b[at - 1] == '-' || b[at - 1] == '.' {
+                let rule = sense_service(b, at, joined)
+                if !rule.is_empty() {
+                    sense_hit(mut best, RANK_FORMAT, rule)
+                } else {
+                    let older = sense_older(b, at, joined)
+                    if !older.is_empty() { sense_hit(mut best, RANK_FORMAT, older) }
+                }
+            }
+            if len < 16 { break }
+            at += 1
+        }
+    }
+}
+
+priv fn sense_pem(b: [u8], mut best: SenseBest) {
+    let at: u64 = sense_next(b, 0, "-----BEGIN")
+    while at < b.len() {
+        let from: u64 = at + 10
+        if from < b.len() && sense_blank(b[from]) {
+            let cap: u64 = std.num.min(b.len(), from + 64)
+            let label: Vec<u8> = []
+            for k in from + 1..std.num.max(cap, from + 1) { label.push(if sense_blank(b[k]) { ' ' } else { b[k] }) }
+            let close: u64 = sense_next(label, 0, "-----")
+            let name: [u8] = label[0..close]
+            if sense_has(name, "PRIVATE KEY") {
+                let rule = if sense_has(name, "OPENSSH") { "key.openssh" } else if sense_has(name, "PGP") { "key.pgp" } else { "key.pem" }
+                sense_hit(mut best, RANK_FORMAT, rule)
+                return
+            }
+        }
+        at = sense_next(b, from, "-----BEGIN")
+    }
+}
+
+priv fn sense_wireguard(b: [u8], name: str, mut best: SenseBest) {
+    let at: u64 = sense_next(b, 0, name)
+    while at < b.len() {
+        let i: u64 = at + name.len()
+        while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '=' || b[i] == ':' || b[i] == '"' || b[i] == '\n') && i - at < 40 { i += 1 }
+        if sense_count(b, i, .B64, 64) == 43 && i + 43 < b.len() && b[i + 43] == '=' {
+            sense_hit(mut best, RANK_FORMAT, "key.wireguard")
+            return
+        }
+        at = sense_next(b, at + 1, name)
+    }
+}
+
+priv fn sense_fixed(b: [u8], lit: str, set: SenseSet, min: u64, rule: str, mut best: SenseBest) {
+    let at: u64 = sense_next(b, 0, lit)
+    while at < b.len() {
+        if sense_count(b, at + lit.len(), set, 512) >= min {
+            sense_hit(mut best, RANK_FORMAT, rule)
+            return
+        }
+        at = sense_next(b, at + 1, lit)
+    }
+}
+
+priv fn sense_urlc(c: u8) -> bool {
+    !sense_blank(c) && c != '"' && c != '\'' && c != '<' && c != '>' && c != '`'
+}
+
+priv fn sense_stands_for(v: [u8]) -> bool {
+    if v.len() == 0 { return true }
+    if sense_reference(v) { return true }
+    let low = sense_lowered(v)
+    let text = sense_text_of(low)
+    if text == "true" || text == "false" || text == "nil" || text == "password" || text == "pass" || text == "pwd" || text == "token" || text == "secret" || text == "key" || text == "xxx" || text == "redacted" || text == "changeme" || text == "change_me" || text == "example" || text == "placeholder" || text == "dummy" || text == "todo" || text == "null" || text == "none" || text == "undefined" || text == "required" || text == "optional" { return true }
+    if text.starts_with("your_") || text.starts_with("your-") || text.starts_with("...") || text.contains("xxxxxx") || text.contains("******") { return true }
+    let same = for i in 1..v.len() {
+        if v[i] != v[0] { break false }
+    } else { true }
+    same
+}
+
+priv fn sense_reference(v: [u8]) -> bool {
+    let n: u64 = v.len()
+    let first: u8 = v[0]
+    let last: u8 = v[n - 1]
+    if first == '<' { return last == '>' }
+    if first == '[' { return last == ']' }
+    if first == '{' { return last == '}' || (n > 1 && v[1] == '{') }
+    if first == '%' { return last == '%' || n <= 3 || v[1] == '(' || v[1] == '{' }
+    if first != '$' && first != ':' { return false }
+    if first == '$' && n > 1 && (v[1] == '{' || v[1] == '(') { return true }
+    for i in 1..n {
+        if !(sense_alnum(v[i]) || v[i] == '_' || v[i] == ':' || v[i] == '.') { return false }
+    }
+    true
+}
+
+priv fn sense_link(b: [u8], at: u64, mut best: SenseBest) -> u64 {
+    let n: u64 = b.len()
+    let from: u64 = at + 3
+    let end: u64 = from
+    while end < n && end - from < 8_192 && sense_urlc(b[end]) { end += 1 }
+    let auth: u64 = from
+    while auth < end && b[auth] != '/' && b[auth] != '?' && b[auth] != '#' { auth += 1 }
+    let sign: u64 = auth
+    while sign > from && b[sign - 1] != '@' { sign -= 1 }
+    if sign > from {
+        let colon: u64 = std.bytes.find_byte(b, from, sign - 1, ':')
+        if colon < sign - 1 && !sense_stands_for(b[colon + 1..sign - 1]) { sense_hit(mut best, RANK_FORMAT, "link.password") }
+    }
+    let i: u64 = auth
+    while i < end {
+        if b[i] != '?' && b[i] != '&' && b[i] != '#' && b[i] != ';' {
+            i += 1
+            continue
+        }
+        i += 1
+        if sense_at(b, i, "amp;") { i += 4 }
+        let key: u64 = i
+        while i < end && b[i] != '=' && b[i] != '&' { i += 1 }
+        if i >= end || b[i] != '=' { continue }
+        let name = sense_lowered(b[key..i])
+        let value: u64 = i + 1
+        let stop: u64 = value
+        while stop < end && b[stop] != '&' && b[stop] != '#' { stop += 1 }
+        if stop - value >= 6 && sense_secret_param(name) && !sense_stands_for(b[value..stop]) { sense_hit(mut best, RANK_FORMAT, "link.query") }
+    }
+    end
+}
+
+priv fn sense_secret_param(name: [u8]) -> bool {
+    let text = sense_text_of(name)
+    if text == "apikey" || text == "accesstoken" || text == "authtoken" || text == "client_secret" { return true }
+    let ends: [u8] = name
+    sense_tail(ends, "token") || sense_tail(ends, "key") || sense_tail(ends, "sig") || sense_tail(ends, "signature")
+}
+
+priv fn sense_tail(name: [u8], word: str) -> bool {
+    if name.len() < word.len() { return false }
+    let at: u64 = name.len() - word.len()
+    sense_at(name, at, word) && (at == 0 || name[at - 1] == '_' || name[at - 1] == '-' || name[at - 1] == ':' || name[at - 1] == '.')
+}
+
+priv fn sense_links(b: [u8], mut best: SenseBest) {
+    let at: u64 = sense_next(b, 0, "://")
+    while at < b.len() {
+        let end: u64 = sense_link(b, at, mut best)
+        at = sense_next(b, std.num.max(end, at + 3), "://")
+    }
+}
+
+priv fn sense_headers(low: [u8], b: [u8], mut best: SenseBest) {
+    let at: u64 = sense_next(low, 0, "bearer")
+    while at < low.len() {
+        let i: u64 = at + 6
+        while i < low.len() && sense_blank(b[i]) && i - at < 40 { i += 1 }
+        let len: u64 = 0
+        while i + len < low.len() && (sense_tokc(b[i + len]) || b[i + len] == '.' || b[i + len] == '~') && len < 4_096 { len += 1 }
+        if i > at + 6 && len >= 16 && sense_keyish(b[i..i + len]) {
+            sense_hit(mut best, RANK_FORMAT, "header.bearer")
+            break
+        }
+        at = sense_next(low, at + 6, "bearer")
+    }
+    at = sense_next(low, 0, "basic")
+    while at < low.len() {
+        let i: u64 = at + 5
+        while i < low.len() && sense_blank(b[i]) && i - at < 40 { i += 1 }
+        let len: u64 = sense_count(b, i, .B64, 1_024)
+        if len >= 8 && (i > at + 5 || sense_has(low[(if at < 40 { 0 } else { at - 40 })..at], "authorization")) {
+            let plain = sense_b64_decode(b[i..i + len])
+            if plain.len() >= 4 && sense_printable(plain) && std.bytes.find_byte(plain, 0, plain.len(), ':') < plain.len() {
+                sense_hit(mut best, RANK_FORMAT, "header.basic")
+                break
+            }
+        }
+        at = sense_next(low, at + 5, "basic")
+    }
+    at = sense_next(low, 0, "cookie")
+    while at < low.len() {
+        if sense_cookie(b, at + 6) {
+            sense_hit(mut best, RANK_FORMAT, "header.cookie")
+            break
+        }
+        at = sense_next(low, at + 6, "cookie")
+    }
+}
+
+priv fn sense_printable(b: [u8]) -> bool {
+    for i in 0..b.len() {
+        if b[i] < 32 || b[i] > 126 { return false }
+    }
+    true
+}
+
+priv fn sense_cookie(b: [u8], from: u64) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = from
+    if i < n && (b[i] == '"' || b[i] == '\'') { i += 1 }
+    if i >= n || b[i] != ':' { return false }
+    i += 1
+    while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '"' || b[i] == '\'') { i += 1 }
+    let parts: u64 = 0
+    while parts < 32 && i < n {
+        let name: u64 = i
+        while i < n && (sense_runc(b[i])) { i += 1 }
+        if i == name || i >= n || b[i] != '=' { return false }
+        i += 1
+        let value: u64 = i
+        while i < n && !sense_blank(b[i]) && b[i] != ';' && b[i] != '"' && b[i] != '\'' { i += 1 }
+        if i - value >= 8 && !sense_stands_for(b[value..i]) { return true }
+        if i >= n || b[i] != ';' { return false }
+        i += 1
+        while i < n && b[i] == ' ' { i += 1 }
+        parts += 1
+    }
+    false
+}
+
+priv fn sense_datadog(low: [u8], b: [u8], word: str, mut best: SenseBest) {
+    let at: u64 = sense_next(low, 0, word)
+    while at < low.len() {
+        let end: u64 = std.num.min(low.len(), at + 200)
+        let i: u64 = at + word.len()
+        while i < end {
+            if !sense_hexc(b[i]) || sense_alnum(b[i - 1]) {
+                i += 1
+                continue
+            }
+            let len: u64 = sense_count(b, i, .Alnum, 64)
+            if (len == 32 || len == 40) && sense_count(b, i, .Hex, 64) == len {
+                sense_hit(mut best, RANK_FORMAT, "key.datadog")
+                return
+            }
+            i += len
+        }
+        at = sense_next(low, at + word.len(), word)
+    }
+}
+
+priv fn sense_sentry_dsn(b: [u8], mut best: SenseBest) {
+    if !sense_has(b, "sentry") && !sense_has(b, ".ingest.") { return }
+    let at: u64 = sense_next(b, 0, "://")
+    while at < b.len() {
+        if sense_count(b, at + 3, .Hex, 64) == 32 && at + 35 < b.len() && b[at + 35] == '@' {
+            sense_hit(mut best, RANK_FORMAT, "key.sentry")
+            return
+        }
+        at = sense_next(b, at + 3, "://")
+    }
+}
+
+priv fn sense_formats(b: [u8], joined: bool, mut best: SenseBest) {
+    if b.len() == 0 || best.rank <= RANK_FORMAT { return }
+    sense_pem(b, mut best)
+    sense_fixed(b, "PuTTY-User-Key-File-", .Dotted, 1, "key.putty", mut best)
+    sense_wireguard(b, "PrivateKey", mut best)
+    sense_wireguard(b, "PresharedKey", mut best)
+    sense_fixed(b, "AccountKey=", .B64, 40, "key.azure", mut best)
+    sense_fixed(b, "SharedAccessKey=", .B64, 30, "key.azure", mut best)
+    sense_fixed(b, "otpauth://totp/", .Dotted, 0, "link.otpauth", mut best)
+    sense_fixed(b, "otpauth://hotp/", .Dotted, 0, "link.otpauth", mut best)
+    sense_fixed(b, "otpauth-migration://", .Dotted, 1, "link.otpauth", mut best)
+    sense_fixed(b, "hooks.slack.com/services/", .Word, 6, "link.slack-hook", mut best)
+    sense_fixed(b, "hooks.slack.com/workflows/", .Word, 6, "link.slack-hook", mut best)
+    sense_fixed(b, "hooks.slack.com/triggers/", .Word, 6, "link.slack-hook", mut best)
+    sense_fixed(b, "discord.com/api/webhooks/", .Word, 10, "key.discord", mut best)
+    sense_fixed(b, "discordapp.com/api/webhooks/", .Word, 10, "key.discord", mut best)
+    sense_fixed(b, "1//0", .Word, 40, "key.google-oauth", mut best)
+    sense_runs(b, joined, mut best)
+    if best.rank <= RANK_FORMAT { return }
+    sense_sentry_dsn(b, mut best)
+    sense_links(b, mut best)
+    let low = sense_lowered(b)
+    sense_headers(low, b, mut best)
+    sense_extra(b, low, mut best)
+    sense_datadog(low, b, "datadog", mut best)
+    sense_datadog(low, b, "dd_api_key", mut best)
+    sense_datadog(low, b, "dd_app_key", mut best)
+}

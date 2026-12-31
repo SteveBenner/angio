@@ -1,0 +1,161 @@
+schema: bstack.app/v1
+app: shunt
+display_name: Shunt
+version: 0.2.0
+repository_environment: public
+launcher: shunt
+language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"
+purpose: "Move any piece of context, such as text, an image, a link, or a file, securely between the user's devices, apps, and agents. Everything copied is kept, found again, and sent on with one shortcut and one key."
+decided_by_user_on: "2026-12-30"
+
+decisions:
+  name: "Shunt. Splatter and Transfuse are taken by other Blood apps"
+  folder: "~/.shunt"
+  first_platforms: "macOS and Ubuntu. Then iPhone, then Windows. The browser extension for AI chats belongs to the first version"
+  sync: "An encrypted relay that the user hosts. No accounts and no public service"
+  send_to: [coding agents, the app in use, another device, AI chats in the browser]
+  ai: "No model inside Shunt. Agents are the AI, and they reach the clips through the shunt command. No MCP server"
+  agents: "Read and append only. No edit and no delete, by any flag"
+  agent_setup: "One plugin with a skill, a small hook, and polispec rules that block ways around the command"
+  sensitive: "Everything is saved. A rule-based classifier without a model marks sensitive clips, and agents never get them. A setting opens everything to agents after a stern warning and a 3 second hold. One click turns it off again"
+  delete: "Everything or a date range, after a 3 second hold that drains right to left. Deletes everywhere, with a switch for this device only"
+  at_the_cap: "Offer to prune, and meanwhile remove the oldest clips that are not pinned"
+  extras: [bundles for agents, snippets in folders, searchable text in images]
+  small_extras: [pinned clips, paste as plain text, number keys for the latest clips, ignored apps, pause]
+  left_out: [paste queue]
+  bstack_api: "Every user-facing bStack app can be built with or without Shunt"
+
+principles:
+  P1: "Raw Blood first. A system service is used only where Blood cannot do the job, and native_use names each one with its reason."
+  P2: "Copying is never slowed down. Capture, encryption, text reading, mirrors, and sync run outside the window's thread."
+  P3: "Every store, queue, and cache has a limit, except a history that the user sets to No limit."
+  P4: "Shunt runs alone. No rStack or bStack component is needed."
+  P5: "Fail closed. What the classifier could not read, an agent does not get."
+  P6: "Nothing leaves the computer except encrypted records to the relay and the mirrors that the user chose."
+  P7: "State what happened. A clip that was too large, a mirror that is away, or a relay that is silent is shown in plain words."
+  P8: "Clip text, titles, file names, and searches never appear in a log, an error, or a process argument."
+  P9: "Data written before 0.2.0 stays readable. The labels inside the encryption, the stored records, and the keyring entry keep the first name of the app, Perfuse, and never change."
+
+commands:
+  "shunt": "Start Shunt in the background, or open the panel when it already runs"
+  "shunt list [--limit N] [--cursor C] [--kind K] [--since TIME] [--json]": "Newest clips first"
+  "shunt find TEXT [same options]": "Search the history. TEXT - reads it from standard input"
+  "shunt show ID|latest [--as MIME] [--out FILE]": "One clip in full"
+  "shunt bundle ID|latest": "A bundle as Markdown: each clip with its source app, link, and time"
+  "shunt add [--file PATH] [--title T] [--from NAME] [--copy] [--to DEVICE]": "Append a clip from standard input or a file. --copy also puts it on the clipboard. --to sends it to a device"
+  "shunt copy ID|latest": "Put a clip on the system clipboard"
+  "shunt hint start|prompt": "Internal, for the hooks of agent harnesses: a short pointer to the fitting call, never any content"
+  "shunt open [ID]": "Open the panel, at one clip when an ID is given. The user acts there"
+  "shunt devices [--json]": "Names of the paired devices and when each was last seen"
+  "shunt status [--json]": "Version, counts, size, mirrors, relay, and how many clips are hidden from agents"
+  "shunt version [--json]": "Version and contract number"
+  "shunt quit": "Stop the background app"
+  "shunt browser-host": "Internal. The browser starts it for the extension"
+  "shunt-relay serve --folder DIR --port N": "The relay, on the loopback address, behind a web server that handles HTTPS"
+absent_commands: "delete, edit, pin, prune, settings, pairing, and agent access have no command. Asking for one prints where the user does it, with exit status 5"
+exit_status: {0: done, 1: "nothing found", 2: "wrong usage", 3: "Shunt is not running", 4: "could not read or write what was needed", 5: "only the user can do this, in the window", 6: "the clip is hidden from agents"}
+
+requirements:
+  capture:
+    R-C1: "Every new clipboard content becomes a clip with all formats the source offers and a use for: plain text, HTML, RTF, images, file lists, links, colors, and any other type as raw bytes."
+    R-C2: "A clip holds at most 64 MiB over all formats. With a small cap the limit is half the cap: 16 MiB at 32 MB, and 32 MiB at 64 MB. A larger clip is not saved, and Shunt says so."
+    R-C3: "The same content again moves the existing clip to the top. Nothing is stored twice."
+    R-C4: "The source app is recorded where the system tells it. A link is recorded when the browser offers one."
+    R-C5: "Ignored apps and Pause stop capture. Pause lasts 15 minutes, 1 hour, or until resumed, and the tray icon shows it."
+    R-C6: "Shunt never records what it put on the clipboard itself as a new clip."
+  history:
+    R-H1: "The store is ~/.shunt, folder 0700, files 0600, all content and metadata encrypted."
+    R-H2: "Caps: 32, 64, 128, 256, and 512 MB, 1, 2, and 4 GB, and No limit. Default 1 GB. Pinned clips and snippets count, and are never removed automatically."
+    R-H3: "At 90 percent Shunt offers to prune: by age, by size, or by kind, with the space each choice frees. At 100 percent it removes the oldest unpinned clips on this device, and the offer stays."
+    R-H4: "Removal at the cap is local. It never deletes a clip on another device, in a mirror, or on the relay."
+    R-H5: "Clips that came through the command share at most 10 percent of the cap. Beyond that, the oldest of them go first, so that an agent cannot push out the user's history."
+  delete:
+    R-D1: "Delete everything, or a date range. The panel states the number of clips and the size first."
+    R-D2: "The button must be held for 3 seconds. The fill drains from right to left. Letting go refills it, and nothing is deleted. Holding Enter or Space does the same."
+    R-D3: "It deletes on every device, the relay, and the mirrors. A switch limits it to this device. An offline device or an unplugged mirror deletes when it returns."
+    R-D4: "A pinned clip and a snippet are deleted only when the user turns on Include pinned clips and snippets."
+    R-D5: "Deleted content is removed from the files, not only marked. A clip from the deleted range that an offline device brings later is dropped too."
+    R-D6: "One clip can be deleted from its menu with a normal confirmation."
+  search:
+    R-S1: "Live fuzzy search over text, titles, source apps, links, file names, snippets, and text read from images."
+    R-S2: "Pages of 60 load while scrolling, without end. A newer search replaces an older one at once."
+    R-S3: "The newest part of the index stays in memory, at most 128 MiB. Older blocks are read when a search or the scroll position needs them."
+    R-S4: "First results in under 30 ms for 100,000 clips, and under 1 second for a full search of 1,000,000."
+  send:
+    R-X1: "Global shortcut, Super+Shift+V by default on Linux and macOS, everywhere. The user can choose any combination with Super, Ctrl, or Alt that nothing else uses. If the desktop refuses it, Shunt says how to set another. The user decided on 2026-12-31 that Ctrl+Shift+V is not allowed, because terminals use it."
+    R-X1a: "The chooser refuses a combination that is in use, in red: This key combination is already mapped to, followed by the holder. Holders are terminals, the common editing keys, the shortcuts of GNOME, Ubuntu Dock and Ubuntu tiling read live from the system, custom shortcuts by name, and other apps with a granted shortcut. On macOS a fixed list of system keys. The chooser stays open for another try. While it listens on Linux, it holds the whole keyboard for at most 30 seconds after the last key."
+    R-X1b: "A new combination works at once and without a second question. Shunt reports a shortcut as ready only when the keys that the desktop stores are the chosen ones. System tools are run from /usr/bin and never through PATH."
+    R-X1c: "The shortcut's own keys never type into the search field. The panel shows at once and takes the keyboard when the keys come up. Without a shortcut service there is no message for that, and it waits 0.4 seconds."
+    R-X2: "Enter pastes the selected clip into the app in use. Shift+Enter pastes it as plain text. Alt+1 to Alt+9 paste the newest nine. One click on a clip only selects it. A double click copies it and closes the panel."
+    R-X3: "If the system does not allow pasting, the clip is copied and the footer says to press Ctrl+V."
+    R-X4: "Tab opens Send to: devices, the open AI chat, a bundle, and the latest target first. One more key sends."
+    R-X5: "A clip sent to a device arrives on top of its history and on its clipboard, with a notice that names the sender."
+    R-X6: "Several selected clips make a bundle: one clip that lists its parts with source, link, and time. shunt bundle latest gives it to an agent."
+    R-X7: "The browser extension puts a clip into the message field of claude.ai or chatgpt.com. It never presses Send."
+  snippets:
+    R-N1: "Saved texts with a title in folders, one level deep, in the same search and the same paste keys."
+    R-N2: "Snippets sync. When two devices change the text of the same snippet without knowing of each other, both versions stay."
+  images:
+    R-I1: "Text in images is read on the device: Vision on macOS, Tesseract on Ubuntu. Without Tesseract, the settings offer to set it up."
+    R-I2: "A computer without Tesseract gets a dialog once: at the end of the first start, or the first time the user opens Shunt. It shows the command for this system. On Ubuntu, Install runs the package manager after the system has asked for the password. On other Linux systems the command is shown to copy. Not now closes it for good, and Settings keeps a Set up button."
+    R-I3: "Shunt notices by itself when Tesseract is there, and then reads the images already in the history. macOS reads with Vision and never shows the dialog. A Windows app would use the reader that Windows has."
+  resources:
+    R-U1: "Every part sleeps until something changes. At rest with a window server and no relay: under 0.05 percent of one core. With a relay: under 0.1 percent."
+  sensitive:
+    R-V1: "Rules only, no model and no network. Every clip gets clear, sensitive with the rule that matched, or unread with the reason."
+    R-V2: "Agents get clear clips only. Sensitive and unread clips are missing from list, find, show, bundle, and copy."
+    R-V3: "The answer states how many clips of the whole history are hidden. It never states how many match a search, because that would let an agent test guesses."
+    R-V4: "Marks of password managers count: x-kde-passwordManagerHint on Linux, and the concealed and transient types on macOS. Known password managers count as a source."
+    R-V5: "The full content is read, also inside HTML, one level of base64 and URL encoding, text of images, and file names. An image counts as unread until its text was read."
+    R-V6: "The user can mark a clip as sensitive or as safe in the window. A new rule version checks all clips again, before any agent gets them."
+    R-V7: "Agents may see everything is a switch in the settings. Turning it on shows a stern warning and needs a 3 second hold. Turning it off is one click. It holds for one device, is not synced, and shows a red mark in the panel and the tray while it is on."
+    R-V8: "The switch lives in the encrypted store. No command, file, or socket message changes it."
+    R-V9: "When the newest clip is hidden from agents, every answer says so, and latest refuses. An agent never gets an older clip in its place without knowing. What agents add or copy never counts as the clip the user copied last."
+  sync:
+    R-Y1: "The relay stores encrypted records and never has a key. It knows the number, size, and time of records, which device token sent them, which sealed content each record needs, and which content a device lacks."
+    R-Y2: "Changes merge without questions: clips never change, so they are joined. Pins, titles, and snippets take the later change by a hybrid clock. A delete beats an older change."
+    R-Y3: "A new device joins with a code that an existing device shows. The code holds 128 random bits, works once, and expires after 10 minutes."
+    R-Y4: "Removing a device revokes its token and starts a new key for later clips."
+    R-Y5: "Without the relay everything else works. Changes wait and go out when it answers."
+    R-Y6: "Sensitive clips sync like all others, encrypted, and keep their mark."
+    R-Y7: "A clip is at the relay only together with its content. Content goes when the last clip that needs it goes. What a device lacks is asked for once and announced when it arrives, never looked for on a clock. Details: shunt-delivery.impl.yml."
+  mirrors:
+    R-M1: "Up to three folders, picked with the system's folder dialog: internal, USB, network, FUSE, or iCloud Drive."
+    R-M2: "A mirror holds the whole encrypted store of the device that writes it, also the clips that came from other devices. Each device writes only into its own folder there, so a syncing folder never conflicts. Restoring joins the folders of all devices."
+    R-M3: "Shunt writes only after it finds its own marker file, so that an empty mount point is never filled. A missing mirror is shown as away and catches up when it returns."
+    R-M4: "A mirror never delays capture or the window. A new computer can restore from a mirror with the recovery code."
+  bstack_api:
+    R-A1: "ports/blib-shunt gives any Blood app one service, Clips, with two layers: None and Socket."
+    R-A2: "An app has two build entries: main without Shunt and main_shunt with it. The one without holds no Shunt code."
+    R-A3: "The API has the rights of the command: read and append, and no sensitive clips."
+
+limits_that_are_stated:
+  L1: "A program that runs as the user can still ask the operating system for the current clipboard, and can attack the memory of other programs of that user. The command, the encryption, and the polispec rules close the ordinary ways. They are not a wall between two programs of one user."
+  L2: "Deleting removes the files. It does not overwrite the physical cells of an SSD, and backups that other tools made stay."
+  L3: "Rules miss some secrets. Known to get through on 2026-12-30: a passphrase of plain words without the word password near it, because an address slug looks the same; a password without any word that says so, such as demo / VALUE; a password more than 60 characters away from that word; a login code without a word such as code; and a table without a heading row. The user can mark such a clip as sensitive."
+  L4: "On GNOME the capture goes through XWayland. If a future GNOME drops it, a GNOME extension is needed."
+
+native_use:
+  linux:
+    - {what: "X11 selections and XFixes over the X socket, in Blood", why: "GNOME gives no Wayland client the clipboard in the background"}
+    - {what: "org.freedesktop.portal.GlobalShortcuts, over D-Bus", why: "a global key"}
+    - {what: "org.freedesktop.portal.RemoteDesktop, over D-Bus", why: "presses Ctrl+V in the app in use, after the user allowed it once"}
+    - {what: "org.freedesktop.portal.FileChooser, over D-Bus", why: "the system's folder dialog"}
+    - {what: "org.freedesktop.secrets, over D-Bus", why: "keeps the key in the login keyring"}
+    - {what: "StatusNotifierItem, over D-Bus", why: "tray icon"}
+    - {what: "tesseract", why: "text in images"}
+  macos:
+    - {what: "NSPasteboard, Keychain, Vision, NSOpenPanel, CGEvent", why: "clipboard, key, text in images, folder dialog, and pasting"}
+  both:
+    - {what: "curl", why: "HTTPS to the relay. Blood's own TLS is not audited"}
+    - {what: "Monocypher 4.0.3", why: "XChaCha20-Poly1305, BLAKE2b, X25519, and Argon2id, audited by Cure53 in 2020. Blood's own cryptography is not audited"}
+
+decouple:
+  wires_to_rstack: none
+  wires_to_bstack: "none. Other bStack apps use blib-shunt, and Shunt uses none of them"
+
+observability:
+  log: "~/.shunt/shunt.log, JSON lines, 1 MiB, one older file kept, at most 7 days: start, stop, capture failures, sizes, mirror and relay states, refusals, and the agent access switch. Never content, titles, file names, or searches"
+  status: "shunt status --json"
+
+later: ../ROADMAP.md

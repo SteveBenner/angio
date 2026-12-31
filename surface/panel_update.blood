@@ -1,0 +1,1012 @@
+namespace shunt.window
+
+priv const NOTE_NS: u64 = 4_000_000_000
+priv const LEAVE_NS: u64 = 1_500_000_000
+priv const SEEN_MAX: u64 = 8
+priv const BODY_MAX: u64 = 1_048_576
+pub const LIST_TALL: f32 = 364.0
+pub const FILTER_COUNT: u64 = 8
+
+pub struct MenuItem {
+    pub label: str
+    pub target: str
+    pub glyph: Glyph
+}
+
+pub fn filter_name(at: u64) -> str {
+    let names: [str; 8] = ["All", "Text", "Images", "Files", "Links", "Colors", "Snippets", "Bundles"]
+    names[at % FILTER_COUNT].clone()
+}
+
+priv fn filter_kind(at: u64) -> Option<shunt.Kind> {
+    if at == 1u64 { return .Some(.Text) }
+    if at == 2u64 { return .Some(.Image) }
+    if at == 3u64 { return .Some(.Files) }
+    if at == 4u64 { return .Some(.Link) }
+    if at == 5u64 { return .Some(.Color) }
+    if at == 6u64 { return .Some(.Snippet) }
+    if at == 7u64 { return .Some(.Bundle) }
+    .None
+}
+
+pub fn panel_field_id() -> ui.Id { ui.key(HOST_KEY).child("panel").child("field").child("at").child("entry").child("at").child("query") }
+
+pub fn panel_menu_id() -> ui.Id { ui.key(HOST_KEY).child("panel").child("sheet").child("at").child("menu").child("at").child("entry").child("at").child("filter") }
+
+pub fn panel_editor_id(part: u64) -> ui.Id {
+    let editor = ui.key(HOST_KEY).child("panel").child("sheet").child("at").child("editor").child("at")
+    if part == 0u64 { return editor.child("title").child("at").child("input").child("at").child("value") }
+    if part == 1u64 { return editor.child("folder").child("at").child("input").child("at").child("value") }
+    editor.child("body").child("at")
+}
+
+pub fn State.held_end(s: State) -> u64 { s.listing.first + s.listing.rows.len() }
+
+pub fn State.row_at(s: State, at: u64) -> Option<u64> {
+    if at < s.listing.first || at >= s.held_end() { return .None }
+    .Some(at - s.listing.first)
+}
+
+pub fn State.chosen_id(s: State) -> str {
+    let .Some(at) = s.row_at(s.chosen) else { return "" }
+    s.listing.rows[at].id.clone()
+}
+
+pub fn State.seen_at(s: State, id: str) -> Option<u64> {
+    for i in 0..s.seen.len() { if s.seen[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn State.is_marked(s: State, id: str) -> bool {
+    for i in 0..s.marks.len() { if s.marks[i].id == id { return true } }
+    false
+}
+
+pub fn State.can_paste(s: State) -> bool {
+    if s.facts is .Some(facts) { return facts.can_paste }
+    false
+}
+
+pub fn State.agents_see_all(s: State) -> bool {
+    if s.facts is .Some(facts) { return facts.settings.agents_see_all }
+    false
+}
+
+pub fn State.empty_search(s: State) -> bool { s.field.value.is_empty() }
+
+priv fn panel_say(mut s: State, words: str, bad: bool) {
+    s.note = words.clone()
+    s.note_bad = bad
+    s.note_until = s.now_ns + NOTE_NS
+}
+
+priv fn panel_wish(mut s: State, move wish: shunt.desk.Wish) -> u64 {
+    s.tag += 1u64
+    s.errands.push(Errand.Wish { tag: s.tag, wish: move wish })
+    s.tag
+}
+
+priv fn panel_await(mut s: State, move wish: shunt.desk.Wish, deed: Deed, name: str) {
+    let tag = panel_wish(mut s, move wish)
+    s.pending.push(Pending { tag: tag, deed: deed, name: name.clone() })
+}
+
+priv fn panel_answered(mut s: State, tag: u64) -> (Deed, str) {
+    let deed: Deed = .Plain
+    let name = ""
+    let all = std.mem.replace(mut s.pending, [])
+    for item in move all {
+        if item.tag == tag {
+            deed = item.deed
+            name = item.name.clone()
+        } else {
+            s.pending.push(move item)
+        }
+    }
+    (deed, name)
+}
+
+priv fn panel_failed(deed: Deed, name: str) -> str {
+    match deed {
+        .Copied | .CopiedAway => "Not copied",
+        .Pasted => "Not pasted",
+        .Sent => "Not sent to $name",
+        .Bundled => "No bundle made",
+        .Snippet => "Snippet not saved",
+        .Title => "Title not saved",
+        .Deleted => "Not deleted",
+        .Plain => "",
+    }
+}
+
+priv fn panel_done(mut s: State, deed: Deed, name: str, said: shunt.desk.Said) {
+    match deed {
+        .Copied => {
+            panel_say(mut s, "Copied. Press Ctrl+V to paste", false)
+            s.close_at = s.now_ns + LEAVE_NS
+        }
+        .Sent => {
+            s.marks = []
+            panel_say(mut s, "Sent to $name", false)
+            s.close_at = s.now_ns + LEAVE_NS
+        }
+        .Bundled => {
+            s.marks = []
+            panel_say(mut s, "Bundle of $name made", false)
+        }
+        .Snippet => panel_say(mut s, "Snippet saved", false),
+        .Deleted => {
+            s.marks = []
+            match said {
+                .Freed { freed } => {
+                    if freed.clips == 0u64 {
+                        panel_say(mut s, "Nothing was deleted", true)
+                    } else {
+                        panel_say(mut s, "Deleted ${panel_clips(freed.clips)}", false)
+                    }
+                }
+                _ => panel_say(mut s, "Deleted", false),
+            }
+        }
+        .Plain | .CopiedAway | .Pasted | .Title => (),
+    }
+}
+
+pub fn panel_clips(count: u64) -> str {
+    if count == 1u64 { "1 clip" } else { "$count clips" }
+}
+
+priv fn panel_delete(mut s: State, only_here: bool, mut cmds: ui.Cmds<PanelMsg>) {
+    let id = s.menu.id.clone()
+    panel_close_menu(mut s, mut cmds)
+    let ids = panel_delete_ids(s, id)
+    if ids.is_empty() { return }
+    panel_await(mut s, .DeleteClips { ids: ids, only_here: only_here }, .Deleted, "")
+}
+
+pub fn panel_delete_ids(s: State, chosen: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..s.marks.len() { out.push(s.marks[i].id.clone()) }
+    if out.is_empty() && !chosen.is_empty() { out.push(chosen.clone()) }
+    out
+}
+
+pub fn State.has_other_devices(s: State) -> bool {
+    if s.facts is .Some(facts) {
+        for i in 0..facts.devices.len() { if !facts.devices[i].this_one { return true } }
+    }
+    false
+}
+
+priv fn panel_page(mut s: State, cursor: str, waiting: Waiting) {
+    s.listing.serial += 1u64
+    s.listing.waiting = waiting
+    s.listing.asked = s.field.value.clone()
+    s.errands.push(Errand.Page {
+        ask: shunt.Ask {
+            text: s.field.value.clone()
+            kind: filter_kind(s.filter)
+            cursor: cursor.clone()
+            serial: s.listing.serial
+        }
+    })
+}
+
+pub fn panel_search(mut s: State) {
+    s.searched_at = s.now_ns
+    panel_page(mut s, "", .Fresh)
+}
+
+priv fn panel_reload(mut s: State) {
+    let cursor = if s.listing.chunk < s.listing.cursors.len() { s.listing.cursors[s.listing.chunk].clone() } else { "" }
+    panel_page(mut s, cursor, .Again)
+}
+
+priv fn panel_floor(s: State) -> f32 {
+    if s.listing.chunk > 0u64 { s.listing.first.to_f32() * ROW_POINTS } else { 0.0 }
+}
+
+pub fn panel_content(s: State) -> f32 { 12.0 + s.held_end().to_f32() * ROW_POINTS }
+
+priv fn panel_clamp(mut s: State) {
+    let most = std.f32.max(0.0, panel_content(s) - LIST_TALL)
+    s.scroll = std.f32.max(std.f32.min(panel_floor(s), most), std.f32.min(s.scroll, most))
+}
+
+priv fn panel_reveal(mut s: State) {
+    let top = s.chosen.to_f32() * ROW_POINTS
+    let low = top + ROW_POINTS + 12.0
+    if top < s.scroll { s.scroll = top }
+    if low > s.scroll + LIST_TALL { s.scroll = low - LIST_TALL }
+    panel_clamp(mut s)
+}
+
+pub fn State.first_shown(s: State) -> u64 {
+    let at = (std.f32.max(0.0, s.scroll - 6.0) / ROW_POINTS).to_u64()
+    std.num.max(at, s.listing.first)
+}
+
+pub fn State.last_shown(s: State) -> u64 {
+    let at = (std.f32.max(0.0, s.scroll + LIST_TALL - 6.0) / ROW_POINTS).to_u64()
+    std.num.min(at + 1u64, s.held_end())
+}
+
+priv fn panel_more(mut s: State) {
+    if !s.listing.answered || !(s.listing.waiting is .Nothing) { return }
+    let below = (std.f32.max(0.0, s.scroll + LIST_TALL - 6.0) / ROW_POINTS).to_u64()
+    if !s.listing.done && s.held_end() <= below + ASK_AHEAD {
+        let next = s.listing.chunk + s.listing.sizes.len()
+        if next < s.listing.cursors.len() {
+            let cursor = s.listing.cursors[next].clone()
+            panel_page(mut s, cursor, .Forward)
+        }
+        return
+    }
+    let above = (std.f32.max(0.0, s.scroll) / ROW_POINTS).to_u64()
+    if s.listing.chunk > 0u64 && above < s.listing.first + ASK_AHEAD {
+        let cursor = s.listing.cursors[s.listing.chunk - 1u64].clone()
+        panel_page(mut s, cursor, .Back)
+    }
+}
+
+priv fn panel_picture(mut s: State, id: str, side: u32) {
+    if s.pictures.find(id, side) is .Some(_) { return }
+    s.pictures.expect(id, side)
+    s.errands.push(Errand.Picture { id: id.clone(), side: side })
+}
+
+pub fn panel_thumb_side(s: State) -> u32 { std.f32.round(40.0 * s.scale()).to_u32() }
+
+pub fn panel_preview_side(s: State) -> u32 { std.num.min(std.f32.round(364.0 * s.scale()).to_u32(), 1456u32) }
+
+priv fn panel_want(mut s: State) {
+    let side = panel_thumb_side(s)
+    for at in s.first_shown()..s.last_shown() {
+        let .Some(i) = s.row_at(at) else { continue }
+        if s.listing.rows[i].kind is .Image && !s.listing.rows[i].sensitive {
+            let id = s.listing.rows[i].id.clone()
+            panel_picture(mut s, id, side)
+        }
+    }
+    let .Some(i) = s.row_at(s.chosen) else { return }
+    let id = s.listing.rows[i].id.clone()
+    if s.listing.rows[i].kind is .Image && !s.listing.rows[i].sensitive { panel_picture(mut s, id, panel_preview_side(s)) }
+    if s.seen_at(id) is .Some(_) || s.look_asked == id { return }
+    s.look_asked = id.clone()
+    s.errands.push(Errand.Look { id: id })
+}
+
+pub fn panel_settle(mut s: State) {
+    panel_more(mut s)
+    panel_want(mut s)
+}
+
+priv fn panel_choose(mut s: State, at: u64) {
+    if s.listing.rows.is_empty() { return }
+    let low = s.listing.first
+    let high = s.held_end() - 1u64
+    let want = std.num.clamp(at, low, high)
+    if want != s.chosen { s.preview_line = 0u64 }
+    s.chosen = want
+    panel_reveal(mut s)
+}
+
+priv fn panel_move(mut s: State, by: i64) {
+    if by < 0i64 {
+        let back = (0i64 - by).to_u64()
+        panel_choose(mut s, s.chosen - std.num.min(s.chosen, back))
+    } else {
+        panel_choose(mut s, s.chosen + by.to_u64())
+    }
+}
+
+priv fn panel_mark(mut s: State, at: u64) {
+    let .Some(i) = s.row_at(at) else { return }
+    let id = s.listing.rows[i].id.clone()
+    let bytes = s.listing.rows[i].bytes
+    if s.is_marked(id) {
+        let all = std.mem.replace(mut s.marks, [])
+        for item in move all { if item.id != id { s.marks.push(move item) } }
+    } else {
+        s.marks.push(Marked { id: id, bytes: bytes })
+    }
+}
+
+priv fn panel_paste(mut s: State, plain: bool) {
+    let id = s.chosen_id()
+    if id.is_empty() { return }
+    if s.can_paste() {
+        panel_await(mut s, .Paste { id: id, plain: plain }, .Pasted, "")
+        s.closed = true
+    } else {
+        panel_await(mut s, .Copy { id: id }, .Copied, "")
+    }
+}
+
+priv fn panel_device_name(s: State, id: str) -> str {
+    if s.facts is .Some(facts) {
+        for i in 0..facts.devices.len() { if facts.devices[i].id == id { return facts.devices[i].name.clone() } }
+    }
+    ""
+}
+
+priv fn panel_chat_name(s: State, id: str) -> str {
+    if s.facts is .Some(facts) {
+        for i in 0..facts.chats.len() { if facts.chats[i].id == id { return facts.chats[i].name.clone() } }
+    }
+    ""
+}
+
+priv fn panel_ids(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..s.marks.len() { out.push(s.marks[i].id.clone()) }
+    if out.is_empty() {
+        let id = s.chosen_id()
+        if !id.is_empty() { out.push(id) }
+    }
+    out
+}
+
+priv fn menu_item(label: str, target: str, move glyph: Glyph) -> MenuItem { MenuItem { label: label.clone(), target: target.clone(), glyph: glyph } }
+
+pub fn panel_menu_items(s: State) -> Vec<MenuItem> {
+    let all: Vec<MenuItem> = []
+    let .Some(i) = s.row_at(s.chosen) else { return all }
+    let can = s.can_paste()
+    if can {
+        all.push(menu_item("Paste", "paste", .Paste))
+        all.push(menu_item("Paste as plain text", "plain", .Text))
+    }
+    all.push(menu_item("Copy", "copy", .Copy))
+    if s.facts is .Some(facts) {
+        for d in 0..facts.devices.len() {
+            if facts.devices[d].this_one { continue }
+            all.push(menu_item(facts.devices[d].name, "device:${facts.devices[d].id}", .Device))
+        }
+        for c in 0..facts.chats.len() { all.push(menu_item(facts.chats[c].name, "chat:${facts.chats[c].id}", .Chat)) }
+    }
+    let many = s.marks.len()
+    let bundle = if many > 1u64 { "Bundle $many clips for agents" } else { "Bundle for agents" }
+    all.push(menu_item(bundle, "bundle", .Bundle))
+    all.push(menu_item(if s.listing.rows[i].pinned { "Unpin" } else { "Pin" }, "pin", .Pin))
+    if s.listing.rows[i].kind is .Snippet { all.push(menu_item("Edit snippet", "edit", .Snippet)) }
+    all.push(menu_item("Title", "title", .Text))
+    all.push(menu_item(if s.listing.rows[i].sensitive { "Mark as safe" } else { "Mark as sensitive" }, "mark", .Shield))
+    all.push(menu_item("Delete", "delete", .Trash))
+    let wanted = if s.facts is .Some(facts) { facts.last_target.clone() } else { "" }
+    let out: Vec<MenuItem> = []
+    let filter = if s.menu.open { std.text.lower(s.menu.filter.value) } else { "" }
+    for pass in 0..2u64 {
+        for n in 0..all.len() {
+            let first = all[n].target == wanted
+            if (pass == 0u64) != first { continue }
+            if !filter.is_empty() && !std.text.lower(all[n].label).contains(filter) { continue }
+            out.push(menu_item(all[n].label, all[n].target, all[n].glyph))
+        }
+    }
+    out
+}
+
+priv fn panel_open_menu(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    let id = s.chosen_id()
+    if id.is_empty() { return }
+    s.menu = Menu { open: true, filter: ui.TextField {}, id: id }
+    cmds.focus(panel_menu_id())
+}
+
+priv fn panel_close_menu(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    s.menu.open = false
+    cmds.focus(panel_field_id())
+}
+
+priv fn panel_edit_title(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    let .Some(i) = s.row_at(s.chosen) else { return }
+    let title = ui.TextField {}
+    if !s.listing.rows[i].sensitive { title.set(s.listing.rows[i].title) }
+    let id: str = s.listing.rows[i].id.clone()
+    s.editor = Editor { open: true, kind: .Title, id: .Some(id), title: title, folder: ui.TextField {} }
+    cmds.focus(panel_editor_id(0u64))
+}
+
+priv fn panel_edit_snippet(mut s: State, existing: bool, mut cmds: ui.Cmds<PanelMsg>) {
+    let title = ui.TextField {}
+    let folder = ui.TextField {}
+    let body = ""
+    let id: Option<str> = .None
+    if existing {
+        let chosen = s.chosen_id()
+        let .Some(at) = s.seen_at(chosen) else { return }
+        let .Some(look) = s.seen[at].look else { return }
+        title.set(if look.marks.title is .Some(named) { named } else { look.clip.title })
+        if look.marks.folder is .Some(named) { folder.set(named) }
+        if look.text is .Some(text) { body = text.clone() }
+        id = .Some(chosen)
+    }
+    let caret = body.len()
+    s.editor = Editor { open: true, kind: .Snippet, id: id, title: title, folder: folder, body: body, caret: caret }
+    cmds.focus(panel_editor_id(0u64))
+}
+
+priv fn panel_close_editor(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    s.editor.open = false
+    cmds.focus(panel_field_id())
+}
+
+priv fn panel_save(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    if !s.editor.open { return }
+    s.editor.open = false
+    let id: Option<str> = if s.editor.id is .Some(known) { .Some(known.clone()) } else { .None }
+    if s.editor.kind is .Title {
+        if id is .Some(known) {
+            let text = s.editor.title.value.clone()
+            panel_await(mut s, .Title { id: known.clone(), text: text }, .Title, "")
+        }
+    } else {
+        let title = if s.editor.title.value.is_empty() { one_line(s.editor.body, 60u64) } else { s.editor.title.value.clone() }
+        if !title.is_empty() || !s.editor.body.is_empty() {
+            let folder = s.editor.folder.value.clone()
+            let text = s.editor.body.clone()
+            panel_await(mut s, .Snippet { id: id, title: title, folder: folder, text: text }, .Snippet, "")
+        }
+    }
+    cmds.focus(panel_field_id())
+}
+
+priv fn panel_cancel(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    if s.editor.changed && !s.editor.asking {
+        s.editor.asking = true
+    } else if s.editor.asking {
+        s.editor.asking = false
+    } else {
+        panel_close_editor(mut s, mut cmds)
+    }
+    if s.editor.open { cmds.focus(panel_editor_id(s.editor.part)) }
+}
+
+priv fn panel_refocus(s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    if s.menu.open {
+        cmds.focus(panel_menu_id())
+    } else if s.editor.open {
+        cmds.focus(panel_editor_id(s.editor.part))
+    } else {
+        cmds.focus(panel_field_id())
+    }
+}
+
+priv fn step_back(text: str, at: u64) -> u64 {
+    let bytes: [u8] = text
+    if at == 0u64 { return 0u64 }
+    let p = at - 1u64
+    while p > 0u64 && (bytes[p] & 192u8) == 128u8 { p -= 1u64 }
+    p
+}
+
+priv fn step_on(text: str, at: u64) -> u64 {
+    let bytes: [u8] = text
+    if at >= bytes.len { return bytes.len }
+    let p = at + 1u64
+    while p < bytes.len && (bytes[p] & 192u8) == 128u8 { p += 1u64 }
+    p
+}
+
+priv fn line_start(text: str, at: u64) -> u64 {
+    let bytes: [u8] = text
+    let p = at
+    while p > 0u64 && bytes[p - 1u64] != 10u8 { p -= 1u64 }
+    p
+}
+
+priv fn line_end(text: str, at: u64) -> u64 {
+    let bytes: [u8] = text
+    let p = at
+    while p < bytes.len && bytes[p] != 10u8 { p += 1u64 }
+    p
+}
+
+priv fn snap(text: str, at: u64) -> u64 {
+    let bytes: [u8] = text
+    let p = std.num.min(at, bytes.len)
+    while p > 0u64 && p < bytes.len && (bytes[p] & 192u8) == 128u8 { p -= 1u64 }
+    p
+}
+
+priv fn editor_splice(mut e: Editor, from: u64, to: u64, text: str) {
+    if e.body.len() - (to - from) + text.len() > BODY_MAX { return }
+    let out = ""
+    out.push(e.body[0u64..from])
+    out.push(text)
+    out.push(e.body[to..e.body.len()])
+    e.body = out
+    e.caret = from + text.len()
+    e.changed = true
+}
+
+priv fn editor_key(mut e: Editor, key: ui.KeyIn, ctrl: bool) {
+    let at = snap(e.body, e.caret)
+    if key is .Backspace {
+        if at > 0u64 { editor_splice(mut e, step_back(e.body, at), at, "") }
+    } else if key is .Delete {
+        if at < e.body.len() { editor_splice(mut e, at, step_on(e.body, at), "") }
+    } else if key is .Enter {
+        editor_splice(mut e, at, at, "\n")
+    } else if key is .Space {
+        editor_splice(mut e, at, at, " ")
+    } else if key is .Left {
+        e.caret = step_back(e.body, at)
+    } else if key is .Right {
+        e.caret = step_on(e.body, at)
+    } else if key is .Home {
+        e.caret = if ctrl { 0u64 } else { line_start(e.body, at) }
+    } else if key is .End {
+        e.caret = if ctrl { e.body.len() } else { line_end(e.body, at) }
+    } else if key is .Up {
+        let start = line_start(e.body, at)
+        if start > 0u64 {
+            let above = line_start(e.body, start - 1u64)
+            e.caret = snap(e.body, above + std.num.min(at - start, start - 1u64 - above))
+        }
+    } else if key is .Down {
+        let start = line_start(e.body, at)
+        let end = line_end(e.body, at)
+        if end < e.body.len() {
+            let below = end + 1u64
+            e.caret = snap(e.body, below + std.num.min(at - start, line_end(e.body, below) - below))
+        }
+    }
+}
+
+priv fn panel_choose_target(mut s: State, target: str, mut cmds: ui.Cmds<PanelMsg>) {
+    let id = s.chosen_id()
+    if id.is_empty() { return }
+    if target == "delete" {
+        if !s.menu.open { panel_open_menu(mut s, mut cmds) }
+        s.menu.confirming = true
+        return
+    }
+    if s.menu.open { panel_close_menu(mut s, mut cmds) }
+    if target == "paste" {
+        panel_paste(mut s, false)
+    } else if target == "plain" {
+        panel_paste(mut s, true)
+    } else if target == "copy" {
+        panel_await(mut s, .Copy { id: id }, .CopiedAway, "")
+        s.closed = true
+    } else if target.starts_with("device:") {
+        let device = target[7u64..target.len()].clone()
+        let name = panel_device_name(s, device)
+        panel_await(mut s, .SendTo { ids: panel_ids(s), device: device }, .Sent, name)
+    } else if target.starts_with("chat:") {
+        let chat = target[5u64..target.len()].clone()
+        let name = panel_chat_name(s, chat)
+        panel_await(mut s, .ToChat { ids: panel_ids(s), chat: chat }, .Sent, name)
+        s.closed = true
+    } else if target == "bundle" {
+        let ids = panel_ids(s)
+        let count = panel_clips(ids.len())
+        panel_await(mut s, .Bundle { ids: ids }, .Bundled, count)
+    } else if target == "pin" {
+        let .Some(i) = s.row_at(s.chosen) else { return }
+        let on = !s.listing.rows[i].pinned
+        let _ = panel_wish(mut s, .Pin { id: id, on: on })
+    } else if target == "mark" {
+        let .Some(i) = s.row_at(s.chosen) else { return }
+        let sensitive = !s.listing.rows[i].sensitive
+        let _ = panel_wish(mut s, .Mark { id: id, sensitive: sensitive })
+    } else if target == "title" {
+        panel_edit_title(mut s, mut cmds)
+    } else if target == "edit" {
+        panel_edit_snippet(mut s, true, mut cmds)
+    }
+}
+
+priv fn panel_reset(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    s.field.set("")
+    s.filter = 0u64
+    s.chosen = 0u64
+    s.scroll = 0.0
+    s.marks = []
+    s.menu.open = false
+    s.editor.open = false
+    s.seen = []
+    s.look_asked = ""
+    s.preview_line = 0u64
+    s.alt = false
+    s.note = ""
+    s.note_until = 0u64
+    s.closed = false
+    s.close_at = 0u64
+    s.settings_wanted = false
+    s.pending = []
+    s.errands.push(Errand.Facts)
+    panel_search(mut s)
+    cmds.focus(panel_field_id())
+}
+
+priv fn panel_arrived(mut s: State, move page: shunt.Page) {
+    if page.serial != s.listing.serial { return }
+    let waiting = s.listing.waiting
+    s.listing.found_for = s.listing.asked.clone()
+    let old = s.chosen_id()
+    let shunt.Page { rows, cursor, hidden, serial: _, trouble } = move page
+    let count = rows.len()
+    let ended = cursor.is_empty()
+    s.listing.waiting = .Nothing
+    s.listing.answered = true
+    s.listing.hidden = hidden
+    s.listing.trouble = trouble
+    if waiting is .Fresh || waiting is .Nothing {
+        s.listing.rows = move rows
+        s.listing.first = 0u64
+        s.listing.chunk = 0u64
+        s.listing.sizes = [count]
+        s.listing.cursors = ["", cursor]
+        s.listing.done = ended
+        s.chosen = 0u64
+        s.scroll = 0.0
+        s.preview_line = 0u64
+    } else if waiting is .Again {
+        s.listing.rows = move rows
+        s.listing.sizes = [count]
+        s.listing.cursors.truncate(s.listing.chunk + 1u64)
+        s.listing.cursors.push(cursor)
+        s.listing.done = ended
+        let found: Option<u64> = .None
+        for i in 0..s.listing.rows.len() {
+            if s.listing.rows[i].id == old {
+                found = .Some(s.listing.first + i)
+                break
+            }
+        }
+        if found is .Some(at) { s.chosen = at }
+        if !s.listing.rows.is_empty() { s.chosen = std.num.clamp(s.chosen, s.listing.first, s.held_end() - 1u64) }
+        panel_clamp(mut s)
+    } else if waiting is .Forward {
+        for row in move rows { s.listing.rows.push(move row) }
+        s.listing.sizes.push(count)
+        s.listing.cursors.truncate(s.listing.chunk + s.listing.sizes.len())
+        s.listing.cursors.push(cursor)
+        s.listing.done = ended
+        while s.listing.rows.len() > HELD_ROWS_MAX && s.listing.sizes.len() > 1u64 {
+            let gone = s.listing.sizes[0u64]
+            let all = std.mem.replace(mut s.listing.rows, [])
+            let n: u64 = 0u64
+            for row in move all {
+                if n >= gone { s.listing.rows.push(move row) }
+                n += 1u64
+            }
+            let sizes = std.mem.replace(mut s.listing.sizes, [])
+            let m: u64 = 0u64
+            for size in move sizes {
+                if m > 0u64 { s.listing.sizes.push(size) }
+                m += 1u64
+            }
+            s.listing.first += gone
+            s.listing.chunk += 1u64
+        }
+    } else {
+        let joined = move rows
+        let old_rows = std.mem.replace(mut s.listing.rows, [])
+        for row in move old_rows { joined.push(move row) }
+        s.listing.rows = joined
+        let sizes: Vec<u64> = [count]
+        for size in s.listing.sizes { sizes.push(size) }
+        s.listing.sizes = sizes
+        s.listing.chunk -= 1u64
+        s.listing.first -= std.num.min(s.listing.first, count)
+        if s.listing.chunk == 0u64 { s.listing.first = 0u64 }
+        while s.listing.rows.len() > HELD_ROWS_MAX && s.listing.sizes.len() > 1u64 {
+            let gone = s.listing.sizes[s.listing.sizes.len() - 1u64]
+            s.listing.rows.truncate(s.listing.rows.len() - gone)
+            s.listing.sizes.truncate(s.listing.sizes.len() - 1u64)
+            s.listing.done = false
+        }
+    }
+}
+
+priv fn panel_heard(mut s: State, move answer: Answer, mut cmds: ui.Cmds<PanelMsg>) {
+    match move answer {
+        .Facts { facts } => {
+            let older = if s.facts is .Some(known) { facts.serial < known.serial } else { false }
+            if !older { s.facts = .Some(move facts) }
+        }
+        .Page { page } => panel_arrived(mut s, move page),
+        .Looked { id, look } => {
+            if s.seen.len() >= SEEN_MAX {
+                let all = std.mem.replace(mut s.seen, [])
+                let n: u64 = 0u64
+                for item in move all {
+                    if n > 0u64 { s.seen.push(move item) }
+                    n += 1u64
+                }
+            }
+            if s.look_asked == id { s.look_asked = "" }
+            match move look {
+                .Ok(got) => s.seen.push(Seen { id: id, look: .Some(move got), failed: .None }),
+                .Err(why) => s.seen.push(Seen { id: id, look: .None, failed: .Some(move why) }),
+            }
+        }
+        .Pictured { id, side, picture } => s.pictures.arrive(id, side, move picture),
+        .Wished { tag, said } => {
+            let (deed, name) = panel_answered(mut s, tag)
+            match move said {
+                .Ok(got) => {
+                    panel_done(mut s, deed, name, got)
+                    s.seen = []
+                    s.look_asked = ""
+                    s.errands.push(Errand.Facts)
+                    panel_reload(mut s)
+                }
+                .Err(why) => {
+                    let what = panel_failed(deed, name)
+                    let words = trouble_words(why)
+                    s.missed = if what.is_empty() { words } else { "$what. $words" }
+                    panel_say(mut s, s.missed, true)
+                    s.closed = false
+                    s.close_at = 0u64
+                    if (deed == .Snippet || deed == .Title) && !s.editor.open {
+                        s.editor.open = true
+                        s.editor.asking = false
+                        cmds.focus(panel_editor_id(s.editor.part))
+                    } else {
+                        cmds.focus(panel_field_id())
+                    }
+                }
+            }
+        }
+        .WouldFree { .. } | .WouldDelete { .. } | .Folder { .. } | .PairingCode { .. } | .RecoveryCode { .. } => (),
+    }
+}
+
+priv fn panel_escape(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    if s.menu.open {
+        panel_close_menu(mut s, mut cmds)
+    } else if s.editor.open {
+        panel_cancel(mut s, mut cmds)
+    } else if !s.marks.is_empty() {
+        s.marks = []
+    } else if !s.field.value.is_empty() {
+        s.field.set("")
+        panel_search(mut s)
+        cmds.focus(panel_field_id())
+    } else {
+        s.closed = true
+    }
+}
+
+priv fn panel_filter(mut s: State, at: u64) {
+    if at == s.filter { return }
+    s.filter = at
+    panel_search(mut s)
+}
+
+pub fn State.tick(mut s: State) {
+    if s.note_until > 0u64 && s.now_ns >= s.note_until {
+        s.note = ""
+        s.note_until = 0u64
+    }
+    if s.close_at > 0u64 && s.now_ns >= s.close_at {
+        s.close_at = 0u64
+        s.closed = true
+    }
+}
+
+priv fn panel_apply(mut s: State, move msg: PanelMsg, mut cmds: ui.Cmds<PanelMsg>) {
+    match move msg {
+        .Opened => panel_reset(mut s, mut cmds),
+        .Edit { change } => {
+            let before = s.field.value.clone()
+            let _ = s.field.apply_change(change)
+            if s.field.value != before { panel_search(mut s) }
+        }
+        .Step { by } => panel_move(mut s, by),
+        .Leap { by } => panel_move(mut s, by),
+        .Ends { last } => {
+            if last {
+                if !s.listing.rows.is_empty() { panel_choose(mut s, s.held_end() - 1u64) }
+            } else if s.listing.chunk > 0u64 {
+                panel_search(mut s)
+            } else {
+                panel_choose(mut s, 0u64)
+            }
+        }
+        .Act { plain } => panel_paste(mut s, plain),
+        .Nth { n } => {
+            if s.listing.chunk == 0u64 && s.row_at(n) is .Some(_) {
+                panel_choose(mut s, n)
+                panel_paste(mut s, false)
+            }
+        }
+        .Again => {
+            let target = if s.facts is .Some(facts) { facts.last_target.clone() } else { "" }
+            if target.is_empty() { panel_paste(mut s, false) } else { panel_choose_target(mut s, target, mut cmds) }
+        }
+        .Tab => {
+            if s.menu.open { panel_close_menu(mut s, mut cmds) } else { panel_open_menu(mut s, mut cmds) }
+        }
+        .Escape => panel_escape(mut s, mut cmds),
+        .FilterStep { by } => {
+            let next = (s.filter.to_i64() + by + FILTER_COUNT.to_i64()) % FILTER_COUNT.to_i64()
+            panel_filter(mut s, next.to_u64())
+        }
+        .FilterPick { at } => {
+            panel_filter(mut s, at)
+            cmds.focus(panel_field_id())
+        }
+        .Mark => panel_mark(mut s, s.chosen),
+        .MarkRow { at } => {
+            panel_mark(mut s, at)
+            cmds.focus(panel_field_id())
+        }
+        .Pick { at } => {
+            let scroll = s.scroll
+            panel_choose(mut s, at)
+            s.scroll = scroll
+            cmds.focus(panel_field_id())
+        }
+        .CopyRow { at } => {
+            panel_choose(mut s, at)
+            panel_choose_target(mut s, "copy", mut cmds)
+        }
+        .Ask { at } => {
+            panel_choose(mut s, at)
+            panel_open_menu(mut s, mut cmds)
+        }
+        .Wheel { dy } => {
+            s.scroll += dy
+            s.scrolled_at = s.now_ns
+            panel_clamp(mut s)
+        }
+        .PreviewScroll { by } => {
+            if by < 0i64 {
+                s.preview_line -= std.num.min(s.preview_line, (0i64 - by).to_u64())
+            } else {
+                s.preview_line = std.num.min(s.preview_line + by.to_u64(), 2000u64)
+            }
+        }
+        .Alt { down } => s.alt = down,
+        .Gear => s.settings_wanted = true,
+        .NewSnippet => {
+            s.menu.open = false
+            panel_edit_snippet(mut s, false, mut cmds)
+        }
+        .TurnOffAgents => {
+            let _ = panel_wish(mut s, .AgentsSeeAll { on: false })
+            cmds.focus(panel_field_id())
+        }
+        .SearchAll => {
+            panel_filter(mut s, 0u64)
+            cmds.focus(panel_field_id())
+        }
+        .Retry => {
+            s.errands.push(Errand.Facts)
+            panel_search(mut s)
+            cmds.focus(panel_field_id())
+        }
+        .Restore => s.settings_wanted = true,
+        .Away => {
+            if s.menu.open {
+                panel_close_menu(mut s, mut cmds)
+            } else if s.editor.open && s.editor.changed {
+                panel_cancel(mut s, mut cmds)
+            } else {
+                s.closed = true
+            }
+        }
+        .Keep => {
+            if s.menu.open { panel_close_menu(mut s, mut cmds) } else { panel_refocus(s, mut cmds) }
+        }
+        .MenuStay => {
+            if s.menu.open { cmds.focus(panel_menu_id()) }
+        }
+        .MenuFilter { change } => {
+            let _ = s.menu.filter.apply_change(change)
+            s.menu.chosen = 0u64
+            s.menu.confirming = false
+        }
+        .MenuStep { by } => {
+            let count = panel_menu_items(s).len()
+            if count > 0u64 {
+                s.menu.chosen = (s.menu.chosen.to_i64() + by + count.to_i64()).to_u64() % count
+                s.menu.confirming = false
+            }
+        }
+        .MenuChoose { at } => {
+            let items = panel_menu_items(s)
+            if at < items.len() {
+                s.menu.chosen = at
+                let target: str = items[at].target.clone()
+                panel_choose_target(mut s, target, mut cmds)
+            }
+        }
+        .MenuEnter => {
+            if s.menu.confirming {
+                panel_apply(mut s, .MenuConfirm { yes: true }, mut cmds)
+            } else {
+                let at = s.menu.chosen
+                panel_apply(mut s, .MenuChoose { at: at }, mut cmds)
+            }
+        }
+        .MenuClose => panel_close_menu(mut s, mut cmds),
+        .MenuConfirm { yes } => {
+            if yes { panel_delete(mut s, false, mut cmds) } else { panel_close_menu(mut s, mut cmds) }
+        }
+        .MenuOnlyHere => panel_delete(mut s, true, mut cmds),
+        .TitleEdit { change } => {
+            let before = s.editor.title.value.clone()
+            let _ = s.editor.title.apply_change(change)
+            s.editor.part = 0u64
+            if s.editor.title.value != before { s.editor.changed = true }
+        }
+        .FolderEdit { change } => {
+            let before = s.editor.folder.value.clone()
+            let _ = s.editor.folder.apply_change(change)
+            s.editor.part = 1u64
+            if s.editor.folder.value != before { s.editor.changed = true }
+        }
+        .Typed { text } => {
+            if s.editor.open && !s.editor.asking {
+                let at = snap(s.editor.body, s.editor.caret)
+                editor_splice(mut s.editor, at, at, text)
+            }
+        }
+        .Pressed { key, ctrl } => {
+            if key is .Char { ch } && ctrl && ch == 118u32 {
+                s.paste_wanted = true
+                return
+            }
+            if s.editor.open && !s.editor.asking {
+                if key is .Enter { s.editor.body_enter = true }
+                editor_key(mut s.editor, key, ctrl)
+            }
+        }
+        .Pasted { text } => {
+            if s.editor.open && !s.editor.asking {
+                let at = snap(s.editor.body, s.editor.caret)
+                let plain: str = text.replace("\r\n", "\n")
+                editor_splice(mut s.editor, at, at, plain)
+            }
+        }
+        .Focused { part } => {
+            s.editor.body_enter = false
+            s.editor.part = part
+            cmds.focus(panel_editor_id(part))
+        }
+        .NextPart { by } => {
+            if s.editor.open && !s.editor.asking && s.editor.kind is .Snippet {
+                s.editor.body_enter = false
+                s.editor.part = (s.editor.part.to_i64() + by + 3i64).to_u64() % 3u64
+                cmds.focus(panel_editor_id(s.editor.part))
+            }
+        }
+        .Save => {
+            if s.editor.asking { s.editor.asking = false } else { panel_save(mut s, mut cmds) }
+        }
+        .Cancel => panel_cancel(mut s, mut cmds),
+        .Discard { yes } => {
+            if yes {
+                panel_close_editor(mut s, mut cmds)
+            } else {
+                s.editor.asking = false
+                cmds.focus(panel_editor_id(s.editor.part))
+            }
+        }
+        .Heard { answer } => panel_heard(mut s, move answer, mut cmds),
+    }
+}
+
+pub fn panel_window_work(mut s: State, mut w: ui.Window) -> Option<PanelMsg> needs { ui.WindowHost } {
+    let drawn = s.pictures.settle(mut w)
+    if s.alt && !w.panel_has_key_focus() { return .Some(.Alt { down: false }) }
+    if s.paste_wanted {
+        s.paste_wanted = false
+        if w.clipboard_read() is .Some(text) { return .Some(.Pasted { text: text.clone() }) }
+    }
+    if drawn { return .Some(.MenuStay) }
+    .None
+}
+
+pub fn panel_update(mut s: State, move msg: PanelMsg, mut cmds: ui.Cmds<PanelMsg>) {
+    s.tick()
+    panel_apply(mut s, move msg, mut cmds)
+    panel_settle(mut s)
+}

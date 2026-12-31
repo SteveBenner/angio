@@ -1,0 +1,59 @@
+namespace shunt.window
+
+pub fn mirrors_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
+    let .Some(facts) = s.facts else { return }
+    for i in 0..shunt.MIRRORS_MAX {
+        if i >= facts.mirrors.len() {
+            out.push(.Mirror { at: i })
+        } else if s.ask == (SettingsAsk.MirrorDrop { at: i }) {
+            out.push(.No)
+            out.push(.Yes)
+        } else {
+            out.push(.MirrorDrop { at: i })
+        }
+    }
+}
+
+pub fn draw_mirrors(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    ctl_title(k, mut v, "Mirrors")
+    let .Some(facts) = s.facts else { return }
+    let y = ctl_lines(k, mut v, "A mirror is a folder that holds the same encrypted history, on a disk, a USB drive, or a network share. Up to three.", .Body, k.text_quiet, 0.0, 56.0, 672.0, 3u64) + 16.0
+    for i in 0..shunt.MIRRORS_MAX {
+        ctl_icon(k, mut v, "folder$i", .Folder, 2.0, y + 18.0, 16.0, k.text_quiet)
+        if i >= facts.mirrors.len() {
+            ctl_text(k, mut v, "Not used", .Body, k.text_quiet, 32.0, y + 16.0, 300.0, .Left)
+            let _ = ctl_button_right(s, k, mut v, .Mirror { at: i }, "Choose folder", 672.0, y + 12.0, .Quiet, false, k.canvas)
+        } else {
+            let folder = facts.mirrors[i].place.folder.clone()
+            let note = facts.mirrors[i].note.clone()
+            let waiting = facts.mirrors[i].waiting_bytes
+            let words: str = match facts.mirrors[i].state {
+                .Ready => "Up to date",
+                .CatchingUp => if waiting > 0u64 { "Catching up, ${settings_size(waiting)} to go" } else { "Catching up" },
+                .Away => "Away. It catches up when it returns.",
+                .Full => "The folder's disk is full.",
+                .ReadOnly => "The folder cannot be written.",
+                .Failed => "The last write failed.",
+            }
+            let bad = facts.mirrors[i].state == .Full || facts.mirrors[i].state == .ReadOnly || facts.mirrors[i].state == .Failed
+            let line = if note.is_empty() { words } else { "$words $note" }
+            ctl_text(k, mut v, folder, .Name, k.text, 32.0, y + 8.0, 340.0, .Left)
+            if bad { ctl_icon(k, mut v, "bad$i", .Warn, 32.0, y + 30.0, 12.0, k.warn) }
+            ctl_text(k, mut v, line, .Meta, k.text_quiet, if bad { 48.0 } else { 32.0 }, y + 28.0, 340.0, .Left)
+            if facts.mirrors[i].state == .CatchingUp {
+                let all = std.num.max(1u64, facts.usage.bytes)
+                let done = 1.0 - std.f32.min(1.0, (waiting.to_f64() / all.to_f64()).to_f32())
+                level_draw(k, mut v, ctl_rect(k, 388.0, y + 22.0, 160.0, 8.0), done, true, ui.Color.over_srgb(k.control, k.text, 0.55), ui.Color.over_srgb(k.canvas, k.text, 0.12), k.u(4.0), 1.0)
+            }
+            if s.ask == (SettingsAsk.MirrorDrop { at: i }) {
+                let _ = ctl_confirm(s, k, mut v, "Remove", 672.0, y + 12.0, k.canvas)
+            } else {
+                let _ = ctl_button_right(s, k, mut v, .MirrorDrop { at: i }, "Remove", 672.0, y + 12.0, .Quiet, false, k.canvas)
+            }
+        }
+        ctl_fill(k, mut v, 0.0, y + 51.0, 672.0, 1.0, ctl_line(k), 0.0)
+        y += 52.0
+    }
+    ctl_text(k, mut v, "Removing a mirror keeps the files in its folder.", .Meta, k.text_quiet, 0.0, y + 12.0, 672.0, .Left)
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 0.0, y + 36.0, 672.0, .Left) }
+}

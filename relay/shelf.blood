@@ -1,0 +1,492 @@
+namespace shunt_relay
+
+pub const RECORD_BYTES_MAX: u64 = 4_194_304
+pub const RECORDS_PER_POST: u64 = 256
+pub const RECORDS_MAX: u64 = 4_000_000
+pub const RECORD_COST: u64 = 256
+pub const CHUNK_BYTES_MAX: u64 = 4_195_328
+pub const CHUNKS_PER_BLOB: u64 = 16
+pub const CHUNK_COST: u64 = 4096
+pub const DROP_MAX: u64 = 4096
+pub const BLOBS_LIST_MAX: u64 = 2_000_000
+const ORPHAN_NS: i64 = 86_400_000_000_000
+pub const NEEDS_MAX: u64 = 255
+pub const NEED_BYTES: u64 = 33
+pub const NEED_AWAY: u8 = 128
+pub const POST_BYTES_MAX: u64 = RECORD_BYTES_MAX + RECORDS_PER_POST * (5 + NEEDS_MAX * NEED_BYTES)
+const RUN_BYTES_MAX: u64 = RECORD_BYTES_MAX + RECORDS_PER_POST * (64 + NEEDS_MAX * NEED_BYTES)
+
+pub struct Refusal {
+    pub status: u16
+    pub why: str
+}
+
+@derive(Copy)
+pub struct Run {
+    pub first: u64
+    pub count: u64
+}
+
+pub struct Shelf {
+    pub folder: str
+    pub runs: Vec<Run>
+    pub seen: Set<str>
+    pub used: u64
+    pub cap: u64
+    pub last: u64
+    pub named: Map<str, u64>
+    pub chunks: Map<str, u64>
+}
+
+pub struct Need {
+    pub id: str
+    pub chunks: u64
+    pub away: bool
+}
+
+pub struct Parcel {
+    pub data: Vec<u8>
+    pub needs: Vec<Need>
+}
+
+pub struct Appended {
+    pub last: u64
+    pub absent: Vec<str>
+}
+
+struct Entry {
+    mark: Vec<u8>
+    data: Vec<u8>
+    needs: Vec<Need>
+}
+
+fn copied_need(need: Need) -> Need { Need { id: need.id.clone(), chunks: need.chunks, away: need.away } }
+
+pub fn read_needs(mut reader: std.bytes.Reader, count: u64) -> Option<Vec<Need>> {
+    if count > NEEDS_MAX { return .None }
+    let needs: Vec<Need> = []
+    for _i in 0..count {
+        let id = if reader.take(32) is .Some(raw) { std.enc.hex_str(raw) } else { return .None }
+        let sign: u8 = if reader.take(1) is .Some(one) { one[0] } else { return .None }
+        let chunks = (sign & 127u8).to_u64()
+        if chunks == 0 || chunks > CHUNKS_PER_BLOB { return .None }
+        needs.push(Need { id, chunks, away: (sign & NEED_AWAY) != 0u8 })
+    }
+    .Some(needs)
+}
+
+fn disk_fault(kind: std.sys.IoKind) -> Refusal {
+    Refusal { status: 500, why: "the disk refused: $kind" }
+}
+
+pub fn random_hex(n: u64) -> str needs { std.sys.Random } fails { Refusal } {
+    let raw = try { std.sys.Random.bytes(n)? } catch {
+        std.os.Errno { .. } => fail Refusal { status: 500, why: "no random bytes from the system" }
+    }
+    std.enc.hex_str(raw.view_of())
+}
+
+fn write_synced(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+fn sync_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
+}
+
+pub fn remove_if_there(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub fn write_aside(folder: str, part: str, name: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let temporary = "$folder/tmp/${random_hex(12)?}"
+    let target = if part.is_empty() { "$folder/$name" } else { "$folder/$part/$name" }
+    let parent = if part.is_empty() { folder.clone() } else { "$folder/$part" }
+    try {
+        write_synced(temporary, bytes)?
+        std.sys.Fs.rename(temporary, target)?
+        sync_folder(parent)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let _ = remove_if_there(temporary)
+            fail disk_fault(kind)
+        }
+    }
+}
+
+@derive(std.Json)
+pub struct StateFile {
+    pub last: u64
+    pub devices: Vec<str>
+}
+
+pub fn save_state(folder: str, last: u64, move devices: Vec<str>) needs { std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let state = StateFile { last, devices }
+    write_aside(folder, "", "state", std.bytes.of_str(std.json.encode(state)).view_of())?
+}
+
+pub fn check_state(folder: str, last: u64) needs { std.sys.Fs } fails { std.sys.IoError, Refusal } {
+    let vault = std.sys.Fs.exists("$folder/vault")?
+    if !std.sys.Fs.exists("$folder/state")? {
+        if vault { fail Refusal { status: 500, why: "the file state is missing: the relay will not start" } }
+        return
+    }
+    let raw = read_file("$folder/state", 8192)?
+    let state = try { std.json.decode_bytes<StateFile>(raw.view_of())? } catch {
+        std.json.Bad { .. } => fail Refusal { status: 500, why: "the file state is damaged: the relay will not start" }
+    }
+    if !vault {
+        if state.last > 0 || state.devices.len() > 1 {
+            fail Refusal { status: 500, why: "the file vault is missing while the folder holds data: the relay will not start" }
+        }
+        return
+    }
+    if state.last > last { fail Refusal { status: 500, why: "the newest record file is missing: the relay will not start" } }
+    for id in state.devices {
+        if id.len() != 16 || !std.enc.is_lower_hex(id) {
+            fail Refusal { status: 500, why: "the file state is damaged: the relay will not start" }
+        }
+        if !std.sys.Fs.exists("$folder/devices/$id")? {
+            fail Refusal { status: 500, why: "a device file is missing: the relay will not start" }
+        }
+    }
+}
+
+pub fn prepare_folder(folder: str) needs { std.sys.Fs } fails { std.sys.IoError, Refusal } {
+    if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 448)? }
+    let found = std.sys.Fs.stat(folder)?
+    if (found.mode.to_u64() & 63) != 0 {
+        fail Refusal { status: 500, why: "the folder is open to other users: run chmod 700 on it" }
+    }
+}
+
+pub fn prepare_parts(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for part in ["tmp", "devices", "records", "blobs"] {
+        let path = "$folder/$part"
+        if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, 448)? }
+    }
+    sync_folder(folder)?
+}
+
+pub fn clear_temporary(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for found in std.sys.Fs.list("$folder/tmp")? {
+        if found.kind is .File { remove_if_there("$folder/tmp/${found.name}") }
+    }
+}
+
+fn run_name(first: u64) -> str {
+    let digits = "$first"
+    let name = ""
+    for _i in digits.len()..20 {
+        name.push("0")
+    }
+    name.push(digits)
+    name
+}
+
+fn read_file(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refusal } {
+    try {
+        std.bytes.Bytes.into_vec(std.sys.Fs.read_regular_bounded(path, limit)?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { fail Refusal { status: 404, why: "nothing is stored under that name" } }
+            fail disk_fault(kind)
+        }
+    }
+}
+
+fn read_run(folder: str, first: u64) -> Vec<Entry> needs { std.sys.Fs } fails { Refusal } {
+    let raw = read_file("$folder/records/${run_name(first)}", RUN_BYTES_MAX)?
+    let reader = std.bytes.Reader.new(raw.view_of())
+    let entries: Vec<Entry> = []
+    while !reader.is_empty() {
+        let .Some(length) = reader.u32_le() else { fail Refusal { status: 500, why: "a record file is damaged" } }
+        let .Some(mark) = reader.take(32) else { fail Refusal { status: 500, why: "a record file is damaged" } }
+        let .Some(count) = reader.take(1) else { fail Refusal { status: 500, why: "a record file is damaged" } }
+        let .Some(needs) = read_needs(mut reader, count[0].to_u64()) else { fail Refusal { status: 500, why: "a record file is damaged" } }
+        let .Some(data) = reader.take(length.to_u64()) else { fail Refusal { status: 500, why: "a record file is damaged" } }
+        entries.push(Entry { mark: mark.to_vec(), data: data.to_vec(), needs })
+    }
+    entries
+}
+
+fn raw_id(id: str) -> Vec<u8> fails { Refusal } {
+    try { std.enc.hex_decode_vec(id)? } catch {
+        std.Malformed { .. } => fail Refusal { status: 500, why: "a content id is damaged" }
+    }
+}
+
+fn pack_run(entries: [Entry]) -> Vec<u8> fails { Refusal } {
+    let out: Vec<u8> = []
+    for entry in entries {
+        out.push_u32_le(entry.data.len().to_u32())
+        out.push_bytes(entry.mark.view_of())
+        out.push(entry.needs.len().to_u8())
+        for need in entry.needs {
+            out.push_bytes(raw_id(need.id)?.view_of())
+            out.push(need.chunks.to_u8())
+        }
+        out.push_bytes(entry.data.view_of())
+    }
+    out
+}
+
+fn digits_of(name: str) -> u64 fails { Refusal } {
+    try { std.num.parse_u64(name)? } catch {
+        std.Malformed { .. } => fail Refusal { status: 500, why: "a file in records/ has a strange name" }
+        std.Overflow { .. } => fail Refusal { status: 500, why: "a file in records/ has a strange name" }
+    }
+}
+
+pub fn Shelf.load(folder: str, cap: u64, now_ns: i64) -> Shelf needs { std.sys.Fs } fails { std.sys.IoError, Refusal } {
+    let shelf = Shelf { folder: folder.clone(), runs: [], seen: Set.new<str>(), used: 0, cap, last: 0, named: Map.new<str, u64>(), chunks: Map.new<str, u64>() }
+    let firsts: Vec<u64> = []
+    for found in std.sys.Fs.list("$folder/records")? {
+        firsts.push(digits_of(found.name)?)
+    }
+    firsts.sort()
+    for first in firsts {
+        if first != shelf.last + 1 { fail Refusal { status: 500, why: "a record file is missing: the relay will not start" } }
+        let entries = read_run(folder, first)?
+        for entry in entries {
+            shelf.seen.insert(std.enc.hex_str(entry.mark.view_of()))
+            shelf.used += RECORD_COST + entry.data.len()
+            shelf.name(entry.needs)
+        }
+        shelf.runs.push(Run { first, count: entries.len() })
+        shelf.last += entries.len()
+    }
+    for found in std.sys.Fs.list("$folder/blobs")? {
+        let dot = found.name.find(".") ?? found.name.len()
+        let id = found.name[0..dot].clone()
+        let size = std.sys.Fs.stat("$folder/blobs/${found.name}")?
+        if (shelf.named.lookup(id) ?? 0) == 0 && now_ns - size.modified.ns > ORPHAN_NS {
+            let _gone = remove_if_there("$folder/blobs/${found.name}")
+            continue
+        }
+        shelf.used += size.len + CHUNK_COST
+        if dot < found.name.len() { shelf.mark_chunk(id, digits_of(found.name[dot + 1..found.name.len()].clone())?) }
+    }
+    shelf
+}
+
+fn Shelf.name(mut shelf: Shelf, needs: Vec<Need>) {
+    for need in needs { shelf.named.insert(need.id.clone(), (shelf.named.lookup(need.id) ?? 0) + 1) }
+}
+
+fn Shelf.mark_chunk(mut shelf: Shelf, id: str, chunk: u64) {
+    if chunk < CHUNKS_PER_BLOB { shelf.chunks.insert(id.clone(), (shelf.chunks.lookup(id) ?? 0) | (1u64 << chunk.to_u32())) }
+}
+
+pub fn Shelf.absent_of(shelf: Shelf, id: str, chunks: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let there = shelf.chunks.lookup(id) ?? 0
+    for n in 0..chunks {
+        if (there & (1u64 << n.to_u32())) == 0 { out.push(chunk_name(id, n)) }
+    }
+    out
+}
+
+fn Shelf.unname(mut shelf: Shelf, needs: Vec<Need>) needs { std.sys.Fs } fails { Refusal } {
+    for need in needs {
+        let left = shelf.named.lookup(need.id) ?? 0
+        if left > 1 {
+            shelf.named.insert(need.id.clone(), left - 1)
+            continue
+        }
+        let _ = shelf.named.remove(need.id)
+        for n in 0..CHUNKS_PER_BLOB {
+            if ((shelf.chunks.lookup(need.id) ?? 0) & (1u64 << n.to_u32())) != 0 { let _ = shelf.remove_chunk(need.id, n)? }
+        }
+    }
+}
+
+pub fn Shelf.append(mut shelf: Shelf, device: str, parcels: [Parcel]) -> Appended needs { std.sys.Fs, std.sys.Random, RelayCrypto } fails { Refusal } {
+    let fresh: Vec<Entry> = []
+    let marks = Set.new<str>()
+    let absent: Vec<str> = []
+    let asked = Set.new<str>()
+    let cost: u64 = 0
+    for parcel in parcels {
+        let data = parcel.data
+        let mixed = std.bytes.of_str(device)
+        mixed.push_bytes(data.view_of())
+        let mark = relay_digest(mixed.view_of())
+        let text = std.enc.hex_str(mark.view_of())
+        if shelf.seen.contains(text) || marks.contains(text) { continue }
+        marks.insert(move text)
+        cost += RECORD_COST + data.len()
+        let needs: Vec<Need> = []
+        for need in parcel.needs {
+            if !need.away && asked.insert(need.id.clone()) {
+                for name in shelf.absent_of(need.id, need.chunks) { absent.push(name.clone()) }
+            }
+            needs.push(copied_need(need))
+        }
+        fresh.push(Entry { mark, data: data.clone(), needs })
+    }
+    if fresh.len() == 0 || absent.len() > 0 { return Appended { last: shelf.last, absent } }
+    if shelf.used + cost > shelf.cap || shelf.last + fresh.len() > RECORDS_MAX {
+        fail Refusal { status: 507, why: "the vault is full" }
+    }
+    let first = shelf.last + 1
+    let packed = pack_run(fresh.view_of())?
+    write_aside(shelf.folder, "records", run_name(first), packed.view_of())?
+    for entry in fresh {
+        shelf.seen.insert(std.enc.hex_str(entry.mark.view_of()))
+        shelf.name(entry.needs)
+    }
+    shelf.runs.push(Run { first, count: fresh.len() })
+    shelf.used += cost
+    shelf.last += fresh.len()
+    Appended { last: shelf.last, absent }
+}
+
+pub fn Shelf.after(shelf: Shelf, mark: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refusal } {
+    let out: Vec<u8> = []
+    let held: u64 = 0
+    let taken: u64 = 0
+    let low: u64 = 0
+    let high = shelf.runs.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if shelf.runs[middle].first + shelf.runs[middle].count <= mark + 1 { low = middle + 1 } else { high = middle }
+    }
+    for at in low..shelf.runs.len() {
+        let first = shelf.runs[at].first
+        let entries = read_run(shelf.folder, first)?
+        for i in 0..entries.len() {
+            if first + i <= mark { continue }
+            if taken > 0 && (held + entries[i].data.len() > RECORD_BYTES_MAX || taken >= 4096) { return out }
+            out.push_u32_le(entries[i].data.len().to_u32())
+            out.push_bytes(entries[i].data.view_of())
+            held += entries[i].data.len()
+            taken += 1
+        }
+    }
+    out
+}
+
+pub fn Shelf.waiting_bytes(shelf: Shelf, mark: u64, enough: u64) -> u64 needs { std.sys.Fs } fails { Refusal } {
+    let total: u64 = 0
+    let at = shelf.runs.len()
+    while at > 0 && total <= enough {
+        at -= 1
+        let run = shelf.runs[at]
+        if run.first + run.count <= mark + 1 { break }
+        total += size_of("${shelf.folder}/records/${run_name(run.first)}")? ?? 0
+    }
+    total
+}
+
+pub fn Shelf.chunk_bytes(mut shelf: Shelf, id: str, chunk: u64) -> u64 needs { std.sys.Fs } fails { Refusal } {
+    if size_of("${shelf.folder}/blobs/${chunk_name(id, chunk)}")? is .Some(size) { return size }
+    shelf.unmark_chunk(id, chunk)
+    0
+}
+
+fn Shelf.unmark_chunk(mut shelf: Shelf, id: str, chunk: u64) {
+    let rest = (shelf.chunks.lookup(id) ?? 0) & ~(1u64 << chunk.to_u32())
+    if rest == 0 { let _ = shelf.chunks.remove(id) } else { shelf.chunks.insert(id.clone(), rest) }
+}
+
+pub fn Shelf.drop_content(mut shelf: Shelf, numbers: [u64]) -> u64 needs { std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let wanted = Set.new<u64>()
+    for n in numbers {
+        wanted.insert(n)
+    }
+    let dropped: u64 = 0
+    for at in 0..shelf.runs.len() {
+        let first = shelf.runs[at].first
+        let count = shelf.runs[at].count
+        let touched = false
+        for n in numbers {
+            if n >= first && n < first + count { touched = true }
+        }
+        if !touched { continue }
+        let entries = read_run(shelf.folder, first)?
+        let kept: Vec<Entry> = []
+        let let_go: Vec<Need> = []
+        let freed: u64 = 0
+        for i in 0..entries.len() {
+            let gone = wanted.contains(first + i) && entries[i].data.len() > 0
+            if gone {
+                freed += entries[i].data.len()
+                dropped += 1
+            }
+            let needs: Vec<Need> = []
+            for need in entries[i].needs {
+                if gone { let_go.push(copied_need(need)) } else { needs.push(copied_need(need)) }
+            }
+            kept.push(Entry { mark: entries[i].mark.clone(), data: if gone { [] } else { entries[i].data.clone() }, needs })
+        }
+        if freed == 0 { continue }
+        let packed = pack_run(kept.view_of())?
+        write_aside(shelf.folder, "records", run_name(first), packed.view_of())?
+        shelf.used -= freed
+        shelf.unname(let_go)?
+    }
+    dropped
+}
+
+fn chunk_name(id: str, chunk: u64) -> str {
+    "$id.$chunk"
+}
+
+fn size_of(path: str) -> Option<u64> needs { std.sys.Fs } fails { Refusal } {
+    try {
+        let found = std.sys.Fs.stat(path)?
+        Option<u64>.Some(found.len)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { fail disk_fault(kind) }
+            Option<u64>.None
+        }
+    }
+}
+
+pub fn Shelf.put_chunk(mut shelf: Shelf, id: str, chunk: u64, data: [u8]) needs { std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let name = chunk_name(id, chunk)
+    let before: u64 = match size_of("${shelf.folder}/blobs/$name")? {
+        .Some(n) => n + CHUNK_COST,
+        .None => 0,
+    }
+    let after = data.len() + CHUNK_COST
+    if shelf.used - before + after > shelf.cap { fail Refusal { status: 507, why: "the vault is full" } }
+    write_aside(shelf.folder, "blobs", name, data)?
+    shelf.mark_chunk(id, chunk)
+    shelf.used = shelf.used - before + after
+}
+
+pub fn Shelf.chunk(shelf: Shelf, id: str, chunk: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refusal } {
+    read_file("${shelf.folder}/blobs/${chunk_name(id, chunk)}", CHUNK_BYTES_MAX)?
+}
+
+pub fn Shelf.remove_chunk(mut shelf: Shelf, id: str, chunk: u64) -> str needs { std.sys.Fs } fails { Refusal } {
+    let path = "${shelf.folder}/blobs/${chunk_name(id, chunk)}"
+    if size_of(path)? is .Some(n) {
+        try {
+            std.sys.Fs.remove(path)?
+            sync_folder("${shelf.folder}/blobs")?
+        } catch {
+            std.sys.IoError { kind, .. } => fail disk_fault(kind)
+        }
+        shelf.used -= n + CHUNK_COST
+    }
+    shelf.unmark_chunk(id, chunk)
+    let left = ""
+    for other in 0..CHUNKS_PER_BLOB {
+        if size_of("${shelf.folder}/blobs/${chunk_name(id, other)}")? is .Some(_) {
+            left.push("$other ")
+        }
+    }
+    left
+}

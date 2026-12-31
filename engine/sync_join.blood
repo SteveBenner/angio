@@ -1,0 +1,365 @@
+namespace shunt.engine
+
+const OLD_VAULT_NAME: str = "vault-old"
+const JOINING_FILE: str = "joining"
+const OLD_FOLDER: str = "joining-old"
+const COPY_STEP: u64 = 16
+const STORE_PARTS: [str; 11] = ["format.json", "local.sealed", "recovery", "waiting.sealed", "relay-numbers", "removed.sealed", "sync.sealed", "index", "log", "blobs", "incoming"]
+
+@derive(std.Json)
+struct Joining {
+    vault: str
+    old_vault: str
+    old_device: str
+    next: u64 = 0
+    incomplete: bool = false
+}
+
+fn joining_of(folder: str) -> Option<Joining> needs { std.sys.Fs } {
+    if !there("$folder/$JOINING_FILE") { return .None }
+    let .Some(text) = (try std.sys.Fs.read_text("$folder/$JOINING_FILE")).ok() else { return .None }
+    (try std.json.decode<Joining>(text)).ok()
+}
+
+fn joining_kept(folder: str, state: Joining) needs { std.sys.Fs } fails { shunt.Trouble } {
+    let data = std.bytes.of_str(std.json.encode(state))
+    std.sys.Fs.write_atomic("$folder/$JOINING_FILE", data.view_of()) catch { _ => fail broken("the change of history cannot be noted") }
+}
+
+fn moved_parts(from: str, to: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+    for i in 0..STORE_PARTS.len() {
+        let name = STORE_PARTS[i].clone()
+        if there("$from/$name") {
+            std.sys.Fs.rename("$from/$name", "$to/$name") catch { _ => fail broken("the old history cannot be moved") }
+        }
+    }
+}
+
+pub fn join_resume(folder: str) needs { shunt.Keyring, std.sys.Fs } fails { shunt.Trouble } {
+    let .Some(state) = joining_of(folder) else { return }
+    let .Some(data) = shunt.Keyring.load(VAULT_NAME)? else { return }
+    if read_entry(data)?.vault == state.vault { return }
+    moved_parts("$folder/$OLD_FOLDER", folder)?
+    std.sys.Fs.remove("$folder/$JOINING_FILE") catch { _ => fail broken("the change of history cannot be noted") }
+}
+
+fn entry_keys(invite: shunt.PairInvite) -> Vec<EpochLine> {
+    let out: Vec<EpochLine> = []
+    for i in 0..invite.keys.len() { out.push(EpochLine { n: (invite.first_epoch + i).to_u32(), key: invite.keys[i].clone() }) }
+    out
+}
+
+fn switched(mut shop: Shop, folder: str, entry: VaultEntry, settings: shunt.Settings) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    for s in move take_store(mut shop) { s.release() }
+    if !there("$folder/$OLD_FOLDER") {
+        std.sys.Fs.create_dir_mode("$folder/$OLD_FOLDER", 0o700u32) catch { _ => fail broken("the old history cannot be set aside") }
+    }
+    moved_parts(folder, "$folder/$OLD_FOLDER")?
+    saved(entry)?
+    let s = open_entry(folder, entry)?
+    let kept = try s.save_settings(settings)
+    let sealed = try ensure_recovery(s, folder, entry)
+    let device = entry.device.clone()
+    hold(mut shop, move s, device)
+    if kept is .Err(e) { fail e.clone() }
+    if sealed is .Err(e) { fail e.clone() }
+}
+
+fn mirror_of(shop: Shop, place: shunt.MirrorPlace) needs { std.sys.Fs } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return }
+    shop.stores[0].setup_mirror(place)?
+}
+
+fn only_writer(base: str, device: str) -> bool needs { std.sys.Fs } {
+    let .Some(entries) = (try std.sys.Fs.list("$base/stores")).ok() else { return false }
+    let mine = false
+    for entry in entries {
+        if entry.name != device { return false }
+        mine = true
+    }
+    mine
+}
+
+fn move_mirrors(c: Core, places: Vec<shunt.MirrorPlace>, old_vault: str, old_device: str) needs { std.sys.Fs, std.sys.Clock } {
+    for place in places {
+        let base = shunt.store.mirror_base(place.folder)
+        if shunt.store.read_marker(base) is .Some(marker) {
+            if marker.vault == old_vault && only_writer(base, old_device) {
+                let _moved = try std.sys.Fs.rename(base, "${place.folder}/Shunt-before-join-$old_vault")
+            }
+        }
+        let made = c.shop.with { shop => try mirror_of(shop, place) }
+        if made is .Err(e) { note(c, "mirror not taken over", trouble_name(e)) }
+    }
+}
+
+fn adopt_vault(c: Core, invite: shunt.PairInvite, own: shunt.DeviceKeys) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let folder = c.setup.folder.clone()
+    if joining_of(folder).is_some() { fail .Refused { why: "the clips of the last join are still being brought along" } }
+    let .Some(data) = shunt.Keyring.load(VAULT_NAME)? else { fail .Missing { what: "the keyring entry" } }
+    let old = read_entry(data)?
+    let device = random_bytes(16)?
+    let entry = VaultEntry {
+        schema: 1,
+        vault: invite.vault.clone(),
+        epochs: entry_keys(invite),
+        device: std.enc.hex_str(device.view_of()),
+        secret: std.enc.hex_str(own.secret.view_of()),
+        public: std.enc.hex_str(own.public.view_of()),
+        recovery: old.recovery.clone(),
+    }
+    let settings = c.settings()
+    shunt.Keyring.save(OLD_VAULT_NAME, data.view_of())?
+    joining_kept(folder, Joining { vault: entry.vault.clone(), old_vault: old.vault.clone(), old_device: old.device.clone() })?
+    let done = c.shop.with { mut shop => try switched(mut shop, folder, entry, settings) }
+    if done is .Err(e) {
+        let _back = try join_resume(folder)
+        fail e.clone()
+    }
+    c.state.with { mut s =>
+        s.rules = Map.new()
+        s.mirrors = []
+    }
+    move_mirrors(c, settings.mirrors, old.vault, old.device)
+    c.changed()
+}
+
+fn old_store(folder: str) -> shunt.store.Store needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let .Some(data) = shunt.Keyring.load(OLD_VAULT_NAME)? else { fail .Missing { what: "the key of the old history" } }
+    let entry = read_entry(data)?
+    shunt.store.open("$folder/$OLD_FOLDER", entry.device, entry.vault, epoch_keys(entry.epochs)?)?
+}
+
+@derive(Copy)
+struct Copied {
+    next: u64
+    left: u64
+    incomplete: bool
+}
+
+fn copy_held(mut shop: Shop, old: Vec<shunt.store.Store>, from: u64, at_ms: i64) -> Copied needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    let total = old[0].heads.len()
+    let out = Copied { next: from, left: 0, incomplete: false }
+    let copied: u64 = 0
+    while out.next < total && copied < COPY_STEP {
+        let slot = out.next
+        out.next += 1
+        if old[0].heads[slot].gone { continue }
+        copied += 1
+        let .Some(clip) = (try old[0].read_clip(slot)).ok() else {
+            out.incomplete = true
+            continue
+        }
+        let formats: Vec<shunt.Format> = []
+        for f in clip.formats {
+            match try old[0].format_bytes(f) {
+                .Ok(data) => formats.push(shop.stores[0].put_format(f.mime, data.view_of())?)
+                .Err(_) => { out.incomplete = true }
+            }
+        }
+        let marks = old[0].marks_at(slot)
+        let how = shunt.store.Adopted {
+            pinned: old[0].heads[slot].pinned,
+            used: old[0].stamp_of_used(slot),
+            title: marks.title.clone(),
+            folder: marks.folder.clone(),
+            image_text: marks.image_text.clone(),
+            verdict: shunt.store.effective(clip.verdict, marks),
+        }
+        let id = clip.id.clone()
+        clip.formats = formats
+        shop.stores[0].adopt(move clip, how, at_ms)?
+        if !shop.stores[0].slots.contains(id) { out.incomplete = true }
+    }
+    for slot in out.next..total {
+        if !old[0].heads[slot].gone { out.left += 1 }
+    }
+    out
+}
+
+fn copy_step(c: Core, mut lane: SyncLane, mut old: Vec<shunt.store.Store>) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let folder = c.setup.folder.clone()
+    let .Some(state) = joining_of(folder) else {
+        lane.joining_left = 0
+        return
+    }
+    if (c.shop.with { shop => shop.stores.is_empty() }) { return }
+    if lane.note.catching_up { return }
+    if (c.shop.with { shop => shop.stores[0].keys.vault.clone() }) != state.vault { return }
+    if old.is_empty() { old.push_linear(old_store(folder)?) }
+    let at_ms = now_ms()
+    let from = state.next
+    let copied = c.shop.with { mut shop => copy_held(mut shop, old, from, at_ms)? }
+    state.next = copied.next
+    if copied.incomplete { state.incomplete = true }
+    lane.joining_left = copied.left
+    if copied.left > 0 {
+        joining_kept(folder, state)?
+        c.changed()
+        return
+    }
+    for s in move std.mem.replace(mut old, Vec.new_linear<shunt.store.Store>()) { s.release() }
+    if state.incomplete {
+        let .Some(data) = shunt.Keyring.load(OLD_VAULT_NAME)? else { fail .Missing { what: "the key of the old history" } }
+        shunt.Keyring.save("$OLD_VAULT_NAME-$at_ms", data.view_of())?
+        std.sys.Fs.rename("$folder/$OLD_FOLDER", "$folder/replaced-$at_ms") catch { _ => fail broken("the old history cannot be set aside") }
+        note(c, "old history kept", "not every clip could be brought along")
+    } else {
+        std.sys.Fs.remove_tree("$folder/$OLD_FOLDER") catch { _ => fail broken("the old history cannot be removed") }
+    }
+    shunt.Keyring.forget(OLD_VAULT_NAME)?
+    std.sys.Fs.remove("$folder/$JOINING_FILE") catch { _ => fail broken("the change of history cannot be noted") }
+    c.changed()
+}
+
+fn relay_set(mut shop: Shop, address: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    shop.ready()?
+    let next = shop.stores[0].settings
+    let changed = next.clone()
+    changed.relay = address.clone()
+    shop.stores[0].save_settings(changed)?
+}
+
+fn set_relay(c: Core, address: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    c.shop.with { mut shop => relay_set(mut shop, address)? }
+    c.state.with { mut s => s.settings.relay = address.clone() }
+    c.changed()
+}
+
+fn forgotten(shop: Shop) needs { std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].forget_relay()?
+}
+
+fn own_log_sent(mut shop: Shop) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].sent(shop.stores[0].next_seq - 1)?
+}
+
+fn connect(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, address: str, code: str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    if lane.link.is_some() && !lane.refused { fail .Refused { why: "this device is connected to a relay already. Disconnect first" } }
+    let base = shunt.link_address(address)?
+    let now = named(c)?
+    let vault = vault_now()?
+    prepare_link_folder(c)
+    let made: shunt.LinkVault = match try shunt.link_create_vault(base, link_folder(c), work, code.trim(), now.vault) {
+        .Ok(found) => found.clone()
+        .Err(e) => {
+            if e is .Refused { why } && why.contains("(403)") { fail .Refused { why: "This relay already has its first device. Add this one from there" } }
+            fail e.clone()
+        }
+    }
+    let entry = LinkEntry {
+        schema: 1,
+        vault: now.vault.clone(),
+        address: base.clone(),
+        token: made.token.clone(),
+        id: made.device.clone(),
+        pinned: [LinkPin { id: made.device.clone(), public: vault.public.clone() }],
+    }
+    link_save(entry)?
+    c.shop.with { shop => forgotten(shop)? }
+    set_relay(c, base)?
+    c.shop.with { mut shop => own_log_sent(mut shop)? }
+    reload(c, h, mut lane)
+    lane.note.seeding = true
+    save_note(c, lane)?
+    announce(c, mut lane)?
+    publish(c, h, lane, false)
+    note(c, "relay connected", "")
+}
+
+fn keys_taken(mut shop: Shop, vault: VaultEntry, sealed: Vec<u8>) needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    let keys = epoch_keys(vault.epochs)?
+    for key in keys {
+        if key.0 > shop.stores[0].keys.newest() { shop.stores[0].add_epoch(key.0, key.1.view_of())? }
+    }
+    shop.stores[0].set_recovery(sealed.view_of())?
+}
+
+fn same_vault(c: Core, invite: shunt.PairInvite, own: shunt.DeviceKeys) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let vault = vault_now()?
+    for line in entry_keys(invite) {
+        let held = false
+        for have in vault.epochs {
+            if have.n == line.n { held = true }
+        }
+        if !held { vault.epochs.push(line.clone()) }
+    }
+    vault.secret = std.enc.hex_str(own.secret.view_of())
+    vault.public = std.enc.hex_str(own.public.view_of())
+    saved(vault)?
+    let sealed = seal_recovery(vault.vault, vault.epochs, vault.recovery)?
+    c.shop.with { mut shop => keys_taken(mut shop, vault, sealed)? }
+}
+
+fn join(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, line: str) -> str needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    if lane.link.is_some() && !lane.refused { fail .Refused { why: "this device is connected to a relay already. Disconnect first" } }
+    let now = named(c)?
+    if joining_of(c.setup.folder).is_some() { fail .Refused { why: "the clips of the last join are still being brought along" } }
+    prepare_link_folder(c)
+    let joined: shunt.LinkJoined = match try shunt.link_join("", link_folder(c), work, line.trim(), shown_name(c), c.setup.platform) {
+        .Ok(found) => found
+        .Err(e) => {
+            if e is .Missing { .. } { fail .Refused { why: "This code does not work any more. Ask the other device for a new one" } }
+            fail e.clone()
+        }
+    }
+    let invite = joined.invite.clone()
+    let address = shunt.link_address(invite.relay)?
+    if invite.vault == now.vault {
+        same_vault(c, invite, joined.own)?
+    } else {
+        adopt_vault(c, invite, joined.own)?
+    }
+    let entry = LinkEntry { schema: 1, vault: invite.vault.clone(), address: address.clone(), token: invite.token.clone(), id: invite.device.clone(), pinned: [] }
+    keep_pins(mut entry, joined.pinned)
+    for i in 0..entry.pinned.len() {
+        if entry.pinned[i].id == invite.inviter_device { entry.pinned[i].name = invite.inviter.clone() }
+    }
+    link_save(entry)?
+    c.shop.with { shop => forgotten(shop)? }
+    set_relay(c, address)?
+    reload(c, h, mut lane)
+    lane.note.catching_up = true
+    save_note(c, lane)?
+    announce(c, mut lane)?
+    let _sent = try send_step(c, mut lane, work)
+    publish(c, h, lane, false)
+    note(c, "relay joined", "")
+    invite.inviter.clone()
+}
+
+fn taken_off(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let _made = shunt.link_revoke(config, work, id)?
+}
+
+fn leave(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let entry = link_of(lane)?
+    if !lane.refused && lane.failures == 0 {
+        told(c, .Device, "", own_announce(c, lane, true)?)?
+        let rounds: u64 = 0
+        let sending = true
+        while sending && rounds < 4 {
+            rounds += 1
+            sending = match try send_step(c, mut lane, work) {
+                .Ok(more) => more
+                .Err(e) => {
+                    note(c, "leaving not announced", trouble_name(e))
+                    false
+                }
+            }
+        }
+        for open in entry.open {
+            let _gone = try taken_off(config_of(c, lane)?, work, open.device)
+        }
+        let _off = try taken_off(config_of(c, lane)?, work, entry.id)
+    }
+    shunt.Keyring.forget(LINK_NAME)?
+    c.shop.with { shop => forgotten(shop)? }
+    set_relay(c, "")?
+    reload(c, h, mut lane)
+    note(c, "relay left", "")
+}

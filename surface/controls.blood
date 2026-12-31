@@ -1,0 +1,304 @@
+namespace shunt.window
+
+pub fn ctl_rect(k: Kit, x: f32, y: f32, w: f32, h: f32) -> ui.Rect {
+    ui.Rect.new(k.u(x), k.u(y), k.u(w), k.u(h))
+}
+
+pub fn ctl_id(root: str, parts: [str]) -> ui.Id {
+    let id = ui.key(HOST_KEY).child(root)
+    for part in parts { id = id.child(part).child("at") }
+    id
+}
+
+pub fn ctl_place(k: Kit, mut v: ui.View<SettingsMsg>, key: str, x: f32, y: f32, w: f32, h: f32, style: ui.Style, body: (mut ui.View<SettingsMsg>) -> ()) {
+    k.place(mut v, key, ctl_rect(k, x, y, w, h), style, body)
+}
+
+pub fn ctl_fill(k: Kit, mut v: ui.View<SettingsMsg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32) {
+    k.fill(mut v, ctl_rect(k, x, y, w, h), color, k.u(radius))
+}
+
+pub fn ctl_box(k: Kit, mut v: ui.View<SettingsMsg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, edge: ui.Color, width: f32, radius: f32) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let at = ctl_rect(k, x, y, w, h)
+    if v.paint_rect(ui.PaintRect { at: at, fill: fill, radius: k.u(radius), border_w: k.u(width), border_color: edge }) { return }
+    let count = v.node_count()
+    k.place(mut v, "box $count", at, ui.Style {}) { mut v =>
+        let inside = ui.Rect.new(std.f32.min(0.0, at.x), std.f32.min(0.0, at.y), at.w, at.h)
+        let _ = v.paint_rect(ui.PaintRect { at: inside, fill: fill, radius: k.u(radius), border_w: k.u(width), border_color: edge })
+    }
+}
+
+pub fn ctl_text(k: Kit, mut v: ui.View<SettingsMsg>, text: str, face: Face, color: ui.Color, x: f32, y: f32, w: f32, align: ui.TextAlign) {
+    k.ink(mut v, text, face, color, ui.Rect.new(k.u(x), k.u(y), k.u(w), k.line(face)), align)
+}
+
+pub fn ctl_lines(k: Kit, mut v: ui.View<SettingsMsg>, text: str, face: Face, color: ui.Color, x: f32, y: f32, w: f32, most: u64) -> f32 {
+    let pieces = k.wrap(mut v, text, face, k.u(w), most)
+    let step = k.line(face) / k.scale
+    let row: u64 = 0u64
+    for piece in pieces {
+        ctl_text(k, mut v, text[piece.from..piece.to].clone(), face, color, x, y + step * row.to_f32(), w, .Left)
+        row += 1u64
+    }
+    y + step * row.to_f32()
+}
+
+pub fn ctl_width(k: Kit, mut v: ui.View<SettingsMsg>, text: str, face: Face) -> f32 {
+    std.f32.ceil(k.width(mut v, text, face) / k.scale)
+}
+
+pub fn ctl_icon(k: Kit, mut v: ui.View<SettingsMsg>, key: str, glyph: Glyph, x: f32, y: f32, size: f32, color: ui.Color) {
+    k.icon(mut v, key, glyph, k.u(x), k.u(y), size, color)
+}
+
+pub fn ctl_hover(k: Kit, ground: ui.Color) -> ui.Color { ui.Color.over_srgb(ground, k.text, 0.07) }
+
+pub fn ctl_selected(k: Kit, ground: ui.Color) -> ui.Color { ui.Color.over_srgb(ground, k.text, 0.12) }
+
+pub fn ctl_line(k: Kit) -> ui.Color { ui.Color.over_srgb(k.canvas, k.text, 0.06) }
+
+pub fn ctl_fade(ground: ui.Color, ink: ui.Color, disabled: bool) -> ui.Color {
+    if disabled { ui.Color.over_srgb(ground, ink, 0.45) } else { ink }
+}
+
+pub fn ctl_hit(mut v: ui.View<SettingsMsg>, act: SettingsAct) -> bool {
+    v.on_click(SettingsMsg.Press { act: act })
+    let id = v.scope_id()
+    v.hover_within(id)
+}
+
+pub fn ctl_ring(k: Kit, mut v: ui.View<SettingsMsg>, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+    ctl_box(k, mut v, x - 3.5, y - 3.5, w + 7.0, h + 7.0, ui.Color.clear(), k.focus, 1.5, radius + 3.5)
+}
+
+pub fn ctl_focus(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+    if !s.ring || s.focus != act { return }
+    ctl_ring(k, mut v, x, y, w, h, radius)
+}
+
+pub fn ctl_button_width(k: Kit, mut v: ui.View<SettingsMsg>, label: str, kind: ButtonKind) -> f32 {
+    let pad: f32 = if kind is .Primary { 32.0 } else { 24.0 }
+    ctl_width(k, mut v, label, .Name) + pad
+}
+
+pub fn ctl_button(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, x: f32, y: f32, w: f32, kind: ButtonKind, disabled: bool, ground: ui.Color) {
+    let h: f32 = if kind is .Primary { 32.0 } else { 28.0 }
+    ctl_focus(s, k, mut v, act, x, y, w, h, 6.0)
+    ctl_place(k, mut v, "$act", x, y, w, h, ui.Style {}) { mut v =>
+        let hovered = if disabled { false } else { ctl_hit(mut v, act) }
+        match kind {
+            .Primary => {
+                let fill = if hovered { ui.Color.over_srgb(k.accent, k.background, 0.14) } else { k.accent }
+                ctl_fill(k, mut v, 0.0, 0.0, w, h, ctl_fade(ground, fill, disabled), 6.0)
+                ctl_text(k, mut v, label, .Name, ctl_fade(ground, k.accent_contrast, disabled), 0.0, (h - 20.0) / 2.0, w, .Center)
+            },
+            .Quiet | .Danger => {
+                let fill = if hovered { ctl_hover(k, k.control) } else { k.control }
+                ctl_box(k, mut v, 0.0, 0.0, w, h, ctl_fade(ground, fill, disabled), ctl_fade(ground, k.control_edge, disabled), 1.0, 6.0)
+                let ink = if kind is .Danger { k.readable(k.danger, fill) } else { k.text }
+                ctl_text(k, mut v, label, .Name, ctl_fade(ground, ink, disabled), 0.0, (h - 20.0) / 2.0, w, .Center)
+            },
+        }
+        v.describe_label(label)
+    }
+}
+
+pub fn ctl_button_right(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, right: f32, y: f32, kind: ButtonKind, disabled: bool, ground: ui.Color) -> f32 {
+    let w = ctl_button_width(k, mut v, label, kind)
+    ctl_button(s, k, mut v, act, label, right - w, y, w, kind, disabled, ground)
+    right - w
+}
+
+pub fn ctl_confirm(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, yes: str, right: f32, y: f32, ground: ui.Color) -> f32 {
+    let left = ctl_button_right(s, k, mut v, .No, "Keep", right, y, .Quiet, false, ground)
+    ctl_button_right(s, k, mut v, .Yes, yes, left - 8.0, y, .Danger, false, ground)
+}
+
+pub fn ctl_icon_button(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, glyph: Glyph, label: str, x: f32, y: f32, mirrored: bool) {
+    ctl_focus(s, k, mut v, act, x, y, 28.0, 28.0, 6.0)
+    ctl_place(k, mut v, "$act", x, y, 28.0, 28.0, ui.Style {}) { mut v =>
+        let hovered = ctl_hit(mut v, act)
+        if hovered { ctl_fill(k, mut v, 0.0, 0.0, 28.0, 28.0, ctl_hover(k, k.popover), 6.0) }
+        if mirrored {
+            let ink = k.text
+            ctl_place(k, mut v, "back", 6.0, 6.0, 16.0, 16.0, ui.Style {}) { mut v =>
+                let size = k.u(16.0)
+                let pen = ui.canvas.StrokeStyle { width: k.u(1.5), ink: ink, caps: ui.CAP_ROUND }
+                let unit = size / 16.0
+                v.canvas_static("glyph", ui.Size { w: size, h: size }) { mut c =>
+                    c.line(ui.canvas.Pt.new(9.5 * unit, 4.5 * unit), ui.canvas.Pt.new(6.0 * unit, 8.0 * unit), pen)
+                    c.line(ui.canvas.Pt.new(6.0 * unit, 8.0 * unit), ui.canvas.Pt.new(9.5 * unit, 11.5 * unit), pen)
+                }
+            }
+        } else {
+            ctl_icon(k, mut v, "glyph", glyph, 6.0, 6.0, 16.0, k.text)
+        }
+        v.describe_label(label)
+    }
+}
+
+priv fn ctl_switch(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, on: bool, x: f32, y: f32, disabled: bool, ground: ui.Color) {
+    ctl_focus(s, k, mut v, act, x, y, 36.0, 20.0, 10.0)
+    ctl_place(k, mut v, "$act", x - 4.0, y - 4.0, 44.0, 28.0, ui.Style {}) { mut v =>
+        if !disabled { let _ = ctl_hit(mut v, act) }
+        if on {
+            ctl_fill(k, mut v, 4.0, 4.0, 36.0, 20.0, ctl_fade(ground, k.accent, disabled), 10.0)
+            ctl_fill(k, mut v, 22.0, 6.0, 16.0, 16.0, ctl_fade(ground, k.accent_contrast, disabled), 8.0)
+        } else {
+            let quiet = ctl_fade(ground, k.text_quiet, disabled)
+            ctl_box(k, mut v, 4.0, 4.0, 36.0, 20.0, ui.Color.clear(), quiet, 1.5, 10.0)
+            ctl_fill(k, mut v, 8.0, 8.0, 12.0, 12.0, quiet, 6.0)
+        }
+        v.describe_label(label)
+        v.describe_switch(on)
+    }
+}
+
+pub fn ctl_segments_width(k: Kit, mut v: ui.View<SettingsMsg>, labels: [str]) -> f32 {
+    let each: f32 = 0.0
+    for i in 0..labels.len { each = std.f32.max(each, ctl_width(k, mut v, labels[i], .Name) + 24.0) }
+    each * labels.len.to_f32() + 4.0
+}
+
+pub fn ctl_segments(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, labels: [str], chosen: u64, x: f32, y: f32, w: f32, ground: ui.Color) {
+    ctl_focus(s, k, mut v, act, x, y, w, 28.0, 6.0)
+    ctl_box(k, mut v, x, y, w, 28.0, k.control, k.control_edge, 1.0, 6.0)
+    let each = (w - 4.0) / labels.len.to_f32()
+    for i in 0..labels.len {
+        let selected = i == chosen
+        let label = labels[i].clone()
+        ctl_place(k, mut v, "$act-$i", x + 2.0 + each * i.to_f32(), y + 2.0, each, 24.0, ui.Style {}) { mut v =>
+            v.on_click(SettingsMsg.Segment { act: act, at: i })
+            let id = v.scope_id()
+            let hovered = v.hover_within(id)
+            if selected { ctl_fill(k, mut v, 0.0, 0.0, each, 24.0, ctl_selected(k, k.control), 4.0) }
+            let face: Face = if selected { .Name } else { .Body }
+            let ink = if selected || hovered { k.text } else { k.text_quiet }
+            ctl_text(k, mut v, label, face, ink, 0.0, 2.0, each, .Center)
+            v.describe_label(label)
+            v.describe_radio(selected)
+        }
+    }
+}
+
+pub fn ctl_slider(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, part: f32, shown: str, right: f32, y: f32) {
+    let box_x = right - 56.0
+    let track = box_x - 16.0 - 240.0
+    let at = std.f32.clamp(part, 0.0, 1.0)
+    ctl_focus(s, k, mut v, act, track - 8.0, y, 256.0, 28.0, 6.0)
+    ctl_place(k, mut v, "$act", track - 8.0, y, 256.0, 28.0, ui.Style {}) { mut v =>
+        v.on_drag({ event =>
+            let rx = std.f32.clamp((event.x - event.rect.x - event.rect.w / 32.0) / (event.rect.w * 15.0 / 16.0), 0.0, 1.0)
+            match event.kind {
+                .Start | .Move => .Some(SettingsMsg.Slide { part: rx, done: false }),
+                .End | .Cancel => .Some(SettingsMsg.Slide { part: rx, done: true }),
+            }
+        })
+        ctl_fill(k, mut v, 8.0, 12.0, 240.0, 4.0, k.control_edge, 2.0)
+        ctl_fill(k, mut v, 8.0, 12.0, 240.0 * at, 4.0, k.accent, 2.0)
+        ctl_fill(k, mut v, 240.0 * at, 6.0, 16.0, 16.0, k.accent, 8.0)
+        v.describe_label("$label, $shown")
+        v.describe_range(at, 0.0, 1.0, true, true)
+    }
+    ctl_box(k, mut v, box_x, y, 56.0, 28.0, k.control, k.control_edge, 1.0, 6.0)
+    ctl_text(k, mut v, shown, .Body, k.text, box_x, y + 4.0, 48.0, .Right)
+}
+
+pub fn ctl_field(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, field: ui.TextField, placeholder: str, x: f32, y: f32, w: f32) {
+    let focused = s.focus == act
+    let edge = if focused { k.focus } else { k.control_edge }
+    let width: f32 = if focused { 1.5 } else { 1.0 }
+    ctl_box(k, mut v, x, y, w, 28.0, k.control, edge, width, 6.0)
+    let empty = field.value.is_empty()
+    ctl_place(k, mut v, "$act", x + 8.0, y, w - 16.0, 28.0, ui.Style {}) { mut v =>
+        let clear = ui.Color.clear()
+        let ink = if empty { k.placeholder } else { k.text }
+        let style = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), color: .Some(ink), caret_ink: .Some(k.text) })
+        v.text_field("input", placeholder, field, ui.FieldSpec { w: ui.Sizing.Fixed { pt: k.u(w - 16.0) }, h: ui.Sizing.Fixed { pt: k.u(28.0) }, font: .Some(k.font(.Body)), style: style }) { move change =>
+            SettingsMsg.Typed { act: act, change: move change }
+        }
+        v.on_input_masked(ui.InputMask.focus_change()) { move event =>
+            match event.kind {
+                .Focus => .Send(SettingsMsg.FieldFocus { act: act }),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+pub fn ctl_drop(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, x: f32, y: f32, w: f32, ground: ui.Color) {
+    ctl_focus(s, k, mut v, act, x, y, w, 28.0, 6.0)
+    ctl_place(k, mut v, "$act", x, y, w, 28.0, ui.Style {}) { mut v =>
+        let hovered = ctl_hit(mut v, act)
+        let fill = if hovered { ctl_hover(k, k.control) } else { k.control }
+        ctl_box(k, mut v, 0.0, 0.0, w, 28.0, fill, k.control_edge, 1.0, 6.0)
+        ctl_text(k, mut v, label, .Body, k.text, 10.0, 4.0, w - 36.0, .Left)
+        ctl_icon(k, mut v, "chevron", .ChevronDown, w - 24.0, 7.0, 14.0, k.text_quiet)
+        v.describe_label(label)
+    }
+}
+
+pub fn ctl_popover(k: Kit, mut v: ui.View<SettingsMsg>, key: str, x: f32, y: f32, w: f32, h: f32, body: (mut ui.View<SettingsMsg>) -> ()) {
+    let shape = ui.Style {
+        overlay: true
+        radius: k.u(10.0)
+        bg: .Some(k.popover)
+        border_w: k.u(1.0)
+        border: .Some(k.control_edge)
+        shadow_blur: k.u(24.0)
+        shadow_dy: k.u(8.0)
+        shadow_alpha: if k.dark { 0.45 } else { 0.16 }
+    }
+    ctl_place(k, mut v, key, x, y, w, h, shape, body)
+}
+
+pub fn ctl_menu(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, key: str, labels: [str], chosen: u64, first: (u64) -> SettingsAct, x: f32, y: f32, w: f32) {
+    let h = 28.0 * labels.len.to_f32() + 8.0
+    ctl_popover(k, mut v, key, x, y, w, h) { mut v =>
+        for i in 0..labels.len {
+            let act = first(i)
+            let label = labels[i].clone()
+            let top = 4.0 + 28.0 * i.to_f32()
+            ctl_place(k, mut v, "item$i", 4.0, top, w - 8.0, 28.0, ui.Style {}) { mut v =>
+                let hovered = ctl_hit(mut v, act)
+                if hovered || s.focus == act { ctl_fill(k, mut v, 0.0, 0.0, w - 8.0, 28.0, ctl_selected(k, k.popover), 6.0) }
+                ctl_text(k, mut v, label, .Body, k.text, 8.0, 4.0, w - 48.0, .Left)
+                if i == chosen { ctl_icon(k, mut v, "check", .Check, w - 32.0, 7.0, 14.0, k.text) }
+                v.describe_label(label)
+            }
+        }
+    }
+}
+
+pub fn ctl_title(k: Kit, mut v: ui.View<SettingsMsg>, title: str) {
+    ctl_text(k, mut v, title, .Title, k.text, 0.0, 20.0, 672.0, .Left)
+}
+
+pub fn ctl_group(k: Kit, mut v: ui.View<SettingsMsg>, y: f32, title: str) -> f32 {
+    ctl_text(k, mut v, title, .Strong, k.text, 0.0, y + 16.0, 672.0, .Left)
+    y + 44.0
+}
+
+pub fn ctl_row(k: Kit, mut v: ui.View<SettingsMsg>, y: f32, label: str, description: str, text_width: f32) -> f32 {
+    let tall: f32 = if description.is_empty() { 40.0 } else { 52.0 }
+    ctl_text(k, mut v, label, .Body, k.text, 0.0, y + (if description.is_empty() { 10.0 } else { 8.0 }), text_width, .Left)
+    if !description.is_empty() { ctl_text(k, mut v, description, .Meta, k.text_quiet, 0.0, y + 28.0, text_width, .Left) }
+    ctl_fill(k, mut v, 0.0, y + tall - 1.0, 672.0, 1.0, ctl_line(k), 0.0)
+    y + tall
+}
+
+pub fn ctl_caps(k: Kit, mut v: ui.View<SettingsMsg>, keys: str, right: f32, y: f32) -> f32 {
+    let names: Vec<str> = []
+    for name in keys.split("+") { names.push(name.clone()) }
+    let x = right
+    for i in 0..names.len() {
+        let name = names[names.len() - 1u64 - i].clone()
+        let w = std.f32.max(28.0, ctl_width(k, mut v, name, .MetaStrong) + 16.0)
+        x -= w
+        ctl_box(k, mut v, x, y, w, 28.0, k.control, k.control_edge, 1.0, 6.0)
+        ctl_text(k, mut v, name, .MetaStrong, k.text, x, y + 6.0, w, .Center)
+        x -= 4.0
+    }
+    x + 4.0
+}

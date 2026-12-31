@@ -1,0 +1,191 @@
+namespace shunt.tray_app
+
+const APP_NAME: str = "shunt"
+const TITLE: str = "Shunt"
+const WAIT_NS: u64 = 2_000_000_000
+const SMALL: u32 = 22
+const LARGE: u32 = 44
+const SAMPLES: u64 = 4
+const OPEN_ID: i32 = 1
+const PAUSE_ID: i32 = 2
+const QUARTER_ID: i32 = 3
+const HOUR_ID: i32 = 4
+const UNTIL_ID: i32 = 5
+const RESUME_ID: i32 = 6
+const SEPARATOR_ID: i32 = 7
+const SETTINGS_ID: i32 = 8
+const QUIT_ID: i32 = 9
+
+@derive(std.Eq, Copy, std.Show)
+pub struct Mood {
+    pub paused: bool = false
+    pub agents_see_all: bool = false
+    pub no_clipboard: bool = false
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Choice {
+    Open
+    Pause { minutes: Option<u32> }
+    Resume
+    Settings
+    Quit
+}
+
+pub linear struct Tray {
+    inner: blib_linux_desk.tray.Tray
+    mood: Mood
+}
+
+pub fn words(mood: Mood) -> str {
+    let out = ""
+    if mood.agents_see_all { out.push("Agents can read every clip, passwords too. ") }
+    if mood.no_clipboard { out.push("No clipboard. ") }
+    if mood.paused { out.push("Paused. ") }
+    if out.len == 0 { out.push("Keeping your clips") }
+    out.trim().clone()
+}
+
+fn inside_drop(x: f64, y: f64) -> bool {
+    let dx = x - 0.5
+    let dy = y - 0.63
+    if dx * dx + dy * dy <= 0.09 { return true }
+    if y < 0.08 || y > 0.63 - 0.15 + 0.001 { return false }
+    let half = 0.26 * (y - 0.08) / 0.4
+    dx <= half && dx >= -half
+}
+
+fn paused_cut(x: f64, y: f64) -> bool {
+    y > 0.5 && y < 0.78 && ((x > 0.38 && x < 0.46) || (x > 0.54 && x < 0.62))
+}
+
+fn slash(x: f64, y: f64) -> bool {
+    let off = x + y - 1.0
+    off > -0.06 && off < 0.06
+}
+
+fn badge(x: f64, y: f64) -> u8 {
+    let dx = x - 0.76
+    let dy = y - 0.24
+    let far = dx * dx + dy * dy
+    if far <= 0.052 { 2u8 } else if far <= 0.085 { 1u8 } else { 0u8 }
+}
+
+pub fn icon(mood: Mood, side: u32) -> blib_linux_desk.tray.Icon {
+    let argb: Vec<u8> = []
+    let total = SAMPLES * SAMPLES
+    for row in 0..side.to_u64() {
+        for column in 0..side.to_u64() {
+            let ink: u64 = 0
+            let danger: u64 = 0
+            for a in 0..SAMPLES {
+                for b in 0..SAMPLES {
+                    let x = (column.to_f64() + (a.to_f64() + 0.5) / SAMPLES.to_f64()) / side.to_f64()
+                    let y = (row.to_f64() + (b.to_f64() + 0.5) / SAMPLES.to_f64()) / side.to_f64()
+                    let mark: u8 = if mood.agents_see_all { badge(x, y) } else { 0u8 }
+                    if mark == 2 {
+                        danger += 1
+                        continue
+                    }
+                    if mark == 1 { continue }
+                    let on = if mood.no_clipboard { inside_drop(x, y) != slash(x, y) } else { inside_drop(x, y) }
+                    if on && !(mood.paused && paused_cut(x, y)) { ink += 1 }
+                }
+            }
+            let full: u64 = if mood.no_clipboard { 130 } else { 255 }
+            let covered = ink + danger
+            if covered == 0 {
+                for _ in 0..4u64 { argb.push(0) }
+                continue
+            }
+            let alpha = (ink * full + danger * 255) / total
+            argb.push(alpha.to_u8())
+            argb.push(((ink * 242 + danger * 224) / covered).to_u8())
+            argb.push(((ink * 242 + danger * 52) / covered).to_u8())
+            argb.push(((ink * 242 + danger * 52) / covered).to_u8())
+        }
+    }
+    blib_linux_desk.tray.Icon { side, argb }
+}
+
+fn menu(mood: Mood) -> Vec<blib_linux_desk.tray.Item> {
+    let out: Vec<blib_linux_desk.tray.Item> = [blib_linux_desk.tray.Item { id: OPEN_ID, label: "Open Shunt" }]
+    if mood.paused {
+        out.push(blib_linux_desk.tray.Item { id: RESUME_ID, label: "Resume" })
+    } else {
+        out.push(blib_linux_desk.tray.Item {
+            id: PAUSE_ID
+            label: "Pause"
+            children: [
+                blib_linux_desk.tray.Entry { id: QUARTER_ID, label: "15 minutes" },
+                blib_linux_desk.tray.Entry { id: HOUR_ID, label: "1 hour" },
+                blib_linux_desk.tray.Entry { id: UNTIL_ID, label: "Until I resume" },
+            ]
+        })
+    }
+    out.push(blib_linux_desk.tray.Item { id: SETTINGS_ID, label: "Settings" })
+    out.push(blib_linux_desk.tray.Item { id: SEPARATOR_ID, separator: true })
+    out.push(blib_linux_desk.tray.Item { id: QUIT_ID, label: "Quit" })
+    out
+}
+
+pub fn face(mood: Mood) -> blib_linux_desk.tray.Face {
+    blib_linux_desk.tray.Face {
+        name: APP_NAME
+        title: TITLE
+        state: words(mood)
+        attention: mood.agents_see_all
+        activate: OPEN_ID
+        icons: [icon(mood, SMALL), icon(mood, LARGE)]
+        menu: menu(mood)
+    }
+}
+
+pub fn choice(id: i32) -> Option<Choice> {
+    if id == OPEN_ID { .Some(.Open) }
+    else if id == QUARTER_ID { .Some(.Pause { minutes: .Some(15u32) }) }
+    else if id == HOUR_ID { .Some(.Pause { minutes: .Some(60u32) }) }
+    else if id == UNTIL_ID { .Some(.Pause { minutes: .None }) }
+    else if id == RESUME_ID { .Some(.Resume) }
+    else if id == SETTINGS_ID { .Some(.Settings) }
+    else if id == QUIT_ID { .Some(.Quit) }
+    else { .None }
+}
+
+pub fn show(env: std.sys.EnvMap, mood: Mood) -> Tray needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+    let shown = try blib_linux_desk.tray.show(shunt.linux.bus_address(env), face(mood), WAIT_NS)
+    match move shown {
+        .Ok(inner) => Tray { inner: move inner, mood }
+        .Err(e) => fail shunt.linux.from_desk(e)
+    }
+}
+
+pub fn Tray.set(mut t: Tray, mood: Mood) needs { std.sys.Net, std.sys.Poll } fails { shunt.Trouble } {
+    if t.mood == mood { return }
+    let changed: Result<(), blib_linux_desk.Trouble> = try t.inner.change(face(mood))
+    if changed is .Err(e) { fail shunt.linux.from_desk(e) }
+    t.mood = mood
+}
+
+pub fn Tray.turn(mut t: Tray) -> Vec<Choice> needs { std.sys.Net, std.sys.Poll, std.sys.Process } fails { shunt.Trouble } {
+    let heard: Result<Vec<i32>, blib_linux_desk.Trouble> = try t.inner.turn()
+    let out: Vec<Choice> = []
+    match heard {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(ids) => {
+            for id in ids {
+                if choice(id) is .Some(chosen) { out.push(chosen) }
+            }
+        }
+    }
+    out
+}
+
+pub fn Tray.hosted(t: Tray) -> bool { t.inner.hosted() }
+
+pub fn Tray.wake_fd(t: Tray) -> i32 { t.inner.wake_fd() }
+
+pub fn Tray.end(move t: Tray) needs { std.sys.Net } {
+    let Tray { inner, .. } = move t
+    inner.close()
+}

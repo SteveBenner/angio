@@ -1,0 +1,138 @@
+namespace shunt.window
+
+pub const READER_DIALOG_WIDE: f32 = 480.0
+pub const READER_DIALOG_TALL: f32 = 268.0
+pub const READER_LOOK_MS: i64 = 2_000
+
+pub fn reader_due(facts: shunt.desk.Facts) -> bool {
+    !facts.can_read_images && facts.reader.step == .Missing && facts.settings.read_images && !facts.settings.reader_asked
+}
+
+priv fn reader_of(s: SettingsState) -> shunt.desk.Reader {
+    if s.facts is .Some(facts) { facts.reader.clone() } else { shunt.desk.Reader {} }
+}
+
+priv fn reader_main(s: SettingsState) -> SettingsAct {
+    let now = reader_of(s)
+    match now.step {
+        .Ready => .ReaderClose,
+        .Installing => .ReaderClose,
+        .Missing | .Failed => if now.can_install { SettingsAct.ReaderInstall } else if now.command.is_empty() { SettingsAct.ReaderClose } else { SettingsAct.ReaderCopy },
+    }
+}
+
+pub fn reader_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
+    let now = reader_of(s)
+    let waits = now.step == .Missing || now.step == .Failed
+    if waits && !now.command.is_empty() { out.push(.ReaderCopy) }
+    out.push(.ReaderClose)
+    if waits && now.can_install { out.push(.ReaderInstall) }
+}
+
+pub fn reader_open(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.reader { return }
+    s.reader = true
+    s.reader_copied = false
+    s.popup = .Closed
+    s.recording = false
+    s.reader_stamp += 1u64
+    cmds.after(std.time.millis(READER_LOOK_MS), SettingsMsg.ReaderLook { stamp: s.reader_stamp })
+    let _ = settings_send(mut s, .ReaderAsked)
+    settings_focus_to(mut s, reader_main(s), mut cmds)
+}
+
+pub fn reader_heard(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.reader_wanted {
+        s.reader_wanted = false
+        reader_open(mut s, mut cmds)
+        return
+    }
+    if !s.reader { return }
+    let stops: Vec<SettingsAct> = []
+    reader_stops(s, mut stops)
+    if !std.Vec.contains(stops, s.focus) { settings_focus_to(mut s, reader_main(s), mut cmds) }
+}
+
+pub fn reader_look(mut s: SettingsState, stamp: u64, mut cmds: ui.Cmds<SettingsMsg>) {
+    if !s.reader || stamp != s.reader_stamp { return }
+    let step = reader_of(s).step
+    if step == .Ready { return }
+    if step != .Installing { let _ = settings_send(mut s, .LookForReader) }
+    cmds.after(std.time.millis(READER_LOOK_MS), SettingsMsg.ReaderLook { stamp: stamp })
+}
+
+pub fn reader_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
+    match act {
+        .ReaderSetup => reader_open(mut s, mut cmds),
+        .ReaderCopy => {
+            let _ = settings_send(mut s, .CopySecret { text: reader_of(s).command })
+            s.reader_copied = true
+        }
+        .ReaderInstall => {
+            let _ = settings_send(mut s, .InstallReader)
+        }
+        .ReaderClose => {
+            s.reader = false
+            if s.reader_alone || s.first {
+                s.closed = true
+            } else {
+                settings_focus_to(mut s, .Nav { at: settings_page_index(s.page) }, mut cmds)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn reader_words(now: shunt.desk.Reader) -> str {
+    match now.step {
+        .Ready => "Tesseract is installed. Shunt now reads the pictures in your history too, and you find them by their words.",
+        .Installing => "Installing Tesseract. Your system asks for your password first. You can hide this and go on working.",
+        .Failed => now.why.clone(),
+        .Missing => if now.can_install {
+            "Shunt can find screenshots and photos by the words in them. For that, this computer needs Tesseract, a free program of about 22 MB. The reading happens here, not on a server."
+        } else {
+            "Shunt can find screenshots and photos by the words in them. For that, this computer needs Tesseract, a free program. Install it, and Shunt notices by itself."
+        },
+    }
+}
+
+pub fn draw_reader_dialog(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, wide: f32, tall: f32) {
+    let now = reader_of(s)
+    let waits = now.step == .Missing || now.step == .Failed
+    let scrim = ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if k.dark { 0.6 } else { 0.35 })) }
+    ctl_place(k, mut v, "scrim", 0.0, 0.0, wide, tall, scrim) { mut v =>
+        view_keys(s, mut v)
+        let box = ui.Style {
+            radius: k.u(12.0)
+            bg: .Some(k.popover)
+            border_w: k.u(1.0)
+            border: .Some(k.control_edge)
+            shadow_blur: k.u(32.0)
+            shadow_dy: k.u(12.0)
+            shadow_alpha: if k.dark { 0.45 } else { 0.18 }
+        }
+        ctl_place(k, mut v, "dialog", (wide - READER_DIALOG_WIDE) / 2.0, (tall - READER_DIALOG_TALL) / 2.0, READER_DIALOG_WIDE, READER_DIALOG_TALL, box) { mut v =>
+            let glyph: Glyph = if now.step == .Ready { .Check } else if now.step == .Failed { .Warn } else { .Picture }
+            let ink = if now.step == .Ready { k.ok } else if now.step == .Failed { k.warn } else { k.text_quiet }
+            ctl_icon(k, mut v, "sign", glyph, 24.0, 26.0, 20.0, ink)
+            ctl_text(k, mut v, "Read text in images", .Title, k.text, 52.0, 22.0, 404.0, .Left)
+            let _ = ctl_lines(k, mut v, reader_words(now), .Body, k.text, 24.0, 62.0, 432.0, 4u64)
+            if waits && !now.command.is_empty() {
+                ctl_text(k, mut v, if now.can_install { "Or run this in a terminal" } else { "Run this in a terminal" }, .Meta, k.text_quiet, 24.0, 140.0, 432.0, .Left)
+                ctl_box(k, mut v, 24.0, 160.0, 432.0, 36.0, k.control, k.control_edge, 1.0, 6.0)
+                ctl_text(k, mut v, now.command, .Code, k.text, 36.0, 169.0, 320.0, .Left)
+                let _ = ctl_button_right(s, k, mut v, .ReaderCopy, if s.reader_copied { "Copied" } else { "Copy" }, 452.0, 164.0, .Quiet, false, k.control)
+            }
+            if waits && now.can_install {
+                let label: str = if now.step == .Failed { "Try again" } else { "Install" }
+                let across = ctl_button_width(k, mut v, label, .Primary)
+                ctl_button(s, k, mut v, .ReaderInstall, label, 456.0 - across, 216.0, across, .Primary, false, k.popover)
+                let _ = ctl_button_right(s, k, mut v, .ReaderClose, "Not now", 448.0 - across, 218.0, .Quiet, false, k.popover)
+            } else {
+                let label: str = if now.step == .Ready { "Done" } else if now.step == .Installing { "Hide" } else { "Close" }
+                let kind: ButtonKind = if now.step == .Ready { .Primary } else { .Quiet }
+                let _ = ctl_button_right(s, k, mut v, .ReaderClose, label, 456.0, 218.0, kind, false, k.popover)
+            }
+        }
+    }
+}

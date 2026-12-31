@@ -1,0 +1,849 @@
+namespace shunt
+
+pub const LINK_PER_MINUTE: u64 = 300
+pub const LINK_AT_ONCE: u64 = 2
+pub const LINK_TRIES: u64 = 3
+pub const LINK_BREAK_AFTER: u64 = 5
+pub const LINK_REST_NS: u64 = 30_000_000_000
+pub const LINK_MINUTE_NS: u64 = 60_000_000_000
+pub const LINK_QUEUE_NS: u64 = 120_000_000_000
+pub const LINK_BODY_MAX: u64 = 4_194_304
+pub const LINK_CHUNK_MAX: u64 = 4_195_328
+pub const LINK_REPLY_MAX: u64 = 8_388_608
+pub const LINK_RECORDS_MAX: u64 = 256
+pub const LINK_CHUNKS: u64 = 16
+pub const LINK_NEEDS_MAX: u64 = 255
+pub const LINK_WANTS_MAX: u64 = 4096
+pub const LINK_GROUP_MAX: u64 = 256
+const LINK_AWAY: u8 = 128
+const LINK_NEWS_SIGN: u32 = 4_294_967_295
+
+pub struct LinkState {
+    pub off: bool = false
+    pub stamps: Vec<u64> = []
+    pub at: u64 = 0
+    pub busy: u64 = 0
+    pub failures: u64 = 0
+    pub rest_until: u64 = 0
+    pub held_back: u64 = 0
+}
+
+pub struct LinkConfig {
+    pub address: str
+    pub token: str
+    pub folder: str
+}
+
+@derive(std.Json)
+pub struct LinkVault {
+    pub vault: str
+    pub device: str
+    pub token: str
+}
+
+@derive(std.Json)
+pub struct LinkLacking {
+    pub absent: Vec<str>
+}
+
+@derive(std.Json)
+pub struct LinkMade {
+    pub id: str
+}
+
+@derive(std.Json)
+pub struct LinkDevice {
+    pub id: str
+    pub made_by: str
+    pub seen_ms: i64
+    pub this_one: bool
+}
+
+@derive(std.Json)
+pub struct LinkDevices {
+    pub devices: Vec<LinkDevice>
+}
+
+pub struct LinkInvitation {
+    pub code: str
+    pub line: str
+    pub device: str
+}
+
+pub struct LinkShare {
+    pub vault: str
+    pub inviter: str
+    pub inviter_device: str
+    pub first_epoch: u64
+    pub keys: Vec<Vec<u8>>
+    pub devices: Vec<PairPeer>
+    pub removed: Vec<str>
+}
+
+pub struct LinkJoined {
+    pub invite: PairInvite
+    pub own: DeviceKeys
+    pub pinned: Vec<Pinned>
+}
+
+@derive(std.Json)
+pub struct LinkRemoved {
+    pub made: Vec<str>
+}
+
+pub const LINK_BUSY_TRIES: u64 = 60
+pub const LINK_ANSWER_STEP_MS: i64 = 2000
+const LINK_GLANCE_NS: u64 = 1_000_000
+const LINK_EAGER_NS: u64 = 500_000_000
+const LINK_EAGER_MS: i64 = 20
+const LINK_PATIENT_MS: i64 = 200
+const LINK_QUIET_NS: u64 = 10_000_000_000
+const LINK_QUIET_MS: i64 = 500
+
+struct LinkAsk {
+    method: str
+    path: str
+    headers: Vec<str> = []
+    body: Vec<u8> = []
+    has_body: bool = false
+    seconds: u64 = 60
+    patient: bool = false
+    repeat: bool = true
+}
+
+struct LinkAnswer {
+    status: u64
+    wait_s: u64
+    exit: u8
+    tries: u64
+    body: Vec<u8>
+}
+
+struct LinkHeard {
+    out: std.bytes.Bytes
+    note: std.bytes.Bytes
+    over: bool
+}
+
+pub fn link_state() -> std.sync.Shared<std.sync.Mutex<LinkState>> {
+    std.sync.Shared.new_mutex<LinkState>(LinkState {})
+}
+
+pub fn link_switch(state: std.sync.Shared<std.sync.Mutex<LinkState>>, off: bool) {
+    state.with_mutex({ mut s => s.off = off })
+}
+
+priv fn link_refused(why: str) -> Trouble {
+    .Refused { why: why.clone() }
+}
+
+priv fn link_plain(text: str, extra: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let letter = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if letter { continue }
+        let found = false
+        for j in 0..extra.len() {
+            if extra.byte(j) == c { found = true }
+        }
+        if !found { return false }
+    }
+    true
+}
+
+priv fn link_octet(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 3 || (text.len() > 1 && text.starts_with("0")) { return .None }
+    for i in 0..text.len() {
+        if text.byte(i) < 48 || text.byte(i) > 57 { return .None }
+    }
+    let n = std.num.parse_u64(text) ?? 256
+    if n > 255 { return .None }
+    .Some(n)
+}
+
+priv fn link_private(host: str) -> bool {
+    if host == "localhost" { return true }
+    let parts = host.split(".")
+    if parts.len() != 4 { return false }
+    let numbers: Vec<u64> = []
+    for part in parts {
+        let .Some(n) = link_octet(part) else { return false }
+        numbers.push(n)
+    }
+    numbers[0] == 127 || numbers[0] == 10 || (numbers[0] == 192 && numbers[1] == 168)
+        || (numbers[0] == 172 && numbers[1] >= 16 && numbers[1] <= 31)
+}
+
+priv fn link_private_six(host: str) -> bool {
+    host == "::1" || ((host.starts_with("fc") || host.starts_with("fd")) && (host.find(":") ?? 0) == 4)
+}
+
+priv fn link_port(text: str) -> bool {
+    if text.is_empty() { return true }
+    if !text.starts_with(":") || text.len() > 6 { return false }
+    let n = std.num.parse_u64(text[1..text.len()]) ?? 0
+    n >= 1 && n <= 65535
+}
+
+pub fn link_address(text: str) -> str fails { Trouble } {
+    let address = text.trim().clone()
+    while address.ends_with("/") {
+        address = address[0..address.len() - 1].clone()
+    }
+    if address.len() > 512 { fail link_refused("the relay address is too long") }
+    let secure = address.starts_with("https://")
+    if !secure && !address.starts_with("http://") { fail link_refused("the relay address starts with https://") }
+    let skip: u64 = if secure { 8 } else { 7 }
+    let rest = address[skip..address.len()].clone()
+    let slash = rest.find("/") ?? rest.len()
+    let authority = rest[0..slash].clone()
+    let path = rest[slash..rest.len()].clone()
+    if !link_plain(path, "/._~-") { fail link_refused("the relay address holds a character it may not hold") }
+    let closing = authority.find("]") ?? authority.len()
+    if authority.starts_with("[") {
+        if closing == authority.len() || !link_plain(authority[1..closing], ":.") || !link_port(authority[closing + 1..authority.len()]) {
+            fail link_refused("the relay host is not valid")
+        }
+        if !secure && !link_private_six(authority[1..closing]) {
+            fail link_refused("plain http is allowed only for localhost and private addresses")
+        }
+        return address
+    }
+    let colon = authority.find(":") ?? authority.len()
+    if colon == 0 || !link_plain(authority[0..colon], ".-") || !link_port(authority[colon..authority.len()]) {
+        fail link_refused("the relay host is not valid")
+    }
+    if !secure && !link_private(authority[0..colon]) {
+        fail link_refused("plain http is allowed only for localhost and private addresses")
+    }
+    address
+}
+
+priv fn link_hex(text: str, low: u64, high: u64) -> bool {
+    text.len() >= low && text.len() <= high && std.enc.is_lower_hex(text)
+}
+
+priv fn link_park(folder: str, body: [u8]) -> str needs { std.sys.Fs, std.sys.Random } fails { Trouble } {
+    if !link_plain(folder, "/._~- ") { fail link_refused("the folder for relay files has an unusual name") }
+    let raw = pair_random(12)?
+    let mark = std.enc.hex_str(raw.view_of())
+    let path = "$folder/relay-$mark.tmp"
+    try { link_write(path, body)? } catch {
+        std.sys.IoError { .. } => fail .Broken { why: "a relay file could not be written" }
+    }
+    path
+}
+
+priv fn link_write(path: str, body: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, body)?
+}
+
+priv fn link_unpark(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return true }
+    try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn link_listen(mut child: std.sys.IoChild, config: str, limit_ns: u64, patient: bool) -> LinkHeard needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let heard = LinkHeard { out: std.bytes.Bytes.new(), note: std.bytes.Bytes.new(), over: false }
+    let began = std.sys.Clock.now()
+    let until = began + limit_ns
+    std.sys.IoChild.write_all(mut child, std.bytes.of_str(config).view_of())?
+    std.sys.IoChild.close_stdin(mut child)
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { fail std.sys.io(.TimedOut, "curl") }
+        let got: Result<u64, std.sys.IoError> = try std.sys.IoChild.read_stdout_within(mut child, mut heard.out, if patient { LINK_GLANCE_NS } else { until - now })
+        match got {
+            .Ok(n) => if n == 0 { break }
+            .Err(e) => {
+                if !patient || !(e.kind is .TimedOut) { fail e.clone() }
+                std.sys.Clock.sleep(std.time.millis(if now - began < LINK_EAGER_NS { LINK_EAGER_MS } else if now - began < LINK_QUIET_NS { LINK_PATIENT_MS } else { LINK_QUIET_MS }))
+            }
+        }
+        if heard.out.len() > LINK_REPLY_MAX {
+            heard.over = true
+            return heard
+        }
+    }
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= until { fail std.sys.io(.TimedOut, "curl") }
+        if std.sys.IoChild.read_stderr_within(mut child, mut heard.note, until - now)? == 0 { break }
+        if heard.note.len() > 4096 { break }
+    }
+    heard
+}
+
+priv fn link_curl(address: str, folder: str, ask: LinkAsk) -> LinkAnswer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let parked = if ask.has_body { link_park(folder, ask.body.view_of())? } else { "" }
+    defer { let _ = link_unpark(parked) }
+    let config = "url = \"$address${ask.path}\"\nrequest = \"${ask.method}\"\n"
+    for header in ask.headers {
+        config.push("header = \"$header\"\n")
+    }
+    if ask.has_body {
+        config.push("header = \"Content-Type: application/octet-stream\"\ndata-binary = \"@$parked\"\n")
+    }
+    let local = address.starts_with("http://")
+    let command = std.sys.command("/usr/bin/curl")
+    for word in ["--disable", "--silent", "--globoff", "--max-redirs", "0", "--connect-timeout", "10"] {
+        std.sys.arg(mut command, word)
+    }
+    std.sys.arg(mut command, "--proto")
+    std.sys.arg(mut command, if local { "=http" } else { "=https" })
+    if local {
+        std.sys.arg(mut command, "--noproxy")
+        std.sys.arg(mut command, "*")
+    }
+    std.sys.arg(mut command, "--max-time")
+    std.sys.arg(mut command, "${ask.seconds}")
+    std.sys.arg(mut command, "--max-filesize")
+    std.sys.arg(mut command, "$LINK_REPLY_MAX")
+    std.sys.arg(mut command, "--write-out")
+    std.sys.arg(mut command, "%{stderr}%{http_code} %header{retry-after}")
+    std.sys.arg(mut command, "--config")
+    std.sys.arg(mut command, "-")
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(command, options)? } catch {
+        std.sys.IoError { .. } => fail .Away { what: "curl could not be started" }
+    }
+    let heard: Option<LinkHeard> = try {
+        Option<LinkHeard>.Some(link_listen(mut child, config, (ask.seconds + 5) * 1_000_000_000, ask.patient)?)
+    } catch {
+        std.sys.IoError { .. } => Option<LinkHeard>.None
+    }
+    let .Some(said) = move heard else {
+        std.sys.IoChild.abort(move child)
+        fail .TimedOut { what: "relay" }
+    }
+    if said.over {
+        std.sys.IoChild.abort(move child)
+        fail .TooLarge { bytes: LINK_REPLY_MAX }
+    }
+    let exit: u8 = try {
+        match std.sys.IoChild.wait(move child)? {
+            .Code { code } => code,
+            .Signal { .. } => 255,
+            .Unknown => 255,
+        }
+    } catch {
+        std.sys.IoError { .. } => 255
+    }
+    let note = try { std.text.from_utf8_slice(said.note.view_of())? } catch {
+        std.Malformed { .. } => fail .Broken { why: "curl wrote an unreadable status" }
+    }
+    let words = note.trim().split(" ")
+    let status = if words.len() > 0 { std.num.parse_u64(words[0]) ?? 0 } else { 0 }
+    let wait_s = if words.len() > 1 { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+    let body = said.out.view_of().to_vec()
+    LinkAnswer { status, wait_s, exit, tries: 1, body }
+}
+
+priv fn link_enter(state: std.sync.Shared<std.sync.Mutex<LinkState>>) needs { std.sys.Clock } fails { Trouble } {
+    let started = std.sys.Clock.now()
+    loop {
+        let now = std.sys.Clock.now()
+        let verdict = state.with_mutex({ mut s =>
+            let out: u8 = 0
+            if s.off {
+                out = 1
+            } else if now < s.rest_until {
+                out = 2
+            } else if s.busy >= LINK_AT_ONCE {
+                out = 3
+            } else if s.stamps.len() < LINK_PER_MINUTE {
+                s.stamps.push(now)
+                s.busy += 1
+            } else if now - s.stamps[s.at] < LINK_MINUTE_NS {
+                out = 3
+            } else {
+                s.stamps[s.at] = now
+                s.at = (s.at + 1) % LINK_PER_MINUTE
+                s.busy += 1
+            }
+            out
+        })
+        if verdict == 0 { break }
+        if verdict == 1 { fail .Away { what: "the relay is switched off" } }
+        if verdict == 2 { fail .Away { what: "the relay rests after repeated failures" } }
+        if now - started > LINK_QUEUE_NS { fail .TimedOut { what: "waiting for a relay turn" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn link_leave_turn(state: std.sync.Shared<std.sync.Mutex<LinkState>>, failed: bool, now: u64) {
+    state.with_mutex({ mut s =>
+        if s.busy > 0 { s.busy -= 1 }
+        if failed {
+            s.failures += 1
+            if s.failures >= LINK_BREAK_AFTER { s.rest_until = now + LINK_REST_NS }
+        } else {
+            s.failures = 0
+        }
+    })
+}
+
+priv fn link_pause(attempt: u64) needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let steps = if attempt > 3 { 2 } else { attempt - 1 }
+    let ceiling: u64 = 500 << steps
+    let raw = pair_random(8)?
+    let n: u64 = 0
+    for b in raw {
+        n = (n << 8) | b.to_u64()
+    }
+    std.sys.Clock.sleep(std.time.millis((n % (ceiling + 1)).to_i64()))
+}
+
+priv fn link_call(address: str, folder: str, state: std.sync.Shared<std.sync.Mutex<LinkState>>, ask: LinkAsk) -> LinkAnswer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let attempt: u64 = 1
+    loop {
+        link_enter(state)?
+        let outcome = try link_curl(address, folder, ask)
+        let now = std.sys.Clock.now()
+        match move outcome {
+            .Err(trouble) => {
+                link_leave_turn(state, true, now)
+                if !ask.repeat || attempt >= LINK_TRIES { fail trouble }
+                link_pause(attempt)?
+            },
+            .Ok(answer) => {
+                let cut = answer.status >= 200 && answer.status < 300 && answer.exit != 0
+                let silent = answer.status < 200
+                let broken = silent || cut || (answer.status >= 500 && answer.status != 507)
+                link_leave_turn(state, broken, now)
+                let busy = answer.status == 429 && answer.wait_s <= 60
+                if answer.status == 429 { state.with_mutex({ mut s => s.held_back += 1 }) }
+                let limit = if busy && answer.wait_s <= 2 { LINK_BUSY_TRIES } else { LINK_TRIES }
+                if (broken || busy) && ask.repeat && attempt < limit {
+                    if busy { std.sys.Clock.sleep(std.time.millis((answer.wait_s * 1000).to_i64())) }
+                    link_pause(attempt)?
+                } else {
+                    if silent && answer.exit == 28 { fail .TimedOut { what: "relay" } }
+                    if silent || cut { fail .Away { what: "the relay did not answer (curl ${answer.exit})" } }
+                    answer.tries = attempt
+                    return answer
+                }
+            },
+        }
+        attempt += 1
+        continue
+    }
+}
+
+priv fn link_trouble(status: u64) -> Trouble {
+    if status == 401 { return .Refused { why: "the relay refuses the token (401)" } }
+    if status == 403 { return .Refused { why: "the relay refuses the setup code (403)" } }
+    if status == 404 { return .Missing { what: "the relay has nothing there (404)" } }
+    if status == 409 { return .Refused { why: "the relay says it is taken (409)" } }
+    if status == 413 { return .TooLarge { bytes: 0 } }
+    if status == 429 { return .Refused { why: "the relay says too many requests (429)" } }
+    if status == 507 { return .Refused { why: "the relay is full (507)" } }
+    .Away { what: "the relay answered $status" }
+}
+
+priv fn link_good(answer: LinkAnswer) fails { Trouble } {
+    if answer.status < 200 || answer.status >= 300 { fail link_trouble(answer.status) }
+}
+
+priv fn link_bearer(token: str) -> str fails { Trouble } {
+    if !link_hex(token, 64, 64) { fail link_refused("the stored relay token is not valid") }
+    "Authorization: Bearer $token"
+}
+
+priv fn link_number(body: [u8]) -> u64 fails { Trouble } {
+    try {
+        let text = std.text.from_utf8_slice(body)?
+        std.num.parse_u64(text)?
+    } catch {
+        std.Malformed { .. } => fail .Broken { why: "the relay answer is not a number" }
+        std.Overflow { .. } => fail .Broken { why: "the relay answer is not a number" }
+    }
+}
+
+priv fn link_decode<T: std.Json>(body: [u8]) -> T fails { Trouble } {
+    try { std.json.decode_bytes<T>(body)? } catch {
+        std.json.Bad { .. } => fail .Broken { why: "the relay answer is not readable" }
+    }
+}
+
+priv fn link_send(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, move ask: LinkAsk) -> LinkAnswer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let address = link_address(config.address)?
+    let full = move ask
+    full.headers.push(link_bearer(config.token)?)
+    link_call(address, config.folder, state, full)?
+}
+
+priv fn link_post_records(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, move body: Vec<u8>) -> Posted needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let answer = link_send(config, state, LinkAsk { method: "POST", path: "/v1/records", body, has_body: true, seconds: 120 })?
+    if answer.status == 409 { return Posted { absent: link_decode<LinkLacking>(answer.body.view_of())?.absent.clone() } }
+    link_good(answer)?
+    Posted { last: link_number(answer.body.view_of())? }
+}
+
+priv fn link_id(mut body: Vec<u8>, id: str) fails { Trouble } {
+    if !link_hex(id, 64, 64) { fail link_refused("a content id is not valid") }
+    let raw = try { std.enc.hex_decode_vec(id)? } catch {
+        std.Malformed { .. } => fail link_refused("a content id is not valid")
+    }
+    body.push_bytes(raw.view_of())
+}
+
+priv fn link_piece(mut body: Vec<u8>, one: Chunk) fails { Trouble } {
+    if one.at >= LINK_CHUNKS { fail link_refused("a chunk number is not valid") }
+    link_id(mut body, one.id)?
+    body.push(one.at.to_u8())
+}
+
+priv fn link_need(mut body: Vec<u8>, need: Need) fails { Trouble } {
+    if need.chunks == 0 || need.chunks > LINK_CHUNKS { fail link_refused("a content id is not valid") }
+    link_id(mut body, need.id)?
+    body.push(need.chunks.to_u8() | (if need.away { LINK_AWAY } else { 0u8 }))
+}
+
+priv fn link_ask_blobs(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, path: str, needs: [Need]) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    if needs.len() > LINK_WANTS_MAX { fail .TooLarge { bytes: needs.len() } }
+    let body: Vec<u8> = []
+    for need in needs { link_need(mut body, need)? }
+    let answer = link_send(config, state, LinkAsk { method: "POST", path: path.clone(), body, has_body: true })?
+    link_good(answer)?
+    link_decode<LinkLacking>(answer.body.view_of())?.absent.clone()
+}
+
+priv fn link_page(body: [u8]) -> RelayMail fails { Trouble } {
+    let reader = std.bytes.Reader.new(body)
+    let page = RelayMail {}
+    while !reader.is_empty() {
+        let .Some(length) = reader.u32_le() else { fail .Broken { why: "the relay answer is cut short" } }
+        if length == LINK_NEWS_SIGN {
+            let .Some(size) = reader.u32_le() else { fail .Broken { why: "the relay answer is cut short" } }
+            let .Some(text) = reader.take(size.to_u64()) else { fail .Broken { why: "the relay answer is cut short" } }
+            page.news = .Some(link_decode<News>(text)?)
+            continue
+        }
+        let .Some(data) = reader.take(length.to_u64()) else { fail .Broken { why: "the relay answer is cut short" } }
+        page.records.push(data.to_vec())
+    }
+    page
+}
+
+priv fn link_chunk_path(id: str, chunk: u64) -> str fails { Trouble } {
+    if !link_hex(id, 32, 128) || chunk >= LINK_CHUNKS { fail link_refused("the blob name is not valid") }
+    "/v1/blobs/$id/$chunk"
+}
+
+pub layer Relay.Curl(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>): Relay
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+{
+    fn present() -> bool {
+        !config.address.is_empty() && state.with_mutex({ mut s => !s.off })
+    }
+
+    fn send(parcels: [Parcel]) -> Posted fails { Trouble } {
+        for parcel in parcels {
+            if parcel.record.len() == 0 { fail link_refused("an empty record cannot be sent") }
+            if parcel.record.len() > LINK_BODY_MAX { fail .TooLarge { bytes: parcel.record.len() } }
+            if parcel.needs.len() > LINK_NEEDS_MAX { fail .TooLarge { bytes: parcel.needs.len() } }
+        }
+        let done = Posted {}
+        let body: Vec<u8> = []
+        let held: u64 = 0
+        let count: u64 = 0
+        for parcel in parcels {
+            if count == LINK_RECORDS_MAX || held + parcel.record.len() > LINK_BODY_MAX {
+                done = link_post_records(config, state, std.mem.take(mut body))?
+                if done.absent.len() > 0 { return done }
+                held = 0
+                count = 0
+            }
+            body.push_u32_le(parcel.record.len().to_u32())
+            body.push(parcel.needs.len().to_u8())
+            for need in parcel.needs { link_need(mut body, need)? }
+            body.push_bytes(parcel.record.view_of())
+            held += parcel.record.len()
+            count += 1
+        }
+        if count > 0 || parcels.len() == 0 { done = link_post_records(config, state, move body)? }
+        done
+    }
+
+    fn after(mark: u64, wait_ms: u64) -> Vec<Vec<u8>> fails { Trouble } {
+        let wait = std.num.min(wait_ms / 1000, 50)
+        let answer = link_send(config, state, LinkAsk { method: "GET", path: "/v1/records?after=$mark&wait=$wait", seconds: wait + 70, patient: wait > 0 })?
+        link_good(answer)?
+        link_page(answer.body.view_of())?.records.clone()
+    }
+
+    fn listen(mark: u64, wait_ms: u64, boot: str, serial: u64) -> RelayMail fails { Trouble } {
+        if !link_hex(boot, 1, 32) { fail link_refused("the mark of the relay is not valid") }
+        let wait = std.num.min(wait_ms / 1000, 50)
+        let answer = link_send(config, state, LinkAsk { method: "GET", path: "/v1/records?after=$mark&wait=$wait&boot=$boot&news=$serial", seconds: wait + 70, patient: wait > 0 })?
+        link_good(answer)?
+        link_page(answer.body.view_of())?
+    }
+
+    fn absent(needs: [Need]) -> Vec<str> fails { Trouble } {
+        link_ask_blobs(config, state, "/v1/blobs/absent", needs)?
+    }
+
+    fn wanted(needs: [Need]) -> Vec<str> fails { Trouble } {
+        link_ask_blobs(config, state, "/v1/blobs/wanted", needs)?
+    }
+
+    fn fetch(which: [Chunk]) -> Vec<Chunk> fails { Trouble } {
+        if which.len() > LINK_GROUP_MAX { fail .TooLarge { bytes: which.len() } }
+        let body: Vec<u8> = []
+        for one in which { link_piece(mut body, one)? }
+        let answer = link_send(config, state, LinkAsk { method: "POST", path: "/v1/blobs/fetch", body, has_body: true, seconds: 120 })?
+        link_good(answer)?
+        let reader = std.bytes.Reader.new(answer.body.view_of())
+        let out: Vec<Chunk> = []
+        while !reader.is_empty() && out.len() < which.len() {
+            let .Some(length) = reader.u32_le() else { fail .Broken { why: "the relay answer is cut short" } }
+            let .Some(data) = reader.take(length.to_u64()) else { fail .Broken { why: "the relay answer is cut short" } }
+            out.push(Chunk { id: which[out.len()].id.clone(), at: which[out.len()].at, data: data.to_vec() })
+        }
+        out
+    }
+
+    fn store(chunks: [Chunk]) fails { Trouble } {
+        if chunks.len() > LINK_GROUP_MAX { fail .TooLarge { bytes: chunks.len() } }
+        let body: Vec<u8> = []
+        for one in chunks {
+            link_piece(mut body, one)?
+            body.push_u32_le(one.data.len().to_u32())
+            body.push_bytes(one.data.view_of())
+        }
+        let answer = link_send(config, state, LinkAsk { method: "POST", path: "/v1/blobs/store", body, has_body: true, seconds: 120 })?
+        link_good(answer)?
+    }
+
+    fn put_blob(id: str, chunk: u32, data: [u8]) fails { Trouble } {
+        if data.len() > LINK_CHUNK_MAX { fail .TooLarge { bytes: data.len() } }
+        let path = link_chunk_path(id, chunk.to_u64())?
+        let answer = link_send(config, state, LinkAsk { method: "PUT", path, body: data.to_vec(), has_body: true, seconds: 120 })?
+        link_good(answer)?
+    }
+
+    fn get_blob(id: str, chunk: u32) -> Vec<u8> fails { Trouble } {
+        let path = link_chunk_path(id, chunk.to_u64())?
+        let answer = link_send(config, state, LinkAsk { method: "GET", path, seconds: 120 })?
+        if answer.status == 404 { fail .Missing { what: "chunk $chunk of blob $id is not on the relay" } }
+        link_good(answer)?
+        answer.body.clone()
+    }
+
+    fn delete_blobs(ids: [str]) fails { Trouble } {
+        for id in ids {
+            let first = link_send(config, state, LinkAsk { method: "DELETE", path: link_chunk_path(id, 0)? })?
+            link_good(first)?
+            let left = try { std.text.from_utf8_slice(first.body.view_of())? } catch {
+                std.Malformed { .. } => fail .Broken { why: "the relay answer is not readable" }
+            }
+            for word in left.trim().split(" ") {
+                if word.is_empty() { continue }
+                let chunk = link_number(std.bytes.of_str(word).view_of())?
+                let next = link_send(config, state, LinkAsk { method: "DELETE", path: link_chunk_path(id, chunk)? })?
+                link_good(next)?
+            }
+        }
+    }
+}
+
+pub fn link_create_vault(address: str, folder: str, state: std.sync.Shared<std.sync.Mutex<LinkState>>, setup: str, vault: str) -> LinkVault
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    let base = link_address(address)?
+    if !link_hex(setup, 32, 32) { fail link_refused("a setup code has 32 hexadecimal digits") }
+    if !vault.is_empty() && !link_hex(vault, 32, 32) { fail link_refused("a vault id has 32 hexadecimal digits") }
+    let headers: Vec<str> = ["Authorization: Setup $setup"]
+    if !vault.is_empty() { headers.push("Shunt-Vault: $vault") }
+    let answer = link_call(base, folder, state, LinkAsk { method: "POST", path: "/v1/vaults", headers, repeat: false })?
+    link_good(answer)?
+    link_decode<LinkVault>(answer.body.view_of())?
+}
+
+pub fn link_register(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, token: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    if !link_hex(token, 64, 64) { fail link_refused("a token has 64 hexadecimal digits") }
+    let answer = link_send(config, state, LinkAsk { method: "POST", path: "/v1/devices", headers: ["Shunt-Token: $token"] })?
+    link_good(answer)?
+    link_decode<LinkMade>(answer.body.view_of())?.id.clone()
+}
+
+pub fn link_devices(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>) -> Vec<LinkDevice>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    let answer = link_send(config, state, LinkAsk { method: "GET", path: "/v1/devices" })?
+    link_good(answer)?
+    link_decode<LinkDevices>(answer.body.view_of())?.devices.clone()
+}
+
+pub fn link_revoke(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, id: str) -> Vec<str>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    if !link_hex(id, 16, 16) { fail .Missing { what: "no such device" } }
+    let answer = link_send(config, state, LinkAsk { method: "DELETE", path: "/v1/devices/$id" })?
+    if answer.status == 404 && answer.tries > 1 {
+        let made: Vec<str> = []
+        for device in link_devices(config, state)? {
+            if device.made_by == id { made.push(device.id.clone()) }
+        }
+        return made
+    }
+    link_good(answer)?
+    link_decode<LinkRemoved>(answer.body.view_of())?.made.clone()
+}
+
+pub fn link_drop(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, numbers: [u64]) -> u64
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    let dropped: u64 = 0
+    let body: Vec<u8> = []
+    for i in 0..numbers.len() {
+        body.push_u64_le(numbers[i])
+        if body.len() == 32768 || i + 1 == numbers.len() {
+            let answer = link_send(config, state, LinkAsk { method: "POST", path: "/v1/records/drop", body: std.mem.take(mut body), has_body: true })?
+            link_good(answer)?
+            dropped += link_number(answer.body.view_of())?
+        }
+    }
+    dropped
+}
+
+pub fn link_leave(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, slot: str, sealed: [u8])
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    if !link_hex(slot, 32, 32) { fail link_refused("the slot is not valid") }
+    let answer = link_send(config, state, LinkAsk { method: "PUT", path: "/v1/pair/$slot", body: sealed.to_vec(), has_body: true })?
+    link_good(answer)?
+}
+
+pub fn link_take(address: str, folder: str, state: std.sync.Shared<std.sync.Mutex<LinkState>>, slot: str) -> Vec<u8>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    let base = link_address(address)?
+    if !link_hex(slot, 32, 32) { fail link_refused("the slot is not valid") }
+    let answer = link_call(base, folder, state, LinkAsk { method: "GET", path: "/v1/pair/$slot", repeat: false })?
+    link_good(answer)?
+    answer.body.clone()
+}
+
+pub fn link_answer(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, invitation: LinkInvitation) -> Option<PairAnswer>
+    needs { PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    let keys = link_code_keys(invitation.code)?
+    let reply = link_send(config, state, LinkAsk { method: "GET", path: "/v1/pair/${keys.answer_slot}", repeat: false })?
+    if reply.status == 404 {
+        pair_forget(mut keys.key)
+        return .None
+    }
+    link_good(reply)?
+    let answer = pair_answer_open(reply.body.view_of(), keys)?
+    pair_forget(mut keys.key)
+    if answer.device != invitation.device { fail .Refused { why: "the answer comes from another device than the invited one" } }
+    .Some(answer)
+}
+
+priv fn link_code_keys(code: str) -> PairKeys needs { PairingCrypto } fails { Trouble } {
+    let secret = pair_code_read(code)?
+    let keys = pair_keys(secret.view_of())?
+    pair_forget(mut secret)
+    keys
+}
+
+pub fn link_invite(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, share: LinkShare) -> LinkInvitation
+    needs { PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    if share.keys.len() == 0 { fail link_refused("there is no vault key to share") }
+    if share.keys.len() > PAIR_EPOCHS_MAX { fail .TooLarge { bytes: share.keys.len() * 32 } }
+    let hex_keys: Vec<str> = []
+    for key in share.keys {
+        if key.len() != 32 { fail link_refused("a vault key has 32 bytes") }
+        hex_keys.push(std.enc.hex_str(key.view_of()))
+    }
+    let peers: Vec<PairPeer> = []
+    let pinned_inviter = false
+    for peer in share.devices {
+        if !link_hex(peer.id, 16, 16) || !link_hex(peer.public, 64, 64) { fail link_refused("a device key is not valid") }
+        if peer.id == share.inviter_device { pinned_inviter = true }
+        peers.push(PairPeer { id: peer.id.clone(), public: peer.public.clone() })
+    }
+    if !pinned_inviter { fail link_refused("the device list does not hold the inviting device") }
+    let address = link_address(config.address)?
+    let raw = pair_random(32)?
+    let token = std.enc.hex_str(raw.view_of())
+    let device = link_register(config, state, token)?
+    let code = pair_code_new()?
+    let keys = link_code_keys(code)?
+    let invite = PairInvite {
+        relay: address.clone(), vault: share.vault.clone(), token, device: device.clone(),
+        inviter: share.inviter.clone(), inviter_device: share.inviter_device.clone(),
+        first_epoch: share.first_epoch, keys: hex_keys, devices: peers, removed: share.removed.clone(),
+    }
+    let sealed = pair_seal(invite, keys)?
+    link_leave(config, state, keys.slot, sealed.view_of())?
+    pair_forget(mut keys.key)
+    LinkInvitation { line: pair_line(address, code), code, device }
+}
+
+pub fn link_join(address: str, folder: str, state: std.sync.Shared<std.sync.Mutex<LinkState>>, text: str, name: str, platform: str) -> LinkJoined
+    needs { PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    let line = pair_line_split(text)?
+    let base = link_address(if line.address.is_empty() { address } else { line.address })?
+    let keys = link_code_keys(line.code)?
+    let sealed = link_take(base, folder, state, keys.slot)?
+    let invite = pair_open(sealed.view_of(), keys)?
+    let relay = link_address(invite.relay)?
+    let own = device_keys()?
+    let pinned = pinned_from_invite(invite, own)?
+    let answer = PairAnswer {
+        device: invite.device.clone(), name: name.clone(), platform: platform.clone(),
+        public: std.enc.hex_str(own.public.view_of()),
+    }
+    let left = pair_answer_seal(answer, keys)?
+    let config = LinkConfig { address: relay, token: invite.token.clone(), folder: folder.clone() }
+    link_leave(config, state, keys.answer_slot, left.view_of())?
+    pair_forget(mut keys.key)
+    LinkJoined { invite, own, pinned }
+}
+
+pub fn link_invited(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<LinkState>>, invitation: LinkInvitation) -> PairAnswer
+    needs { PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random }
+    fails { Trouble }
+{
+    let keys = link_code_keys(invitation.code)?
+    let until = std.sys.Clock.now() + PAIR_CODE_MS.to_u64() * 1_000_000
+    while std.sys.Clock.now() < until {
+        let reply = link_send(config, state, LinkAsk { method: "GET", path: "/v1/pair/${keys.answer_slot}", repeat: false })?
+        if reply.status == 404 {
+            std.sys.Clock.sleep(std.time.millis(LINK_ANSWER_STEP_MS))
+            continue
+        }
+        link_good(reply)?
+        let answer = pair_answer_open(reply.body.view_of(), keys)?
+        pair_forget(mut keys.key)
+        if answer.device != invitation.device { fail .Refused { why: "the answer comes from another device than the invited one" } }
+        return answer
+    }
+    pair_forget(mut keys.key)
+    fail .TimedOut { what: "the new device did not answer" }
+}

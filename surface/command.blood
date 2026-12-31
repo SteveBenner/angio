@@ -1,0 +1,609 @@
+namespace shunt.command
+
+const IDLE_NS: u64 = 30_000_000_000
+const WHOLE_NS: u64 = 150_000_000_000
+const HELP: str = "usage: shunt [list|find TEXT|show ID|latest|bundle ID|latest|add|copy ID|latest|open [ID]|devices|status|version|quit] [--json]; internal, for hooks: shunt hint start|prompt"
+
+struct Fault {
+    code: str
+    message: str
+    wait: u64 = 0
+}
+
+struct Wanted {
+    command: str = ""
+    words: Vec<str> = []
+    limit: u64 = shunt.PAGE_ROWS
+    cursor: str = ""
+    kind: str = ""
+    since_ms: i64 = 0
+    mime: str = ""
+    out: str = ""
+    file: str = ""
+    title: str = ""
+    from: str = ""
+    to: str = ""
+    copy: bool = false
+    json: bool = false
+}
+
+struct Reply {
+    lines: Vec<str> = []
+    content: Vec<u8> = []
+    has_content: bool = false
+}
+
+fn usage(message: str) -> Fault { Fault { code: "usage", message: message.clone() } }
+
+fn trouble(code: str, message: str) -> Fault { Fault { code: code.clone(), message: message.clone() } }
+
+fn place_of(word: str) -> str {
+    match word {
+        "delete" | "remove" | "rm" | "clear" => "delete a clip from its menu, or a range in Settings"
+        "edit" => "edit a snippet in the window"
+        "pin" | "unpin" => "pin and unpin from the clip's menu"
+        "prune" => "prune from the offer in the window, or in Settings"
+        "settings" | "config" => "open Settings in the window"
+        "pair" | "pairing" => "pair devices in Settings"
+        _ => "agent access is a switch in Settings"
+    }
+}
+
+fn only_user(word: str) -> Fault {
+    Fault { code: "only-user", message: "only you can do this, in the Shunt window: ${place_of(word)}" }
+}
+
+fn names_agent_access(name: str) -> bool {
+    let low = shunt.wire.lower(name)
+    for mark in ["agent", "sensitive", "hidden", "unread", "unlock", "trust", "reveal", "secret", "see-all", "allow"] {
+        if low.contains(mark) { return true }
+    }
+    false
+}
+
+fn takes(command: str, option: str) -> bool {
+    if option == "json" { return true }
+    match command {
+        "list" | "find" => option == "limit" || option == "cursor" || option == "kind" || option == "since"
+        "show" => option == "as" || option == "out"
+        "add" => option == "file" || option == "title" || option == "from" || option == "copy" || option == "to"
+        _ => false
+    }
+}
+
+fn known_command(command: str) -> bool {
+    match command {
+        "list" | "find" | "show" | "bundle" | "add" | "copy" | "open" => true
+        "devices" | "status" | "version" | "quit" => true
+        _ => false
+    }
+}
+
+fn flag(option: str) -> bool { option == "json" || option == "copy" }
+
+fn since_of(text: str) -> i64 fails { Fault } {
+    let stamp = std.time.parse_rfc3339(text) catch { _ => {
+        let midnight = "${text}T00:00:00Z"
+        std.time.parse_rfc3339(midnight) catch { _ => fail usage("--since takes a date or an RFC 3339 time") }
+    } }
+    if stamp.ns < 0 { fail usage("--since is before 1970") }
+    stamp.ns / 1_000_000
+}
+
+fn take_value(mut w: Wanted, option: str, value: str) fails { Fault } {
+    match option {
+        "limit" => {
+            let n = std.num.parse_u64(value) catch { _ => fail usage("--limit takes a number from 1 to 500") }
+            if n == 0 || n > shunt.wire.LIMIT_MAX { fail usage("--limit takes a number from 1 to 500") }
+            w.limit = n
+        }
+        "cursor" => {
+            if value.len() > shunt.wire.CURSOR_BYTES_MAX { fail usage("--cursor is too long") }
+            w.cursor = value.clone()
+        }
+        "kind" => {
+            if shunt.wire.kind_from(value) is .None { fail usage("--kind is text, rich, image, files, link, color, snippet, bundle, or other") }
+            w.kind = value.clone()
+        }
+        "since" => w.since_ms = since_of(value)?
+        "as" => {
+            if value.is_empty() || value.len() > shunt.wire.NAME_CHARS_MAX { fail usage("--as takes a media type") }
+            w.mime = value.clone()
+        }
+        "out" => {
+            if value.is_empty() { fail usage("--out takes a path") }
+            w.out = value.clone()
+        }
+        "file" => {
+            if value.is_empty() { fail usage("--file takes a path") }
+            w.file = value.clone()
+        }
+        "title" => {
+            if shunt.wire.chars_of(value) > shunt.wire.TITLE_CHARS_MAX { fail usage("a title has at most 200 characters") }
+            w.title = value.clone()
+        }
+        "from" => {
+            if value.len() > shunt.wire.NAME_CHARS_MAX { fail usage("--from is too long") }
+            w.from = value.clone()
+        }
+        "to" => {
+            if value.is_empty() || value.len() > shunt.wire.NAME_CHARS_MAX { fail usage("--to takes a device name") }
+            w.to = value.clone()
+        }
+        _ => fail usage(HELP)
+    }
+}
+
+fn parse(args: [str]) -> Wanted fails { Fault } {
+    let w = Wanted {}
+    let options: Vec<(str, str)> = []
+    let literal = false
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        i += 1
+        if !literal && word == "--" {
+            literal = true
+            continue
+        }
+        if !literal && word.len() > 1 && word.starts_with("-") {
+            let dashes: u64 = 0
+            while dashes < word.len() && word.byte(dashes) == '-' { dashes += 1 }
+            let bare = word[dashes..word.len()].clone()
+            let name = bare.split("=")[0].clone()
+            if names_agent_access(name) { fail only_user("unlock") }
+            if !word.starts_with("--") || bare.contains("=") { fail usage(HELP) }
+            if flag(name) {
+                options.push((name, ""))
+                continue
+            }
+            if !(name == "limit" || name == "cursor" || name == "kind" || name == "since" || name == "as" || name == "out" || name == "file" || name == "title" || name == "from" || name == "to") {
+                fail usage(HELP)
+            }
+            if i >= args.len() { fail usage(HELP) }
+            options.push((name, args[i].clone()))
+            i += 1
+            continue
+        }
+        if w.command.is_empty() {
+            if shunt.wire.absent(word) { fail only_user(word) }
+            if !known_command(word) { fail usage(HELP) }
+            w.command = word
+        } else {
+            w.words.push(word)
+        }
+    }
+    let seen: Vec<str> = []
+    for option in options {
+        let (name, value) = (option.0.clone(), option.1.clone())
+        if !takes(w.command, name) || seen.contains(name) { fail usage(HELP) }
+        seen.push(name.clone())
+        if name == "json" {
+            w.json = true
+        } else if name == "copy" {
+            w.copy = true
+        } else {
+            take_value(mut w, name, value)?
+        }
+    }
+    let (least, most): (u64, u64) = match w.command {
+        "find" | "show" | "bundle" | "copy" => (1, 1)
+        "open" => (0, 1)
+        _ => (0, 0)
+    }
+    if w.words.len() < least || w.words.len() > most { fail usage(HELP) }
+    if w.command != "find" {
+        for id in w.words {
+            if id.is_empty() || id.len() > shunt.wire.ID_BYTES_MAX { fail usage("that is not an id") }
+        }
+    }
+    w
+}
+
+fn wants_json(args: [str]) -> bool {
+    for word in args {
+        if word == "--" { return false }
+        if word == "--json" { return true }
+    }
+    false
+}
+
+fn dial() -> std.os.Fd needs { std.sys.Env, std.sys.Unix, std.sys.Net } fails { Fault } {
+    let .Some(folder) = shunt.wire.socket_folder() else { fail trouble("not-running", "Shunt is not running") }
+    let fd = std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}") catch { e => {
+        if e.kind is .Denied | .NotPermitted { fail trouble("io", "the Shunt socket cannot be opened") }
+        fail trouble("not-running", "Shunt is not running")
+    } }
+    let set = try std.sys.Net.set_nonblocking(fd, true)
+    if set is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        fail trouble("io", "the Shunt socket cannot be used")
+    }
+    fd
+}
+
+fn lost(cut: shunt.wire.Cut) -> Fault {
+    match cut {
+        .Slow => trouble("timeout", "Shunt did not answer in time")
+        .Closed | .Broke | .Long => trouble("io", "the answer from Shunt was cut off")
+    }
+}
+
+fn line_text(line: Vec<u8>) -> str fails { Fault } {
+    std.text.from_utf8_slice(line.view_of()) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+}
+
+fn tag_of(line: str) -> str fails { Fault } {
+    let tag = std.json.decode<shunt.wire.LineTag>(line) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+    tag.line.clone()
+}
+
+fn refusal_of(line: str) fails { Fault } {
+    if !line.starts_with("{\"type\":\"error\"") { return }
+    let error = std.json.decode<shunt.wire.ErrorLine>(line) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+    fail Fault { code: error.code.clone(), message: error.message.clone(), wait: error.wait }
+}
+
+fn next(fd: std.os.Fd, mut pending: std.bytes.Bytes, until: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Fault } {
+    let line = shunt.wire.read_line(fd, mut pending, shunt.wire.ANSWER_LINE_MAX, IDLE_NS, until) catch { c => fail lost(c) }
+    let text = line_text(line)?
+    refusal_of(text)?
+    text
+}
+
+fn content(fd: std.os.Fd, mut pending: std.bytes.Bytes, until: u64, head: str) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Fault } {
+    let line = std.json.decode<shunt.wire.ContentLine>(head) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+    if line.line != "content" || line.bytes > shunt.CLIP_MAX_BYTES * 2 { fail trouble("io", "the answer from Shunt cannot be read") }
+    shunt.wire.read_exact(fd, mut pending, line.bytes, IDLE_NS, until) catch { c => fail lost(c) }
+}
+
+fn collect(fd: std.os.Fd, verb: str, meta: bool) -> Reply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Fault } {
+    let pending = std.bytes.Bytes.new()
+    let until = std.u64.saturating_add(std.sys.Clock.now(), WHOLE_NS)
+    let reply = Reply {}
+    let first = next(fd, mut pending, until)?
+    match verb {
+        "list" | "find" | "devices" => {
+            let last = if verb == "devices" { "end" } else { "page" }
+            let line = first
+            while true {
+                let done = tag_of(line)? == last
+                reply.lines.push(line.clone())
+                if done { break }
+                if reply.lines.len() > shunt.wire.ANSWER_LINES_MAX { fail trouble("io", "the answer from Shunt is too long") }
+                line = next(fd, mut pending, until)?
+            }
+        }
+        "show" => {
+            reply.lines.push(first)
+            if !meta {
+                let head = next(fd, mut pending, until)?
+                reply.content = content(fd, mut pending, until, head)?
+                reply.has_content = true
+            }
+        }
+        "bundle" => {
+            reply.content = content(fd, mut pending, until, first)?
+            reply.has_content = true
+        }
+        _ => reply.lines.push(first)
+    }
+    reply
+}
+
+fn exchange(verb: str, move args: shunt.wire.Args, data: [u8]) -> Reply needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Fault } {
+    let meta = args.meta
+    args.bytes = data.len()
+    let request = shunt.wire.Request { contract: shunt.CONTRACT, verb: verb.clone(), args: move args }
+    let out = std.bytes.Bytes.new()
+    out.push_str(std.json.encode(request))
+    out.push_byte('\n')
+    if out.len() > shunt.wire.REQUEST_LINE_MAX { fail usage("the request is too long") }
+    out.push_bytes(data)
+    let fd = dial()?
+    defer std.sys.Net.close_quiet(move fd)
+    let until = std.u64.saturating_add(std.sys.Clock.now(), WHOLE_NS)
+    let sent = try shunt.wire.send_all(fd, out, IDLE_NS, until)
+    let reply = try collect(fd, verb, meta)
+    match move reply {
+        .Ok(got) => got
+        .Err(fault) => {
+            if sent is .Err(cut) && fault.code == "io" { fail lost(cut) }
+            fail fault
+        }
+    }
+}
+
+fn harmless(c: u32) -> bool {
+    if c == '\n' || c == '\t' { return true }
+    !(c < 32 || (c >= 127 && c < 160) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069))
+}
+
+fn push_hex(mut out: str, value: u32, digits: u32) {
+    let table = "0123456789abcdef"
+    for k in 0..digits {
+        let shift = (digits - 1 - k) * 4
+        let nibble = ((value >> shift) & 15).to_u64()
+        out.push(table[nibble..nibble + 1])
+    }
+}
+
+fn escaped(data: [u8]) -> str {
+    let out = ""
+    let decoded: Result<str, std.Malformed> = try std.text.from_utf8_slice(data)
+    match move decoded {
+        .Ok(text) => {
+            for c in text.chars() {
+                if harmless(c) {
+                    shunt.wire.push_char(mut out, c)
+                } else if c < 256 {
+                    out.push("\\x")
+                    push_hex(mut out, c, 2)
+                } else {
+                    out.push("\\u")
+                    push_hex(mut out, c, 4)
+                }
+            }
+        }
+        .Err(_) => {
+            for b in data {
+                if b == '\n' || b == '\t' || (b >= 32 && b < 127) {
+                    shunt.wire.push_char(mut out, b.to_u32())
+                } else {
+                    out.push("\\x")
+                    push_hex(mut out, b.to_u32(), 2)
+                }
+            }
+        }
+    }
+    out
+}
+
+fn json_safe(line: str) -> str {
+    let out = ""
+    for c in line.chars() {
+        if harmless(c) {
+            shunt.wire.push_char(mut out, c)
+        } else {
+            out.push("\\u")
+            push_hex(mut out, c, 4)
+        }
+    }
+    out
+}
+
+fn put(bytes: [u8]) needs { std.sys.Stdio } fails { Fault } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(bytes) catch { _ => fail trouble("io", "the output cannot be written") }
+}
+
+fn put_line(text: str) needs { std.sys.Stdio } fails { Fault } {
+    let line = if std.sys.Stdio.is_tty(1) { json_safe(text) } else { text.clone() }
+    put(std.bytes.of_str("$line\n"))?
+}
+
+fn flat(text: str) -> str { escaped(std.bytes.of_str(shunt.wire.one_line(text, shunt.PREVIEW_CHARS))) }
+
+fn put_content(data: [u8]) needs { std.sys.Stdio } fails { Fault } {
+    if !std.sys.Stdio.is_tty(1) {
+        put(data)?
+        return
+    }
+    let text = escaped(data)
+    if !text.ends_with("\n") { text.push("\n") }
+    put(text)?
+}
+
+fn print_rows(reply: Reply, json: bool) -> u8 needs { std.sys.Stdio } fails { Fault } {
+    let rows: u64 = 0
+    for line in reply.lines {
+        let is_row = tag_of(line)? == "clip"
+        if is_row { rows += 1 }
+        if json {
+            put_line(line)?
+        } else if is_row {
+            let clip = std.json.decode<shunt.wire.ClipLine>(line) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+            let what = if clip.title.is_empty() { flat(clip.preview) } else { flat(clip.title) }
+            let row = "${flat(clip.id)}\t${flat(clip.kind)}\t${flat(clip.at)}\t${flat(clip.app)}\t$what\n"
+            put(row)?
+        } else {
+            let page = std.json.decode<shunt.wire.PageLine>(line) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+            let more = if page.cursor.is_empty() { "" } else { ", more with --cursor ${flat(page.cursor)}" }
+            std.sys.Stdio.eprintln("hidden from agents: ${page.hidden}$more")
+            if page.newer_hidden { std.sys.Stdio.eprintln(shunt.wire.NEWEST_HIDDEN) }
+        }
+    }
+    if rows == 0 { 1 } else { 0 }
+}
+
+fn write_new(path: str, data: [u8]) needs { std.sys.Fs } fails { Fault } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 0o600) catch { e => {
+        if e.kind is .Exists { fail trouble("io", "the output file exists already") }
+        fail trouble("io", "the output file cannot be made")
+    } }
+    let wrote = try std.sys.Fs.write_all(fd, data)
+    let closed = try std.sys.Fs.close(move fd)
+    if !(wrote is .Ok(_)) || !(closed is .Ok(_)) {
+        std.sys.Fs.remove(path) catch { _ => fail trouble("io", "the output file cannot be written, and a partial file stays") }
+        fail trouble("io", "the output file cannot be written")
+    }
+}
+
+fn added_data(w: Wanted) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    if !w.file.is_empty() {
+        let read = std.sys.Fs.read_regular_bounded(w.file, shunt.CLIP_MAX_BYTES) catch { _ => fail trouble("io", "the file cannot be read, or holds more than 64 MiB") }
+        return std.bytes.Bytes.into_vec(move read)
+    }
+    let read = std.sys.Stdio.read_all_bytes(shunt.CLIP_MAX_BYTES + 1) catch { _ => fail trouble("too-large", "the input cannot be read, or holds more than 64 MiB") }
+    if read.len() > shunt.CLIP_MAX_BYTES { fail trouble("too-large", "the content is larger than 64 MiB") }
+    std.bytes.Bytes.into_vec(move read)
+}
+
+fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    let last = ""
+    for part in parts {
+        if !part.is_empty() { last = part.clone() }
+    }
+    shunt.wire.one_line(last, shunt.wire.NAME_CHARS_MAX)
+}
+
+fn search_text(word: str) -> str needs { std.sys.Stdio } fails { Fault } {
+    let text = if word == "-" {
+        let read = std.sys.Stdio.read_all_bytes(shunt.wire.SEARCH_BYTES_MAX + 2) catch { _ => fail usage("the search text cannot be read, or is too long") }
+        let decoded = std.text.from_utf8_slice(read.view_of()) catch { _ => fail usage("the search text is not UTF-8") }
+        decoded.trim_end().clone()
+    } else {
+        word.clone()
+    }
+    if text.len() > shunt.wire.SEARCH_BYTES_MAX { fail usage("the search text is too long") }
+    text
+}
+
+fn version(json: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Fault } {
+    let asked = try exchange("version", shunt.wire.Args {}, std.bytes.of_str(""))
+    let answer = match move asked {
+        .Ok(reply) => {
+            std.json.decode<shunt.wire.VersionLine>(reply.lines[0]) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+        }
+        .Err(fault) => {
+            if fault.code != "not-running" { fail fault }
+            shunt.wire.VersionLine { app: "shunt", version: shunt.VERSION.clone(), contract: shunt.CONTRACT, running: false }
+        }
+    }
+    if json {
+        put_line(std.json.encode(answer))?
+    } else {
+        let state = if answer.running { "running" } else { "not running" }
+        let line = "shunt ${flat(answer.version)}, contract ${answer.contract}, $state\n"
+        put(line)?
+    }
+    0
+}
+
+fn print_devices(reply: Reply, json: bool) -> u8 needs { std.sys.Stdio } fails { Fault } {
+    let count: u64 = 0
+    for line in reply.lines {
+        let is_device = tag_of(line)? == "device"
+        if is_device { count += 1 }
+        if json {
+            put_line(line)?
+        } else if is_device {
+            let d = std.json.decode<shunt.wire.DeviceLine>(line) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+            let here = if d.this_one { "this device" } else { "" }
+            let row = "${flat(d.name)}\t${flat(d.platform)}\t${flat(d.seen)}\t$here\n"
+            put(row)?
+        }
+    }
+    if count == 0 { 1 } else { 0 }
+}
+
+fn print_status(line: str, json: bool) -> u8 needs { std.sys.Stdio } fails { Fault } {
+    if json {
+        put_line(line)?
+        return 0
+    }
+    let s = std.json.decode<shunt.wire.StatusLine>(line) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+    let text = "version: ${flat(s.version)} (contract ${s.contract})\nclips: ${s.clips}\nbytes: ${s.bytes}\npinned: ${s.pinned}\nhidden from agents: ${s.hidden}\nbytes from the command: ${s.agent_bytes}\noldest: ${flat(s.oldest)}\nrelay: ${flat(s.relay)}\n"
+    for m in s.mirrors {
+        text.push("mirror: ${flat(m.folder)}, ${flat(m.state)}, ${m.waiting_bytes} bytes waiting, ${flat(m.note)}\n")
+    }
+    put(text)?
+    0
+}
+
+fn perform(w: Wanted) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Fault } {
+    let id = if w.words.is_empty() { "" } else { w.words[0].clone() }
+    let none: [u8] = std.bytes.of_str("")
+    match w.command {
+        "version" => version(w.json)?
+        "list" | "find" => {
+            let text = if w.command == "find" { search_text(id)? } else { "" }
+            let args = shunt.wire.Args { limit: w.limit, cursor: w.cursor.clone(), kind: w.kind.clone(), since_ms: w.since_ms, text }
+            let reply = exchange(w.command, move args, none)?
+            print_rows(reply, w.json)?
+        }
+        "show" => {
+            let meta = w.json && w.out.is_empty()
+            let reply = exchange("show", shunt.wire.Args { id, mime: w.mime.clone(), meta }, none)?
+            if !w.out.is_empty() { write_new(w.out, reply.content.view_of())? }
+            if w.json {
+                put_line(reply.lines[0])?
+            } else if w.out.is_empty() {
+                put_content(reply.content.view_of())?
+            }
+            0
+        }
+        "bundle" => {
+            let reply = exchange("bundle", shunt.wire.Args { id }, none)?
+            put_content(reply.content.view_of())?
+            0
+        }
+        "add" => {
+            let data = added_data(w)?
+            if data.is_empty() { fail usage("there is nothing to add") }
+            let args = shunt.wire.Args { title: w.title.clone(), from: w.from.clone(), file: base_name(w.file), copy: w.copy, to: w.to.clone() }
+            let reply = exchange("add", move args, data.view_of())?
+            if w.json {
+                put_line(reply.lines[0])?
+            } else {
+                let added = std.json.decode<shunt.wire.AddedLine>(reply.lines[0]) catch { _ => fail trouble("io", "the answer from Shunt cannot be read") }
+                let line = "${flat(added.id)}\n"
+                put(line)?
+            }
+            0
+        }
+        "devices" => {
+            let reply = exchange("devices", shunt.wire.Args {}, none)?
+            print_devices(reply, w.json)?
+        }
+        "status" => {
+            let reply = exchange("status", shunt.wire.Args {}, none)?
+            print_status(reply.lines[0], w.json)?
+        }
+        "copy" | "quit" => {
+            let reply = exchange(w.command, shunt.wire.Args { id }, none)?
+            if w.json { put_line(reply.lines[0])? }
+            0
+        }
+        _ => {
+            let reply = exchange("open", shunt.wire.Args { id }, none)?
+            if w.json { put_line(reply.lines[0])? }
+            0
+        }
+    }
+}
+
+fn report(fault: Fault, json: bool) -> u8 needs { std.sys.Stdio } {
+    let message = shunt.wire.one_line(fault.message, 512)
+    if json {
+        let line = shunt.wire.ErrorLine { line: "error", code: fault.code.clone(), message: message.clone(), wait: fault.wait }
+        std.sys.Stdio.eprintln(std.json.encode(line))
+    } else {
+        std.sys.Stdio.eprintln("shunt: $message")
+    }
+    shunt.wire.exit_of(fault.code)
+}
+
+fn from_browser(args: [str]) -> bool {
+    if args.is_empty() { return false }
+    let first = args[0].clone()
+    if first == "browser-host" { return true }
+    if !(first.starts_with("chrome-extension://") || (first.starts_with("/") && first.ends_with(".json"))) { return false }
+    shunt.browser_host.started_by(args) != .Direct
+}
+
+pub fn run(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if args.len() > 0 && args[0] == "hint" { return shunt.hint.run(args[1..args.len()]) }
+    let json = wants_json(args)
+    try {
+        let wanted = parse(args)?
+        perform(wanted)?
+    } catch {
+        fault => report(fault, json)
+    }
+}
+
+pub fn start(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    if from_browser(args) { return shunt.browser_host.run() }
+    run(args)
+}

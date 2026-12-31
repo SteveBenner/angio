@@ -1,0 +1,64 @@
+namespace shunt.engine
+
+const LOG_MAX_BYTES: u64 = 1_048_576
+const LOG_KEPT_MS: i64 = 604_800_000
+
+@derive(std.Json)
+struct LogLine {
+    at_ms: i64
+    event: str
+    detail: str
+}
+
+fn older(folder: str) -> str { "$folder/shunt.log.1" }
+
+fn turn_over(folder: str, path: str, at_ms: i64) needs { std.sys.Fs } {
+    let found = try std.sys.Fs.lstat(path)
+    if found is .Ok(st) {
+        let old = false
+        let whole: Option<str> = try std.sys.Fs.read_text(path)
+        if whole is .Some(text) {
+            let line = text[0..(text.find("\n") ?? text.len())].clone()
+            if (try std.json.decode<LogLine>(line)) is .Ok(first) { old = at_ms - first.at_ms > LOG_KEPT_MS / 2 }
+        }
+        if st.len >= LOG_MAX_BYTES || old { let _moved = try std.sys.Fs.rename(path, older(folder)) }
+    }
+    let past = try std.sys.Fs.lstat(older(folder))
+    if past is .Ok(st) {
+        if at_ms - st.modified.ns / 1_000_000 > LOG_KEPT_MS / 2 { let _gone = try std.sys.Fs.remove(older(folder)) }
+    }
+}
+
+pub fn note(c: Core, event: str, detail: str) needs { std.sys.Fs, std.sys.Clock } {
+    let at_ms = now_ms()
+    let path = "${c.setup.folder}/shunt.log"
+    c.state.with { _held =>
+        turn_over(c.setup.folder, path, at_ms)
+        let line = std.json.encode(LogLine { at_ms, event: event.clone(), detail: detail.clone() })
+        line.push("\n")
+        let _written = try append_line(path, line)
+    }
+}
+
+fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let how: std.sys.OpenHow = .Append
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600u32)?
+    let data = std.bytes.of_str(line)
+    let done = try std.sys.Fs.write_all(fd, data.view_of())
+    std.sys.Fs.close_quiet(move fd)
+    if done is .Err(e) { fail e }
+}
+
+pub fn trouble_name(t: shunt.Trouble) -> str {
+    match t {
+        .Missing { .. } => "missing"
+        .Refused { .. } => "refused"
+        .Broken { .. } => "broken"
+        .TooLarge { .. } => "too large"
+        .TimedOut { .. } => "timed out"
+        .Unsupported { .. } => "unsupported"
+        .Away { .. } => "away"
+        .OnlyUser { .. } => "only the user"
+        .Hidden => "hidden"
+    }
+}

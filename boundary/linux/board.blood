@@ -1,0 +1,983 @@
+namespace shunt.board
+
+const FORMAT_WAIT_NS: u64 = 5_000_000_000
+const READ_WAIT_NS: u64 = 20_000_000_000
+const JOIN_NS: u64 = 40_000_000
+const TICK_NS: u64 = 250_000_000
+const QUIET_NS: u64 = 60_000_000_000
+const RINGS: u64 = 64
+const SERVE_IDLE_NS: u64 = 20_000_000_000
+const PAUSE_FIRST_MS: u64 = 250
+const PAUSE_MAX_MS: u64 = 30_000
+const DIRECT_MAX_BYTES: u64 = 262_144
+const CHUNK: u64 = 131_072
+const TARGETS_MAX: u64 = 128
+const PAYLOADS_MAX: u64 = 32
+const TRANSFERS_MAX: u64 = 64
+const MIME_MAX_BYTES: u64 = 127
+const SLOTS: u64 = 8
+const HINT_MIME: str = "x-kde-passwordManagerHint"
+const TEXT_MIME: str = "text/plain;charset=utf-8"
+const UTF8_NAME: str = "UTF8_STRING"
+
+struct Atoms {
+    clipboard: u32
+    targets: u32
+    timestamp: u32
+    multiple: u32
+    incr: u32
+    atom_pair: u32
+    client_leader: u32
+    data: Vec<u32>
+}
+
+@derive(Copy)
+struct Served {
+    atom: u32
+    payload: u64
+}
+
+@derive(Copy)
+struct Transfer {
+    requestor: u32
+    property: u32
+    target: u32
+    payload: u64
+    at: u64
+    touched_ns: u64
+}
+
+linear struct Owner {
+    conn: shunt.x11.Conn
+    atoms: Atoms
+    window: u32
+    since: u32
+    owned: bool
+    primary: bool
+    payloads: Vec<shunt.Payload>
+    served: Vec<Served>
+    transfers: Vec<Transfer>
+}
+
+pub linear struct Hub {
+    priv display: str
+    priv xauthority: str
+    priv watching: bool
+    priv ring: Option<std.os.Fd>
+    priv heard: Option<std.os.Fd>
+    priv owner: Option<Owner>
+}
+
+linear struct Watch {
+    conn: shunt.x11.Conn
+    atoms: Atoms
+    fixes: shunt.x11.Fixes
+    window: u32
+    slot: u64
+}
+
+struct Wanted {
+    atom: u32
+    mime: str
+}
+
+enum Taken {
+    Nothing
+    Superseded
+    Clip { capture: shunt.Capture }
+}
+
+fn gone(what: str) -> shunt.Trouble { shunt.Trouble.Away { what: what.clone() } }
+
+fn intern(mut c: shunt.x11.Conn) -> Atoms needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let data: Vec<u32> = []
+    for i in 0..SLOTS { data.push(c.atom("SHUNT_DATA_$i")?) }
+    Atoms {
+        clipboard: c.atom("CLIPBOARD")?
+        targets: c.atom("TARGETS")?
+        timestamp: c.atom("TIMESTAMP")?
+        multiple: c.atom("MULTIPLE")?
+        incr: c.atom("INCR")?
+        atom_pair: c.atom("ATOM_PAIR")?
+        client_leader: c.atom("WM_CLIENT_LEADER")?
+        data
+    }
+}
+
+fn words(data: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at + 4 <= data.len() {
+        out.push(shunt.x11.get32(data, at))
+        at += 4
+    }
+    out
+}
+
+fn pack(values: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for value in values { shunt.x11.put32(mut out, value) }
+    out
+}
+
+fn drain_property(mut c: shunt.x11.Conn, window: u32, property: u32, budget: u64) -> Option<shunt.x11.Property> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let found = c.property(window, property, 0, shunt.x11.READ_WORDS)?
+    let .Some(head) = move found else { return .None }
+    while head.after > 0 {
+        let known = head.data.len() + head.after
+        if known > budget { fail shunt.Trouble.TooLarge { bytes: known } }
+        let more = c.property(window, property, (head.data.len() / 4).to_u32(), shunt.x11.READ_WORDS)?
+        let .Some(part) = move more else { fail shunt.x11.broken("a property that vanished") }
+        if part.data.is_empty() { fail shunt.x11.broken("a property that does not end") }
+        head.data.push_bytes(part.data.view_of())
+        head.after = part.after
+    }
+    if head.data.len() > budget { fail shunt.Trouble.TooLarge { bytes: head.data.len() } }
+    c.delete_property(window, property)?
+    .Some(move head)
+}
+
+fn drop_property_events(mut c: shunt.x11.Conn, window: u32, property: u32) {
+    c.events.retain({ packet => !((packet[0] & 0x7f) == shunt.x11.PROPERTY_NOTIFY && shunt.x11.get32(packet.view_of(), 4) == window && shunt.x11.get32(packet.view_of(), 8) == property) })
+}
+
+fn fetch(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, target: u32, property: u32, budget: u64, until_ns: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let deadline = std.num.min(std.sys.Clock.now() + FORMAT_WAIT_NS, until_ns)
+    c.collect()?
+    c.events.retain({ packet => (packet[0] & 0x7f) != shunt.x11.SELECTION_NOTIFY })
+    c.delete_property(window, property)?
+    c.convert(window, atoms.clipboard, target, property)?
+    let answered = c.wait_event({ packet => (packet[0] & 0x7f) == shunt.x11.SELECTION_NOTIFY && shunt.x11.get32(packet.view_of(), 8) == window && shunt.x11.get32(packet.view_of(), 16) == target }, deadline)?
+    let .Some(event) = move answered else { fail shunt.Trouble.TimedOut { what: "the clipboard owner" } }
+    if shunt.x11.get32(event.view_of(), 20) == 0 { return .None }
+    let peeked = c.property(window, property, 0, 1)?
+    let .Some(first) = move peeked else { return .None }
+    if first.kind != atoms.incr {
+        let whole = drain_property(mut c, window, property, budget)?
+        let .Some(found) = move whole else { return .None }
+        return .Some(found.data.clone())
+    }
+    let bound = shunt.x11.get32(first.data.view_of(), 0).to_u64()
+    if bound > budget { fail shunt.Trouble.TooLarge { bytes: bound } }
+    drop_property_events(mut c, window, property)
+    c.delete_property(window, property)?
+    let out: Vec<u8> = Vec.with_capacity(bound)
+    loop {
+        let news = c.wait_event({ packet => (packet[0] & 0x7f) == shunt.x11.PROPERTY_NOTIFY && shunt.x11.get32(packet.view_of(), 4) == window && shunt.x11.get32(packet.view_of(), 8) == property && packet[16] == 0 }, deadline)?
+        if news is .None { fail shunt.Trouble.TimedOut { what: "an incremental transfer" } }
+        let part = drain_property(mut c, window, property, shunt.x11.REPLY_MAX_BYTES + budget)?
+        let .Some(found) = move part else { continue }
+        if found.data.is_empty() { break }
+        out.push_bytes(found.data.view_of())
+        if out.len() > budget { fail shunt.Trouble.TooLarge { bytes: out.len() } }
+    }
+    .Some(out)
+}
+
+fn token_byte(code: u8) -> bool {
+    (code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9') || code == '-' || code == '+' || code == '.' || code == '_' || code == '!' || code == '#' || code == '$' || code == '&' || code == '^'
+}
+
+fn essence(name: str) -> str {
+    let out = ""
+    for code in std.bytes.of_str(name) {
+        if code == ';' { break }
+        if code >= 0x80 { return "" }
+        out.push_byte(code)
+    }
+    out
+}
+
+fn media_type(name: str) -> bool {
+    if name.len == 0 || name.len > MIME_MAX_BYTES { return false }
+    let slashes: u64 = 0
+    let part: u64 = 0
+    for code in std.bytes.of_str(essence(name)) {
+        if code == '/' {
+            if part == 0 { return false }
+            slashes += 1
+            part = 0
+        } else {
+            if !token_byte(code) { return false }
+            part += 1
+        }
+    }
+    slashes == 1 && part > 0
+}
+
+fn index_of(names: [str], wanted: str) -> Option<u64> {
+    for i in 0..names.len() {
+        if names[i] == wanted { return .Some(i) }
+    }
+    .None
+}
+
+fn choose(mut out: Vec<Wanted>, offered: [u32], names: [str], choices: [str], mime: str) -> bool {
+    for name in choices {
+        let found = index_of(names, name)
+        if found is .Some(i) {
+            out.push(Wanted { atom: offered[i], mime: if mime.len == 0 { name.clone() } else { mime.clone() } })
+            return true
+        }
+    }
+    false
+}
+
+fn plan(offered: [u32], names: [str]) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    let text = choose(mut out, offered, names, [TEXT_MIME.clone(), UTF8_NAME.clone()], TEXT_MIME)
+    let _ = choose(mut out, offered, names, ["text/html"], "")
+    let _ = choose(mut out, offered, names, ["text/rtf"], "")
+    let image = choose(mut out, offered, names, ["image/png", "image/jpeg", "image/webp", "image/tiff", "image/bmp"], "")
+    let _ = choose(mut out, offered, names, ["text/uri-list"], "")
+    let _ = choose(mut out, offered, names, ["x-special/gnome-copied-files"], "")
+    let _ = choose(mut out, offered, names, ["text/x-moz-url"], "")
+    let _ = choose(mut out, offered, names, ["application/x-color"], "")
+    let others: u64 = 0
+    for i in 0..names.len() {
+        if others >= 4 { break }
+        let name = names[i].clone()
+        if !media_type(name) || name == HINT_MIME { continue }
+        let base = essence(name)
+        if text && base == "text/plain" { continue }
+        if image && base.starts_with("image/") { continue }
+        if base == "text/html" || base == "text/rtf" || base == "text/uri-list" || base == "text/x-moz-url" || base == "application/x-color" || base == "x-special/gnome-copied-files" { continue }
+        out.push(Wanted { atom: offered[i], mime: name })
+        others += 1
+    }
+    out
+}
+
+fn class_of(mut c: shunt.x11.Conn, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let found = c.property(window, shunt.x11.WM_CLASS_ATOM, 0, 128)?
+    let .Some(value) = move found else { return "" }
+    let parts: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..value.data.len() {
+        if value.data[i] == 0 {
+            parts.push(std.text.from_utf8_lossy(value.data.view_of()[from..i]))
+            from = i + 1
+        }
+    }
+    if parts.len() < 2 { return "" }
+    parts[1].clone()
+}
+
+fn leader_of(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let named = c.property(window, atoms.client_leader, 0, 1)?
+    if named is .Some(value) {
+        let leader = shunt.x11.get32(value.data.view_of(), 0)
+        if leader != 0 && leader != window { return leader }
+    }
+    let hints = c.property(window, shunt.x11.WM_HINTS_ATOM, 0, 9)?
+    if hints is .Some(value) {
+        if value.data.len() >= 36 && (shunt.x11.get32(value.data.view_of(), 0) & 64) != 0 { return shunt.x11.get32(value.data.view_of(), 32) }
+    }
+    0
+}
+
+fn named_app(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let own = class_of(mut c, window)?
+    if own.len > 0 { return own }
+    let leader = leader_of(mut c, atoms, window)?
+    if leader == 0 || leader == window { return "" }
+    class_of(mut c, leader)?
+}
+
+fn app_of(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let found = try named_app(mut c, atoms, window)
+    match move found {
+        .Ok(name) => name.clone()
+        .Err(e) => {
+            if e is .Broken { "" } else { fail e }
+        }
+    }
+}
+
+fn link_of(payloads: [shunt.Payload]) -> str {
+    for payload in payloads {
+        if payload.mime != "text/x-moz-url" { continue }
+        let data = payload.data.view_of()
+        let out: Vec<u8> = []
+        let at: u64 = 0
+        while at + 2 <= data.len() && out.len() < 8_192 {
+            let unit = shunt.x11.get16(data, at)
+            if unit == 10 || unit == 0 || unit >= 0x80 { break }
+            out.push(unit.to_u8())
+            at += 2
+        }
+        return std.text.from_utf8_lossy(out.view_of())
+    }
+    ""
+}
+
+fn newer_owner(mut c: shunt.x11.Conn, fixes: Option<shunt.x11.Fixes>, own: u32) -> bool needs { std.sys.Net } fails { shunt.Trouble } {
+    let .Some(found) = fixes else { return false }
+    c.collect()?
+    for packet in c.events {
+        if (packet[0] & 0x7f) == found.first_event && packet[1] == 0 && shunt.x11.get32(packet.view_of(), 8) != 0 && shunt.x11.get32(packet.view_of(), 8) != own { return true }
+    }
+    false
+}
+
+fn read_content(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, mut slot: u64, fixes: Option<shunt.x11.Fixes>, own: u32) -> Taken needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+    let until = std.sys.Clock.now() + READ_WAIT_NS
+    let selection_owner = c.selection_owner(atoms.clipboard)?
+    if selection_owner == 0 || selection_owner == own { return .Nothing }
+    slot = (slot + 1) % SLOTS
+    let listed = fetch(mut c, atoms, window, atoms.targets, atoms.data[slot], shunt.x11.REPLY_MAX_BYTES, until)?
+    let .Some(raw) = move listed else { return .Nothing }
+    let offered = words(raw.view_of())
+    if offered.len() > TARGETS_MAX { offered.truncate(TARGETS_MAX) }
+    let names: Vec<str> = []
+    for atom in offered {
+        let name = try c.atom_name(atom)
+        match move name {
+            .Ok(value) => names.push(value.clone())
+            .Err(_) => names.push("")
+        }
+    }
+    let secret_hint = false
+    let hinted = index_of(names.view_of(), HINT_MIME)
+    if hinted is .Some(i) {
+        slot = (slot + 1) % SLOTS
+        let value = try fetch(mut c, atoms, window, offered[i], atoms.data[slot], 4_096, until)
+        match move value {
+            .Ok(.Some(data)) => { secret_hint = std.text.from_utf8_lossy(data.view_of()).trim() == "secret" }
+            .Ok(.None) => {}
+            .Err(e) => {
+                if e is .TimedOut { secret_hint = true } else { fail e }
+            }
+        }
+    }
+    let payloads: Vec<shunt.Payload> = []
+    let total: u64 = 0
+    let failed: u64 = 0
+    let too_large: Option<u64> = .None
+    let wanted = plan(offered.view_of(), names.view_of())
+    for want in wanted {
+        if std.sys.Clock.now() >= until {
+            failed += 1
+            continue
+        }
+        if newer_owner(mut c, fixes, own)? { return .Superseded }
+        slot = (slot + 1) % SLOTS
+        let got = try fetch(mut c, atoms, window, want.atom, atoms.data[slot], shunt.CLIP_MAX_BYTES - total, until)
+        match move got {
+            .Ok(.Some(data)) => {
+                total += data.len()
+                payloads.push(shunt.Payload { mime: want.mime.clone(), data: data.clone() })
+            }
+            .Ok(.None) => {}
+            .Err(e) => {
+                match e {
+                    .TooLarge { bytes } => {
+                        too_large = .Some(total + bytes)
+                        break
+                    }
+                    .TimedOut { .. } => { failed += 1 }
+                    _ => fail e
+                }
+            }
+        }
+    }
+    if failed > 0 { std.sys.Stdio.eprintln("shunt: clipboard: $failed formats were not delivered in time") }
+    if too_large is .Some { payloads.clear() }
+    if payloads.is_empty() && too_large is .None { return .Nothing }
+    let app = app_of(mut c, atoms, selection_owner)?
+    let link = link_of(payloads.view_of())
+    .Clip { capture: shunt.Capture { payloads, app, link, secret_hint, too_large } }
+}
+
+fn copy_payloads(payloads: [shunt.Payload]) -> Vec<shunt.Payload> {
+    let out: Vec<shunt.Payload> = []
+    for payload in payloads { out.push(shunt.Payload { mime: payload.mime.clone(), data: payload.data.clone() }) }
+    out
+}
+
+fn held_capture(o: Owner) -> shunt.Capture {
+    let payloads = copy_payloads(o.payloads.view_of())
+    let link = link_of(payloads.view_of())
+    shunt.Capture { payloads, app: "", link, secret_hint: false }
+}
+
+fn equip(mut c: shunt.x11.Conn) -> (Atoms, u32, shunt.x11.Fixes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let fixes = c.xfixes()?
+    let atoms = intern(mut c)?
+    let window = c.new_window()?
+    c.sync()?
+    (atoms, window, fixes)
+}
+
+fn open_plain(display: str, xauthority: str) -> Owner needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let conn = shunt.x11.open(display, xauthority)?
+    let made = try equip(mut conn)
+    match move made {
+        .Ok((atoms, window, _)) => Owner { conn: move conn, atoms: atoms.clone(), window, since: 0, owned: false, primary: false, payloads: [], served: [], transfers: [] }
+        .Err(e) => {
+            conn.close()
+            fail e
+        }
+    }
+}
+
+fn close_owner(move o: Owner) needs { std.sys.Net } {
+    let Owner { conn, .. } = move o
+    conn.close()
+}
+
+fn serve_one(mut o: Owner, requestor: u32, target: u32, property: u32) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    if target == o.atoms.targets {
+        let list: Vec<u32> = [o.atoms.targets, o.atoms.timestamp, o.atoms.multiple]
+        for entry in o.served { list.push(entry.atom) }
+        let data = pack(list.view_of())
+        o.conn.change_property(requestor, 0, property, shunt.x11.ATOM_ATOM, 32, data.view_of())?
+        return true
+    }
+    if target == o.atoms.timestamp {
+        let data = pack([o.since])
+        o.conn.change_property(requestor, 0, property, shunt.x11.INTEGER_ATOM, 32, data.view_of())?
+        return true
+    }
+    for i in 0..o.served.len() {
+        if o.served[i].atom != target { continue }
+        let index = o.served[i].payload
+        let size = o.payloads[index].data.len()
+        if size <= DIRECT_MAX_BYTES {
+            let at: u64 = 0
+            let mode: u8 = 0
+            loop {
+                let end = std.num.min(at + CHUNK, size)
+                o.conn.change_property(requestor, mode, property, target, 8, o.payloads[index].data.view_of()[at..end])?
+                at = end
+                mode = 2
+                if at >= size { break }
+            }
+            return true
+        }
+        if o.transfers.len() >= TRANSFERS_MAX { return false }
+        o.conn.watch_window(requestor)?
+        let bound = pack([size.to_u32()])
+        o.conn.change_property(requestor, 0, property, o.atoms.incr, 32, bound.view_of())?
+        o.transfers.push(Transfer { requestor, property, target, payload: index, at: 0, touched_ns: std.sys.Clock.now() })
+        return true
+    }
+    false
+}
+
+fn serve_request(mut o: Owner, packet: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let time = shunt.x11.get32(packet.view_of(), 4)
+    let requestor = shunt.x11.get32(packet.view_of(), 12)
+    let selection = shunt.x11.get32(packet.view_of(), 16)
+    let target = shunt.x11.get32(packet.view_of(), 20)
+    let property = shunt.x11.get32(packet.view_of(), 24)
+    if property == 0 { property = target }
+    let ok = false
+    let offered = (selection == o.atoms.clipboard && o.owned) || (selection == shunt.x11.PRIMARY_ATOM && o.primary)
+    if offered && (time == 0 || time >= o.since) {
+        if target == o.atoms.multiple {
+            let asked = o.conn.property(requestor, property, 0, 128)?
+            if asked is .Some(value) {
+                let pairs = words(value.data.view_of())
+                let at: u64 = 0
+                while at + 1 < pairs.len() {
+                    if pairs[at] == o.atoms.multiple || !serve_one(mut o, requestor, pairs[at], pairs[at + 1])? { pairs[at + 1] = 0 }
+                    at += 2
+                }
+                let data = pack(pairs.view_of())
+                o.conn.change_property(requestor, 0, property, o.atoms.atom_pair, 32, data.view_of())?
+                ok = true
+            }
+        } else {
+            ok = serve_one(mut o, requestor, target, property)?
+        }
+    }
+    o.conn.notify_selection(requestor, time, selection, target, if ok { property } else { 0 })?
+}
+
+fn serve_next_chunk(mut o: Owner, requestor: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    for i in 0..o.transfers.len() {
+        if o.transfers[i].requestor != requestor || o.transfers[i].property != property { continue }
+        let index = o.transfers[i].payload
+        let at = o.transfers[i].at
+        let target = o.transfers[i].target
+        let end = std.num.min(at + CHUNK, o.payloads[index].data.len())
+        let sent = try o.conn.change_property(requestor, 0, property, target, 8, o.payloads[index].data.view_of()[at..end])
+        if sent is .Err(e) {
+            end_transfer(mut o, requestor, property)
+            fail shunt.x11.broken("a large paste broke off after $at bytes: $e")
+        }
+        if end == at {
+            end_transfer(mut o, requestor, property)
+        } else {
+            o.transfers[i].at = end
+            o.transfers[i].touched_ns = std.sys.Clock.now()
+        }
+        return
+    }
+}
+
+fn end_transfer(mut o: Owner, requestor: u32, property: u32) {
+    o.transfers.retain({ t => t.requestor != requestor || t.property != property })
+}
+
+fn cleared(mut o: Owner, selection: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    if o.conn.selection_owner(selection)? == o.window { return }
+    if selection == shunt.x11.PRIMARY_ATOM {
+        o.primary = false
+    } else if selection == o.atoms.clipboard {
+        o.owned = false
+        if o.primary {
+            o.primary = false
+            o.conn.own_selection(0, shunt.x11.PRIMARY_ATOM, o.since)?
+        }
+    }
+}
+
+fn serve(mut o: Owner) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    o.conn.collect()?
+    loop {
+        let next = o.conn.next_event()
+        let .Some(packet) = move next else { break }
+        let code = packet[0] & 0x7f
+        if code == shunt.x11.SELECTION_REQUEST {
+            serve_request(mut o, packet)?
+        } else if code == shunt.x11.PROPERTY_NOTIFY {
+            if packet[16] == 1 { serve_next_chunk(mut o, shunt.x11.get32(packet.view_of(), 4), shunt.x11.get32(packet.view_of(), 8))? }
+        } else if code == shunt.x11.SELECTION_CLEAR {
+            cleared(mut o, shunt.x11.get32(packet.view_of(), 12))?
+        } else if code == shunt.x11.DESTROY_NOTIFY {
+            let closed = shunt.x11.get32(packet.view_of(), 8)
+            o.transfers.retain({ t => t.requestor != closed })
+        }
+    }
+    let now = std.sys.Clock.now()
+    o.transfers.retain({ t => now - t.touched_ns < SERVE_IDLE_NS })
+    if !o.owned && !o.primary && o.transfers.is_empty() && !o.payloads.is_empty() {
+        o.payloads = []
+        o.served = []
+    }
+}
+
+fn claim(mut o: Owner, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let served: Vec<Served> = []
+    let text: Option<u64> = .None
+    let utf8: Option<u64> = .None
+    for i in 0..payloads.len() {
+        let atom = o.conn.atom(payloads[i].mime)?
+        served.push(Served { atom, payload: i })
+        if payloads[i].mime == TEXT_MIME { text = .Some(i) }
+        if payloads[i].mime == UTF8_NAME { utf8 = .Some(i) }
+    }
+    if text is .Some(i) && utf8 is .None { served.push(Served { atom: o.conn.atom(UTF8_NAME)?, payload: i }) }
+    if utf8 is .Some(i) && text is .None { served.push(Served { atom: o.conn.atom(TEXT_MIME)?, payload: i }) }
+    let time = o.conn.server_time(o.window)?
+    o.transfers = []
+    o.payloads = move payloads
+    o.served = move served
+    o.since = time
+    o.conn.own_selection(o.window, o.atoms.clipboard, time)?
+    if o.conn.selection_owner(o.atoms.clipboard)? != o.window {
+        o.owned = false
+        fail shunt.Trouble.Refused { why: "the X server did not give the clipboard" }
+    }
+    o.owned = true
+    o.conn.own_selection(o.window, shunt.x11.PRIMARY_ATOM, time)?
+    o.primary = o.conn.selection_owner(shunt.x11.PRIMARY_ATOM)? == o.window
+}
+
+pub linear struct Wake {
+    ring: Option<std.os.Fd>
+    heard: Option<std.os.Fd>
+}
+
+pub fn new_wake() -> Wake needs { std.sys.Unix } {
+    let made = try std.sys.Unix.pair_nonblocking()
+    match move made {
+        .Ok((ring, heard)) => Wake { ring: .Some(move ring), heard: .Some(move heard) }
+        .Err(_) => Wake { ring: .None, heard: .None }
+    }
+}
+
+fn hub_new(move env: std.sys.EnvMap, move wake: Wake) -> std.sync.Shared<std.sync.Mutex<Hub>> {
+    let display = env.get("DISPLAY") ?? ""
+    let xauthority = env.get("XAUTHORITY") ?? ""
+    if xauthority.len == 0 {
+        let home = env.get("HOME") ?? ""
+        xauthority = "$home/.Xauthority"
+    }
+    let Wake { ring, heard } = move wake
+    std.sync.Shared.new_mutex(Hub { display, xauthority, watching: false, ring: move ring, heard: move heard, owner: .None })
+}
+
+fn hub_drop(move hub: Hub) needs { std.sys.Net } {
+    let Hub { owner, ring, heard, .. } = move hub
+    if move ring is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    if move heard is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    if move owner is .Some(o) { close_owner(move o) }
+}
+
+pub fn release(move hub: std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.sys.Net } {
+    std.sync.Shared.release_mutex_with(move hub) { move value => hub_drop(move value) }
+}
+
+fn target_of(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> (str, str) {
+    std.sync.Shared.with_mutex(hub) { mut h => (h.display.clone(), h.xauthority.clone()) }
+}
+
+fn put_on(mut h: Hub, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let held = std.mem.take(mut h.owner)
+    let .Some(o) = move held else { fail gone("the clipboard watch") }
+    let claimed = try claim(mut o, move payloads)
+    let served = try serve(mut o)
+    install(mut h, move o)
+    match claimed {
+        .Ok(_) => {}
+        .Err(e) => fail e
+    }
+    match served {
+        .Ok(_) => {}
+        .Err(e) => fail e
+    }
+}
+
+pub fn put(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    if payloads.is_empty() { fail shunt.Trouble.Refused { why: "nothing to put on the clipboard" } }
+    if payloads.len() > PAYLOADS_MAX { fail shunt.Trouble.Refused { why: "too many formats" } }
+    let total: u64 = 0
+    for payload in payloads {
+        if payload.mime.len == 0 || payload.mime.len > 255 { fail shunt.Trouble.Refused { why: "a format without a usable name" } }
+        total += payload.data.len()
+    }
+    if total > shunt.CLIP_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: total } }
+    std.sync.Shared.with_mutex(hub) { mut h => put_on(mut h, move payloads)? }
+}
+
+fn held_on(mut h: Hub) -> Option<shunt.Capture> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let held = std.mem.take(mut h.owner)
+    let .Some(o) = move held else { return .None }
+    let asked = try o.conn.selection_owner(o.atoms.clipboard)
+    let served = try serve(mut o)
+    let found: Option<shunt.Capture> = .None
+    let failed: Option<shunt.Trouble> = .None
+    match asked {
+        .Ok(owner) => {
+            if o.owned && owner == o.window { found = .Some(held_capture(o)) }
+        }
+        .Err(e) => { failed = .Some(e) }
+    }
+    install(mut h, move o)
+    match served {
+        .Ok(_) => {}
+        .Err(e) => { failed = .Some(e) }
+    }
+    if move failed is .Some(e) { fail e }
+    found
+}
+
+fn read_fresh(mut reader: Owner) -> shunt.Capture needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+    let slot: u64 = 0
+    let taken = read_content(mut reader.conn, reader.atoms, reader.window, mut slot, .None, 0)?
+    match move taken {
+        .Clip { capture } => capture
+        _ => shunt.Capture { payloads: [], app: "", link: "", secret_hint: false }
+    }
+}
+
+pub fn read_now(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> shunt.Capture needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+    let own = std.sync.Shared.with_mutex(hub) { mut h => held_on(mut h)? }
+    if move own is .Some(capture) { return capture }
+    let (display, xauthority) = target_of(hub)
+    let reader = open_plain(display, xauthority)?
+    let read = try read_fresh(mut reader)
+    close_owner(move reader)
+    match move read {
+        .Ok(capture) => capture
+        .Err(e) => fail e
+    }
+}
+
+fn open_watch(display: str, xauthority: str) -> Watch needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let conn = shunt.x11.open(display, xauthority)?
+    let made = try equip_watch(mut conn)
+    match move made {
+        .Ok((atoms, window, fixes)) => Watch { conn: move conn, atoms: atoms.clone(), fixes, window, slot: 0 }
+        .Err(e) => {
+            conn.close()
+            fail e
+        }
+    }
+}
+
+fn equip_watch(mut c: shunt.x11.Conn) -> (Atoms, u32, shunt.x11.Fixes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let (atoms, window, fixes) = equip(mut c)?
+    c.watch_selection(fixes, window, atoms.clipboard)?
+    (atoms, window, fixes)
+}
+
+fn close_watch(move w: Watch) needs { std.sys.Net } {
+    let Watch { conn, .. } = move w
+    conn.close()
+}
+
+@derive(Copy)
+struct Sockets {
+    own_fd: i32
+    own_window: u32
+    halt_fd: i32
+}
+
+fn sockets_on(mut h: Hub) -> Sockets needs { std.sys.Net } fails { shunt.Trouble } {
+    let halt_fd: i32 = -1
+    if h.heard is .Some(fd) {
+        let got = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.recv_upto(fd, mut got, RINGS)
+        halt_fd = fd.borrow().raw_fd()
+    }
+    if h.owner is .Some(o) { return Sockets { own_fd: o.conn.raw(), own_window: o.window, halt_fd } }
+    fail gone("the clipboard watch")
+}
+
+fn halt_on(mut h: Hub) needs { std.sys.Net } {
+    if h.ring is .Some(fd) { let _ = try std.sys.Net.send(fd, "a") }
+}
+
+pub fn halt(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { std.sys.Net } {
+    std.sync.Shared.with_mutex(hub) { mut h => halt_on(mut h) }
+}
+
+fn rest_on(mut h: Hub) -> u64 {
+    if h.ring is .None { return TICK_NS }
+    if h.owner is .Some(o) { if !o.transfers.is_empty() || !o.conn.events.is_empty() { return TICK_NS } }
+    QUIET_NS
+}
+
+fn serve_on(mut h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let held = std.mem.take(mut h.owner)
+    let .Some(o) = move held else { return }
+    let served = try serve(mut o)
+    install(mut h, move o)
+    match served {
+        .Ok(_) => {}
+        .Err(e) => fail e
+    }
+}
+
+fn wait_both(mut p: std.sys.Poller, wait_ns: u64) needs { std.sys.Poll } fails { shunt.Trouble } {
+    let events: Vec<std.sys.PollEvent> = []
+    let waited = try std.sys.Poll.wait(mut p, mut events, .Some(wait_ns))
+    if waited is .Err(e) { fail shunt.x11.broken(e.kind.message()) }
+}
+
+fn watch_one(mut p: std.sys.Poller, fd: i32, mark: u64) needs { std.sys.Poll } fails { shunt.Trouble } {
+    let added = try std.sys.Poll.register(mut p, fd, std.sys.Token { raw: mark }, std.sys.Interest.of(.Readable))
+    if added is .Err(e) { fail shunt.x11.broken(e.kind.message()) }
+}
+
+fn answer(mut p: std.sys.Poller, hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    watch_one(mut p, own_fd, 1)?
+    if halt_fd >= 0 { watch_one(mut p, halt_fd, 2)? }
+    while !over.load(.Acquire) && !std.tasks.scope_cancelled() {
+        let wait = std.sync.Shared.with_mutex(hub) { mut h =>
+            serve_on(mut h)?
+            rest_on(mut h)
+        }
+        wait_both(mut p, wait)?
+    }
+}
+
+fn follow(mut w: Watch, mut p: std.sys.Poller, own_window: u32, halt_fd: i32, over: std.sync.Atomic<bool>, take: (move shunt.Capture) -> bool) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+    watch_one(mut p, w.conn.raw(), 1)?
+    if halt_fd >= 0 { watch_one(mut p, halt_fd, 2)? }
+    let since: u64 = 0
+    let pending = false
+    loop {
+        if over.load(.Acquire) || std.tasks.scope_cancelled() { return }
+        w.conn.collect()?
+        loop {
+            let next = w.conn.next_event()
+            let .Some(packet) = move next else { break }
+            if (packet[0] & 0x7f) != w.fixes.first_event || packet[1] != 0 { continue }
+            let owner = shunt.x11.get32(packet.view_of(), 8)
+            if owner == own_window {
+                pending = false
+            } else if owner != 0 {
+                if !pending { since = std.sys.Clock.now() }
+                pending = true
+            }
+        }
+        if pending && std.sys.Clock.now() - since >= JOIN_NS {
+            pending = false
+            let taken = try read_content(mut w.conn, w.atoms, w.window, mut w.slot, .Some(w.fixes), own_window)
+            match move taken {
+                .Ok(.Clip { capture }) => {
+                    if !take(move capture) { return }
+                }
+                .Ok(.Superseded) => std.sys.Stdio.eprintln("shunt: clipboard: a change was replaced before it could be read")
+                .Ok(.Nothing) => {}
+                .Err(e) => {
+                    if e is .TimedOut { std.sys.Stdio.eprintln("shunt: clipboard: a change was not delivered in time") } else { fail e }
+                }
+            }
+            continue
+        }
+        if !w.conn.events.is_empty() { continue }
+        let wait = if halt_fd >= 0 { QUIET_NS } else { TICK_NS }
+        if pending {
+            let spent = std.sys.Clock.now() - since
+            wait = if spent < JOIN_NS { JOIN_NS - spent } else { 0 }
+        }
+        wait_both(mut p, wait)?
+    }
+}
+
+fn poller() -> std.sys.Poller needs { std.sys.Poll } fails { shunt.Trouble } {
+    let opened = try std.sys.Poll.open()
+    match move opened {
+        .Ok(p) => move p
+        .Err(e) => fail shunt.x11.broken(e.kind.message())
+    }
+}
+
+fn shut(mut p: std.sys.Poller) needs { std.sys.Poll } {
+    if (try std.sys.Poll.close(mut p)) is .Err(_) {}
+}
+
+fn answer_all(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let p = poller()?
+    let done: Result<(), shunt.Trouble> = try answer(mut p, hub, own_fd, halt_fd, over)
+    shut(mut p)
+    if done is .Err(e) { fail e }
+}
+
+fn follow_all(mut w: Watch, own_window: u32, halt_fd: i32, over: std.sync.Atomic<bool>, take: (move shunt.Capture) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+    let p = poller()?
+    let done: Result<(), shunt.Trouble> = try follow(mut w, mut p, own_window, halt_fd, over, take)
+    shut(mut p)
+    if done is .Err(e) { fail e }
+}
+
+fn answering(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) -> Option<shunt.Trouble> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let done: Result<(), shunt.Trouble> = try answer_all(hub, own_fd, halt_fd, over)
+    over.store(true, .Release)
+    halt(hub)
+    done.err()
+}
+
+fn session(mut w: Watch, hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shunt.Capture) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { shunt.Trouble } {
+    let sockets = std.sync.Shared.with_mutex(hub) { mut h => sockets_on(mut h)? }
+    let over = std.sync.Atomic.new(false)
+    let stopped: Option<shunt.Trouble> = .None
+    let done: Result<(), shunt.Trouble> = .Ok(())
+    scope {
+        let answers = fork { answering(hub, sockets.own_fd, sockets.halt_fd, over) }
+        done = try follow_all(mut w, sockets.own_window, sockets.halt_fd, over, take)
+        over.store(true, .Release)
+        halt(hub)
+        stopped = std.tasks.Task.join_ok(move answers)
+    }
+    match done {
+        .Ok(_) => {}
+        .Err(e) => fail e
+    }
+    if stopped is .Some(e) { fail e }
+}
+
+fn start(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> Watch needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let (display, xauthority) = target_of(hub)
+    let w = open_watch(display, xauthority)?
+    let made = try open_plain(display, xauthority)
+    match move made {
+        .Ok(o) => {
+            std.sync.Shared.with_mutex(hub) { mut h => install(mut h, move o) }
+            move w
+        }
+        .Err(e) => {
+            close_watch(move w)
+            fail e
+        }
+    }
+}
+
+fn install(mut h: Hub, move o: Owner) needs { std.sys.Net } {
+    let old = std.mem.replace(mut h.owner, .Some(move o))
+    if move old is .Some(previous) { close_owner(move previous) }
+}
+
+fn drop_owner(mut h: Hub) needs { std.sys.Net } {
+    let old = std.mem.take(mut h.owner)
+    if move old is .Some(previous) { close_owner(move previous) }
+}
+
+fn begin_watching(mut h: Hub) fails { shunt.Trouble } {
+    if h.watching { fail shunt.Trouble.Refused { why: "the clipboard is already watched" } }
+    h.watching = true
+}
+
+fn pause_for(ms: u64) needs { std.sys.Clock } {
+    let left = ms
+    while left > 0 && !std.tasks.scope_cancelled() {
+        let step = std.num.min(left, 100)
+        std.sys.Clock.sleep(std.time.millis(step.to_i64()))
+        left -= step
+    }
+}
+
+fn keep_watching(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shunt.Capture) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { shunt.Trouble } {
+    let connected = false
+    let lost_at: u64 = 0
+    let pause = PAUSE_FIRST_MS
+    while !std.tasks.scope_cancelled() {
+        let started = try start(hub)
+        match move started {
+            .Err(e) => {
+                if !connected || e is .Unsupported { fail e }
+                pause_for(pause)
+                pause = std.num.min(pause * 2, PAUSE_MAX_MS)
+            }
+            .Ok(w) => {
+                connected = true
+                let began = std.sys.Clock.now()
+                if lost_at != 0 {
+                    let gap = (began - lost_at) / 1_000_000
+                    std.sys.Stdio.eprintln("shunt: clipboard watch is back after a gap of $gap ms")
+                }
+                let ran = try session(mut w, hub, take)
+                close_watch(move w)
+                std.sync.Shared.with_mutex(hub) { mut h => drop_owner(mut h) }
+                match ran {
+                    .Ok(_) => return
+                    .Err(e) => {
+                        lost_at = std.sys.Clock.now()
+                        std.sys.Stdio.eprintln("shunt: clipboard watch lost: $e")
+                        if lost_at - began > 5_000_000_000 { pause = PAUSE_FIRST_MS }
+                        pause_for(pause)
+                        pause = std.num.min(pause * 2, PAUSE_MAX_MS)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn watch(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shunt.Capture) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { shunt.Trouble } {
+    std.sync.Shared.with_mutex(hub) { mut h => begin_watching(mut h)? }
+    let done = try keep_watching(hub, take)
+    std.sync.Shared.with_mutex(hub) { mut h => h.watching = false }
+    match done {
+        .Ok(_) => {}
+        .Err(e) => fail e
+    }
+}
+
+pub fn hub(move env: std.sys.EnvMap, move wake: Wake) -> std.sync.Shared<std.sync.Mutex<Hub>> { hub_new(move env, move wake) }
+
+pub layer shunt.Board.X11(move env: std.sys.EnvMap, move wake: shunt.board.Wake): shunt.Board needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let shared: std.sync.Shared<std.sync.Mutex<shunt.board.Hub>> = shunt.board.hub(move env, move wake)
+    defer shunt.board.release(move shared)
+
+    fn watch(take: (move shunt.Capture) -> bool) fails { shunt.Trouble } { shunt.board.watch(shared, take)? }
+    fn read_now() -> shunt.Capture fails { shunt.Trouble } { shunt.board.read_now(shared)? }
+    fn put(move payloads: Vec<shunt.Payload>) fails { shunt.Trouble } { shunt.board.put(shared, move payloads)? }
+    fn leave() { shunt.board.halt(shared) }
+}

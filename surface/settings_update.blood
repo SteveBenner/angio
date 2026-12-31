@@ -1,0 +1,1117 @@
+namespace shunt.window
+
+pub enum SettingsMsg {
+    Heard { answer: Answer }
+    Press { act: SettingsAct }
+    Segment { act: SettingsAct, at: u64 }
+    Step { back: bool }
+    Activate
+    Arrow { dx: i64, dy: i64 }
+    Escape
+    Go { at: u64 }
+    Close
+    FieldFocus { act: SettingsAct }
+    Typed { act: SettingsAct, change: ui.FieldChange }
+    BodyText { text: str }
+    BodyKey { key: ui.KeyIn }
+    Pasted { text: str }
+    PasteWanted
+    Recorded { key: str, mods: ui.Mods }
+    Struck { keys: str }
+    RecordCancel
+    Slide { part: f32, done: bool }
+    HoldDown { act: SettingsAct, source: u64 }
+    HoldUp { source: u64 }
+    HoldOut
+    HoldBlur
+    Frame
+    Away
+    Wheel { dy: f32 }
+    Expire { stamp: u64 }
+    ReaderLook { stamp: u64 }
+}
+
+pub const SETTINGS_CAPS: [u64; 9] = [33_554_432, 67_108_864, 134_217_728, 268_435_456, 536_870_912, 1_073_741_824, 2_147_483_648, 4_294_967_296, 0]
+pub const SETTINGS_CAP_NAMES: [str; 9] = ["32 MB", "64 MB", "128 MB", "256 MB", "512 MB", "1 GB", "2 GB", "4 GB", "No limit"]
+pub const SETTINGS_SCALE_LOW: f32 = 0.8
+pub const SETTINGS_SCALE_HIGH: f32 = 2.0
+
+priv const SETTINGS_ALL_MS: i64 = 9_223_372_036_854_775_807
+
+pub fn settings_cap_index(cap: Option<u64>) -> u64 {
+    let .Some(bytes) = cap else { return 8u64 }
+    for i in 0..8u64 {
+        if SETTINGS_CAPS[i] >= bytes { return i }
+    }
+    7u64
+}
+
+pub fn settings_cap_note(bytes: u64) -> str {
+    if bytes == 33_554_432u64 { return "Single clips can then be at most 16 MB." }
+    if bytes == 67_108_864u64 { return "Single clips can then be at most 32 MB." }
+    ""
+}
+
+pub fn settings_order(s: SettingsState) -> shunt.DeleteOrder {
+    if !s.range {
+        return shunt.DeleteOrder { ids: [], from_ms: 0i64, to_ms: SETTINGS_ALL_MS, whole_range: true, with_kept: s.with_kept }
+    }
+    shunt.DeleteOrder {
+        ids: []
+        from_ms: calendar_begin_ms(s.from_day, s.zone_s)
+        to_ms: calendar_begin_ms(s.to_day + 1i64, s.zone_s) - 1i64
+        whole_range: true
+        with_kept: s.with_kept
+    }
+}
+
+pub fn settings_hold_ready(s: SettingsState, act: SettingsAct) -> bool {
+    match act {
+        .DialogHold => s.dialog,
+        .Delete => {
+            if s.page != .History || s.deletion != .Idle { return false }
+            let .Some(count) = s.count else { return false }
+            count.clips > 0u64
+        }
+        _ => false,
+    }
+}
+
+pub fn settings_shortcut_name(key: ui.KeyIn) -> str {
+    match key {
+        .Space => "Space",
+        .Enter => "Enter",
+        .Insert => "Insert",
+        .Home => "Home",
+        .End => "End",
+        .PageUp => "Page Up",
+        .PageDown => "Page Down",
+        .Left => "Left",
+        .Right => "Right",
+        .Up => "Up",
+        .Down => "Down",
+        .F { n } => "F$n",
+        .Char { ch } => std.text.upper(std.text.from_scalar(ch)),
+        _ => "",
+    }
+}
+
+pub fn settings_stops(s: SettingsState) -> Vec<SettingsAct> {
+    let out: Vec<SettingsAct> = []
+    if s.reader {
+        reader_stops(s, mut out)
+        return out
+    }
+    if s.first {
+        first_stops(s, mut out)
+        return out
+    }
+    if s.dialog {
+        out.push(.DialogKeep)
+        out.push(.DialogHold)
+        return out
+    }
+    match s.popup {
+        .Cap => {
+            for i in 0..9u64 { out.push(.CapItem { at: i }) }
+            return out
+        }
+        .Ignore => {
+            let count = settings_offer(s).len()
+            for i in 0..count { out.push(.IgnoreItem { at: i }) }
+            return out
+        }
+        .Calendar { cursor, .. } => {
+            out.push(.CalDay { day: cursor })
+            out.push(.CalPrev)
+            out.push(.CalNext)
+            return out
+        }
+        .Closed => {}
+    }
+    out.push(.Nav { at: settings_page_index(s.page) })
+    match s.page {
+        .General => general_stops(s, mut out),
+        .History => history_stops(s, mut out),
+        .Snippets => snippets_stops(s, mut out),
+        .Devices => devices_stops(s, mut out),
+        .Mirrors => mirrors_stops(s, mut out),
+        .Agents => agents_stops(s, mut out),
+        .About => {}
+    }
+    out
+}
+
+pub fn settings_join_line(s: SettingsState) -> str {
+    if !s.join_apart { return s.line_field.value.clone() }
+    let address = s.join_address_field.value.clone()
+    let code = s.join_code_field.value.clone()
+    if address.is_empty() || code.is_empty() { return "" }
+    "$address $code"
+}
+
+pub fn settings_offer(s: SettingsState) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(facts) = s.facts else { return out }
+    for app in facts.apps_seen {
+        if !std.Vec.contains(facts.settings.ignored_apps, app) && out.len() < 9u64 { out.push(app.clone()) }
+    }
+    out
+}
+
+priv fn settings_focus_to(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.focus == .SnipBody && act != .SnipBody { s.paste_wanted = false }
+    s.focus = act
+    let root: str = if s.first { "first" } else { "settings" }
+    match act {
+        .Delete => cmds.focus(ctl_id(root, ["page", "$act"])),
+        .DialogHold => cmds.focus(ctl_id(root, ["scrim", "dialog", "$act"])),
+        .DeviceName | .Relay | .SnipTitle | .SnipFolder | .SetupCode | .JoinLine | .JoinAddress | .JoinCode | .RestoreCode => cmds.focus(ctl_id(root, ["page", "$act"]).child("input")),
+        .SnipBody | .Recorder => cmds.focus(ctl_id(root, ["page", "$act"])),
+        _ => cmds.focus(ctl_id(root, ["sink"])),
+    }
+}
+
+priv fn settings_send(mut s: SettingsState, move wish: shunt.desk.Wish) -> u64 {
+    s.tag += 1u64
+    let tag = s.tag
+    s.errands.push(.Wish { tag: tag, wish: move wish })
+    tag
+}
+
+priv fn settings_recount(mut s: SettingsState) {
+    s.tag += 1u64
+    s.count_tag = s.tag
+    s.count = .None
+    let order = settings_order(s)
+    s.errands.push(.WouldDelete { tag: s.tag, order: move order })
+}
+
+priv fn settings_freeable(mut s: SettingsState) {
+    s.errands.push(.WouldFree { how: .OlderThan { days: 90u32 } })
+    s.errands.push(.WouldFree { how: .LargerThan { bytes: 10_485_760u64 } })
+    s.errands.push(.WouldFree { how: .Images })
+}
+
+priv fn settings_hold_reset(mut s: SettingsState) {
+    s.hold.reset()
+    s.hold_act = .Nothing
+    s.hold_armed = false
+}
+
+priv fn settings_let_go(mut s: SettingsState) {
+    if !s.hold.held() { return }
+    s.hold.let_go(s.now_ns)
+    s.hold_armed = false
+    if s.hold_act == .Delete { s.let_go_line = true }
+}
+
+priv fn settings_choice_changed(mut s: SettingsState) {
+    settings_hold_reset(mut s)
+    s.let_go_line = false
+    s.deletion = .Idle
+    settings_recount(mut s)
+}
+
+priv fn settings_snippets_ask(mut s: SettingsState) {
+    s.snippet_serial += 1u64
+    let ask = shunt.Ask { kind: .Some(shunt.Kind.Snippet), limit: 200u64, serial: s.snippet_serial }
+    s.errands.push(.Page { ask: move ask })
+}
+
+pub fn settings_show_page(mut s: SettingsState, page: SettingsPage, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.page = page
+    s.popup = .Closed
+    s.ask = .Nothing
+    s.note = ""
+    s.recording = false
+    s.keys_note = ""
+    s.refused_keys = false
+    s.snippet = .None
+    s.snippet_top = 0u64
+    s.code = ""
+    s.copied = false
+    s.path_tag = 0u64
+    s.scale_drag = .None
+    s.let_go_line = false
+    s.deletion = .Idle
+    settings_hold_reset(mut s)
+    s.errands.push(.Facts)
+    if page == .History {
+        if s.from_day == 0i64 {
+            s.to_day = calendar_today(s.wall_ms, s.zone_s)
+            s.from_day = s.to_day - 6i64
+        }
+        settings_freeable(mut s)
+        settings_recount(mut s)
+    }
+    if page == .Snippets { settings_snippets_ask(mut s) }
+    settings_focus_to(mut s, .Nav { at: settings_page_index(page) }, mut cmds)
+}
+
+priv fn settings_step(mut s: SettingsState, back: bool, mut cmds: ui.Cmds<SettingsMsg>) {
+    settings_let_go(mut s)
+    let stops = settings_stops(s)
+    if stops.is_empty() { return }
+    let count = stops.len()
+    let at: Option<u64> = .None
+    for i in 0..count {
+        if stops[i] == s.focus { at = .Some(i) }
+    }
+    let next: u64 = match at {
+        .Some(i) => if back { (i + count - 1u64) % count } else { (i + 1u64) % count },
+        .None => if back { count - 1u64 } else { 0u64 },
+    }
+    s.ring = true
+    settings_focus_to(mut s, stops[next], mut cmds)
+}
+
+priv fn settings_open_snippet(mut s: SettingsState, move snippet: SettingsSnippet, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.snippet = .Some(move snippet)
+    settings_focus_to(mut s, .SnipTitle, mut cmds)
+}
+
+priv fn settings_blank_snippet() -> SettingsSnippet {
+    SettingsSnippet { id: .None, title: ui.TextField {}, folder: ui.TextField {} }
+}
+
+priv fn settings_save_snippet(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    let .Some(snippet) = std.mem.replace(mut s.snippet, .None) else { return }
+    let title = snippet.title.value.clone()
+    let folder = snippet.folder.value.clone()
+    let text = snippet.body.clone()
+    if title.is_empty() && text.is_empty() {
+        s.snippet = .Some(move snippet)
+        s.note = "A snippet needs a title or a text."
+        return
+    }
+    let id: Option<str> = if snippet.id is .Some(known) { .Some(known.clone()) } else { .None }
+    s.note = ""
+    let _ = settings_send(mut s, .Snippet { id: move id, title: title, folder: folder, text: text })
+    settings_focus_to(mut s, .SnipNew, mut cmds)
+}
+
+priv fn settings_confirm(mut s: SettingsState, yes: bool, mut cmds: ui.Cmds<SettingsMsg>) {
+    let ask = s.ask
+    s.ask = .Nothing
+    if !yes {
+        settings_focus_to(mut s, .Nav { at: settings_page_index(s.page) }, mut cmds)
+        return
+    }
+    match ask {
+        .Nothing => {}
+        .Prune { at } => {
+            let how: shunt.desk.Prune = if at == 0u64 { .OlderThan { days: 90u32 } } else if at == 1u64 { .LargerThan { bytes: 10_485_760u64 } } else { .Images }
+            let _ = settings_send(mut s, .PruneNow { how: how })
+        }
+        .Cap { bytes } => {
+            let _ = settings_send(mut s, .Cap { bytes: .Some(bytes) })
+        }
+        .Remove { at } => {
+            let id = if s.facts is .Some(facts) && at < facts.devices.len() { facts.devices[at].id.clone() } else { "" }
+            if !id.is_empty() {
+                s.also_from = if s.facts is .Some(facts) { facts.devices[at].name.clone() } else { "" }
+                s.drop_tag = settings_send(mut s, .DropDevice { id: id })
+            }
+        }
+        .MirrorDrop { at } => {
+            let id = if s.facts is .Some(facts) && at < facts.mirrors.len() { facts.mirrors[at].place.id.clone() } else { "" }
+            if !id.is_empty() { let _ = settings_send(mut s, .DropMirror { id: id }) }
+        }
+        .Snippet => {
+            let id = if s.snippet is .Some(snippet) {
+                if snippet.id is .Some(known) { known.clone() } else { "" }
+            } else {
+                ""
+            }
+            s.snippet = .None
+            if !id.is_empty() { let _ = settings_send(mut s, .DeleteClips { ids: [id], only_here: false }) }
+        }
+        .LeaveRelay => {
+            let _ = settings_send(mut s, .LeaveRelay)
+        }
+    }
+    settings_focus_to(mut s, .Nav { at: settings_page_index(s.page) }, mut cmds)
+}
+
+priv fn settings_ask_for(mut s: SettingsState, ask: SettingsAsk, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.ask = ask
+    s.ask_stamp += 1u64
+    cmds.after(std.time.millis(SETTINGS_CONFIRM_MS), SettingsMsg.Expire { stamp: s.ask_stamp })
+    settings_focus_to(mut s, .No, mut cmds)
+}
+
+priv fn settings_pick_cap(mut s: SettingsState, at: u64, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.popup = .Closed
+    if at >= 9u64 { return }
+    let used = if s.facts is .Some(facts) { facts.usage.bytes } else { 0u64 }
+    if at == 8u64 {
+        let _ = settings_send(mut s, .Cap { bytes: .None })
+    } else if SETTINGS_CAPS[at] < used {
+        s.free_cap = .None
+        s.errands.push(.WouldFree { how: .ToCap { bytes: SETTINGS_CAPS[at] } })
+        settings_ask_for(mut s, .Cap { bytes: SETTINGS_CAPS[at] }, mut cmds)
+        return
+    } else {
+        let _ = settings_send(mut s, .Cap { bytes: .Some(SETTINGS_CAPS[at]) })
+    }
+    settings_focus_to(mut s, .Cap, mut cmds)
+}
+
+priv fn settings_pick_day(mut s: SettingsState, day: i64, mut cmds: ui.Cmds<SettingsMsg>) {
+    let to = if s.popup is .Calendar { to: end, .. } { end } else { return }
+    s.popup = .Closed
+    if to {
+        s.to_day = day
+        if s.from_day > day { s.from_day = day }
+    } else {
+        s.from_day = day
+        if s.to_day < day { s.to_day = day }
+    }
+    settings_choice_changed(mut s)
+    settings_focus_to(mut s, if to { SettingsAct.DateTo } else { SettingsAct.DateFrom }, mut cmds)
+}
+
+priv fn settings_calendar_open(mut s: SettingsState, to: bool, mut cmds: ui.Cmds<SettingsMsg>) {
+    let cursor = if to { s.to_day } else { s.from_day }
+    s.popup = .Calendar { to: to, cursor: cursor }
+    settings_focus_to(mut s, .CalDay { day: cursor }, mut cmds)
+}
+
+priv fn settings_calendar_move(mut s: SettingsState, cursor: i64, mut cmds: ui.Cmds<SettingsMsg>) {
+    let to = if s.popup is .Calendar { to: end, .. } { end } else { return }
+    s.popup = .Calendar { to: to, cursor: cursor }
+    if s.focus is .CalDay { .. } { settings_focus_to(mut s, .CalDay { day: cursor }, mut cmds) }
+}
+
+priv fn settings_quick_range(mut s: SettingsState, act: SettingsAct) {
+    let today = calendar_today(s.wall_ms, s.zone_s)
+    s.to_day = today
+    s.from_day = match act {
+        .Week => today - calendar_weekday(today).to_i64(),
+        .Month => calendar_month_start(today),
+        _ => today,
+    }
+    s.range = true
+    settings_choice_changed(mut s)
+}
+
+priv fn settings_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
+    match act {
+        .Nothing => {}
+        .Nav { at } => settings_show_page(mut s, settings_page_at(at), mut cmds),
+        .Change => {
+            s.recording = true
+            s.refused_keys = false
+            s.keys_note = ""
+            settings_focus_to(mut s, .Recorder, mut cmds)
+        }
+        .Recorder => settings_focus_to(mut s, .Recorder, mut cmds),
+        .Login => {
+            let on = if s.facts is .Some(facts) { !facts.settings.start_at_login } else { false }
+            let _ = settings_send(mut s, .StartAtLogin { on: on })
+        }
+        .ReadImages => {
+            let on = if s.facts is .Some(facts) { !facts.settings.read_images } else { false }
+            let _ = settings_send(mut s, .ReadImages { on: on })
+        }
+        .Pause15 => {
+            let _ = settings_send(mut s, .Pause { minutes: .Some(15u32) })
+        }
+        .Pause60 => {
+            let _ = settings_send(mut s, .Pause { minutes: .Some(60u32) })
+        }
+        .PauseOn => {
+            let _ = settings_send(mut s, .Pause { minutes: .None })
+        }
+        .Resume => {
+            let _ = settings_send(mut s, .Resume)
+        }
+        .Cap => {
+            s.popup = if s.popup is .Cap { SettingsPopup.Closed } else { SettingsPopup.Cap }
+            let current = if s.facts is .Some(facts) { settings_cap_index(facts.settings.cap_bytes) } else { DEFAULT_CAP_INDEX }
+            if s.popup is .Cap { settings_focus_to(mut s, .CapItem { at: current }, mut cmds) }
+        }
+        .CapItem { at } => if s.first {
+            s.first_cap = at
+            s.popup = .Closed
+            settings_focus_to(mut s, .FirstSize, mut cmds)
+        } else {
+            settings_pick_cap(mut s, at, mut cmds)
+        },
+        .Prune { at } => settings_ask_for(mut s, .Prune { at: at }, mut cmds),
+        .Yes => settings_confirm(mut s, true, mut cmds),
+        .No => settings_confirm(mut s, false, mut cmds),
+        .DateFrom => settings_calendar_open(mut s, false, mut cmds),
+        .DateTo => settings_calendar_open(mut s, true, mut cmds),
+        .Today | .Week | .Month => settings_quick_range(mut s, act),
+        .OnlyDevice => {
+            settings_hold_reset(mut s)
+            s.only_here = !s.only_here
+            s.let_go_line = false
+            s.deletion = .Idle
+        }
+        .Kept => {
+            s.with_kept = !s.with_kept
+            settings_choice_changed(mut s)
+        }
+        .CalPrev | .CalNext => {
+            if s.popup is .Calendar { cursor, .. } {
+                let by: i64 = if act is .CalPrev { -1i64 } else { 1i64 }
+                settings_calendar_move(mut s, calendar_month_step(cursor, by), mut cmds)
+            }
+        }
+        .CalDay { day } => settings_pick_day(mut s, day, mut cmds),
+        .SnipNew => settings_open_snippet(mut s, settings_blank_snippet(), mut cmds),
+        .SnipRow { at } => {
+            if at < s.snippets.len() {
+                let id = s.snippets[at].id.clone()
+                s.errands.push(.Look { id: id })
+            }
+        }
+        .SnipBody => settings_focus_to(mut s, .SnipBody, mut cmds),
+        .SnipSave => settings_save_snippet(mut s, mut cmds),
+        .SnipCancel => {
+            s.snippet = .None
+            s.note = ""
+            settings_focus_to(mut s, .SnipNew, mut cmds)
+        }
+        .SnipDelete => settings_ask_for(mut s, .Snippet, mut cmds),
+        .Connect => {
+            let address = s.relay_field.value.clone()
+            let code = s.setup_field.value.clone()
+            if !address.is_empty() && !code.is_empty() { let _ = settings_send(mut s, .ConnectRelay { address: address, code: code }) }
+        }
+        .Join => {
+            let line = settings_join_line(s)
+            if !line.is_empty() && s.path_tag == 0u64 {
+                let tag = settings_send(mut s, .Join { line: line })
+                if s.first { s.path_tag = tag }
+            }
+        }
+        .Restore => {
+            let folder = s.restore_folder.clone()
+            let code = s.restore_field.value.clone()
+            if !folder.is_empty() && !code.is_empty() && s.path_tag == 0u64 { s.path_tag = settings_send(mut s, .Restore { folder: folder, code: code }) }
+        }
+        .JoinApart => s.join_apart = !s.join_apart,
+        .Guide => {
+            let _ = settings_send(mut s, .OpenGuide)
+        }
+        .CopyLine => {
+            if !s.code.is_empty() {
+                let text = s.code.clone()
+                let _ = settings_send(mut s, .CopySecret { text: text })
+                s.copied = true
+            }
+        }
+        .AlsoKeep => {
+            s.also_ids = []
+            s.also_names = []
+            settings_focus_to(mut s, .AddDevice, mut cmds)
+        }
+        .AlsoRemove => {
+            let ids = std.mem.replace(mut s.also_ids, [])
+            s.also_names = []
+            for id in ids { s.drop_tag = settings_send(mut s, .DropDevice { id: id.clone() }) }
+            settings_focus_to(mut s, .AddDevice, mut cmds)
+        }
+        .LeaveRelay => settings_ask_for(mut s, .LeaveRelay, mut cmds),
+        .AddDevice => s.errands.push(.PairingCode),
+        .Remove { at } => settings_ask_for(mut s, .Remove { at: at }, mut cmds),
+        .Mirror { .. } => s.errands.push(.PickFolder { title: "Choose a folder for the mirror" }),
+        .MirrorDrop { at } => settings_ask_for(mut s, .MirrorDrop { at: at }, mut cmds),
+        .Agents => {
+            if s.agents_on() {
+                let _ = settings_send(mut s, .AgentsSeeAll { on: false })
+            } else {
+                settings_hold_reset(mut s)
+                s.dialog = true
+                s.ring = true
+                settings_focus_to(mut s, .DialogKeep, mut cmds)
+            }
+        }
+        .Ignore => {
+            s.popup = if s.popup is .Ignore { SettingsPopup.Closed } else { SettingsPopup.Ignore }
+            if s.popup is .Ignore { settings_focus_to(mut s, .IgnoreItem { at: 0u64 }, mut cmds) }
+        }
+        .IgnoreItem { at } => {
+            let offer = settings_offer(s)
+            s.popup = .Closed
+            if at < offer.len() { let _ = settings_send(mut s, .IgnoreApp { app: offer[at].clone(), on: true }) }
+            settings_focus_to(mut s, .Ignore, mut cmds)
+        }
+        .Unignore { at } => {
+            let app = if s.facts is .Some(facts) && at < facts.settings.ignored_apps.len() { facts.settings.ignored_apps[at].clone() } else { "" }
+            if !app.is_empty() { let _ = settings_send(mut s, .IgnoreApp { app: app, on: false }) }
+        }
+        .DialogKeep => {
+            settings_hold_reset(mut s)
+            s.dialog = false
+            settings_focus_to(mut s, .Agents, mut cmds)
+        }
+        .ReaderSetup | .ReaderCopy | .ReaderInstall | .ReaderClose => reader_press(mut s, act, mut cmds),
+        .FirstUse | .FirstSkip | .FirstSize | .FirstNext | .FirstCopy | .FirstSave | .FirstKept | .FirstDone => first_press(mut s, act, mut cmds),
+        .FirstFresh | .FirstJoin | .FirstRestore | .FirstBack | .FirstFolder | .FirstAllow => first_press(mut s, act, mut cmds),
+        .Theme | .Scale | .DeviceName | .Mode | .Delete | .SnipTitle | .SnipFolder | .Relay | .DialogHold => settings_focus_to(mut s, act, mut cmds),
+        .SetupCode | .JoinLine | .JoinAddress | .JoinCode | .RestoreCode => settings_focus_to(mut s, act, mut cmds),
+    }
+}
+
+priv fn settings_scale_to(mut s: SettingsState, value: f32) {
+    let stepped = std.f32.ceil(std.f32.clamp(value, SETTINGS_SCALE_LOW, SETTINGS_SCALE_HIGH) * 20.0 - 0.5) / 20.0
+    s.scale_drag = .None
+    let _ = settings_send(mut s, .Scale { value: stepped.to_f64() })
+}
+
+priv fn settings_segment(mut s: SettingsState, act: SettingsAct, at: u64, mut cmds: ui.Cmds<SettingsMsg>) {
+    match act {
+        .Theme => {
+            let name: str = if at == 0u64 { "auto" } else if at == 1u64 { "dark" } else { "light" }
+            let _ = settings_send(mut s, .Theme { name: name })
+        }
+        .Mode => {
+            s.range = at == 1u64
+            settings_choice_changed(mut s)
+        }
+        _ => {}
+    }
+    settings_focus_to(mut s, act, mut cmds)
+}
+
+priv fn settings_arrow(mut s: SettingsState, dx: i64, dy: i64, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.popup is .Calendar { cursor, .. } {
+        if s.focus is .CalDay { .. } {
+            settings_calendar_move(mut s, cursor + dx + dy * 7i64, mut cmds)
+            return
+        }
+    }
+    if s.popup != .Closed {
+        if dy != 0i64 { settings_step(mut s, dy < 0i64, mut cmds) }
+        return
+    }
+    let step = dx + dy
+    match s.focus {
+        .Theme => {
+            let current: i64 = if s.facts is .Some(facts) {
+                if facts.settings.theme == "dark" { 1i64 } else if facts.settings.theme == "light" { 2i64 } else { 0i64 }
+            } else {
+                0i64
+            }
+            let next = std.num.clamp(current + step, 0i64, 2i64)
+            if next != current { settings_segment(mut s, .Theme, next.to_u64(), mut cmds) }
+        }
+        .Mode => {
+            let next = std.num.clamp((if s.range { 1i64 } else { 0i64 }) + step, 0i64, 1i64)
+            if (next == 1i64) != s.range { settings_segment(mut s, .Mode, next.to_u64(), mut cmds) }
+        }
+        .Scale => settings_scale_to(mut s, s.scale() + step.to_f32() * 0.05),
+        _ => settings_step(mut s, step < 0i64, mut cmds),
+    }
+}
+
+priv fn settings_escape(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.hold.held() {
+        settings_let_go(mut s)
+        return
+    }
+    if s.recording {
+        s.recording = false
+        settings_focus_to(mut s, .Change, mut cmds)
+    } else if s.popup is .Calendar { to, .. } {
+        s.popup = .Closed
+        settings_focus_to(mut s, if to { SettingsAct.DateTo } else { SettingsAct.DateFrom }, mut cmds)
+    } else if s.popup is .Cap {
+        s.popup = .Closed
+        settings_focus_to(mut s, if s.first { SettingsAct.FirstSize } else { SettingsAct.Cap }, mut cmds)
+    } else if s.reader {
+        reader_press(mut s, .ReaderClose, mut cmds)
+    } else if s.popup is .Ignore {
+        s.popup = .Closed
+        settings_focus_to(mut s, .Ignore, mut cmds)
+    } else if s.dialog {
+        settings_press(mut s, .DialogKeep, mut cmds)
+    } else if s.ask != .Nothing {
+        settings_confirm(mut s, false, mut cmds)
+    } else if s.snippet is .Some(_) {
+        settings_press(mut s, .SnipCancel, mut cmds)
+    } else if !s.first {
+        s.closed = true
+    }
+}
+
+priv fn settings_body_move(body: str, caret: u64, key: ui.KeyIn) -> u64 {
+    let bytes: [u8] = body
+    let at = std.num.min(caret, bytes.len)
+    let line = at
+    while line > 0u64 && bytes[line - 1u64] != 10u8 { line -= 1u64 }
+    let end = at
+    while end < bytes.len && bytes[end] != 10u8 { end += 1u64 }
+    let column = at - line
+    let next: u64 = match key {
+        .Left => {
+            let n = at
+            while n > 0u64 {
+                n -= 1u64
+                if (bytes[n] & 192u8) != 128u8 { break }
+            }
+            n
+        }
+        .Right => {
+            let n = at
+            while n < bytes.len {
+                n += 1u64
+                if n == bytes.len || (bytes[n] & 192u8) != 128u8 { break }
+            }
+            n
+        }
+        .Home => line,
+        .End => end,
+        .Up => {
+            if line == 0u64 {
+                0u64
+            } else {
+                let above = line - 1u64
+                while above > 0u64 && bytes[above - 1u64] != 10u8 { above -= 1u64 }
+                std.num.min(above + column, line - 1u64)
+            }
+        }
+        .Down => {
+            if end == bytes.len {
+                bytes.len
+            } else {
+                let below = end + 1u64
+                let far = below
+                while far < bytes.len && bytes[far] != 10u8 { far += 1u64 }
+                std.num.min(below + column, far)
+            }
+        }
+        _ => at,
+    }
+    let back = next
+    while back > 0u64 && back < bytes.len && (bytes[back] & 192u8) == 128u8 { back -= 1u64 }
+    back
+}
+
+priv fn settings_body_insert(mut s: SettingsState, text: str) {
+    if s.snippet is .Some(_) {
+        let .Some(snippet) = std.mem.replace(mut s.snippet, .None) else { return }
+        if snippet.body.len() + text.len() <= SETTINGS_SNIPPET_BYTES {
+            let out = snippet.body[0u64..snippet.caret].clone()
+            out.push(text)
+            out.push(snippet.body[snippet.caret..snippet.body.len()])
+            snippet.caret += text.len()
+            snippet.body = out
+        }
+        s.snippet = .Some(move snippet)
+    }
+}
+
+priv fn settings_body_key(mut s: SettingsState, key: ui.KeyIn) {
+    if key is .Enter {
+        settings_body_insert(mut s, "\n")
+        return
+    }
+    if key is .Space {
+        settings_body_insert(mut s, " ")
+        return
+    }
+    let .Some(snippet) = std.mem.replace(mut s.snippet, .None) else { return }
+    if key is .Backspace || key is .Delete {
+        let from = if key is .Backspace { settings_body_move(snippet.body, snippet.caret, .Left) } else { snippet.caret }
+        let to = if key is .Backspace { snippet.caret } else { settings_body_move(snippet.body, snippet.caret, .Right) }
+        if to > from {
+            let out = snippet.body[0u64..from].clone()
+            out.push(snippet.body[to..snippet.body.len()])
+            snippet.body = out
+            snippet.caret = from
+        }
+    } else {
+        snippet.caret = settings_body_move(snippet.body, snippet.caret, key)
+    }
+    s.snippet = .Some(move snippet)
+}
+
+priv fn settings_record(mut s: SettingsState, key: str, mods: ui.Mods, mut cmds: ui.Cmds<SettingsMsg>) {
+    if key.is_empty() { return }
+    let keys = ""
+    if mods.ctrl { keys.push("Super+") }
+    if mods.cmd { keys.push("Ctrl+") }
+    if mods.opt { keys.push("Alt+") }
+    if mods.shift { keys.push("Shift+") }
+    keys.push(key)
+    settings_struck(mut s, keys, mut cmds)
+}
+
+pub fn settings_ask_keys(mut s: SettingsState, keys: str) {
+    s.refused_keys = false
+    s.keys_note = ""
+    s.keys_tag = settings_send(mut s, .Shortcut { keys: keys.clone() })
+}
+
+priv fn settings_struck(mut s: SettingsState, keys: str, mut cmds: ui.Cmds<SettingsMsg>) {
+    if !s.recording || s.keys_tag != 0u64 { return }
+    if keys.is_empty() {
+        s.recording = false
+        settings_focus_to(mut s, .Change, mut cmds)
+        return
+    }
+    if !keys.starts_with("Super+") && !keys.starts_with("Ctrl+") && !keys.starts_with("Alt+") {
+        s.keys_note = ""
+        s.refused_keys = true
+        return
+    }
+    settings_ask_keys(mut s, keys)
+}
+
+priv fn settings_keys_answered(mut s: SettingsState, said: Result<shunt.desk.Said, shunt.Trouble>, mut cmds: ui.Cmds<SettingsMsg>) {
+    let advance = s.keys_then
+    s.keys_tag = 0u64
+    s.keys_then = false
+    if said is .Err(why) {
+        s.keys_note = if why is .Refused { why: reason } { reason.clone() } else { settings_trouble_words(why) }
+        return
+    }
+    s.keys_note = ""
+    if advance {
+        first_advance(mut s, mut cmds)
+        return
+    }
+    if !s.recording { return }
+    s.recording = false
+    settings_focus_to(mut s, if s.first { SettingsAct.FirstUse } else { SettingsAct.Change }, mut cmds)
+}
+
+priv fn settings_fire(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.hold_act == .Delete {
+        let order = shunt.DeleteOrder { ids: [], from_ms: s.hold_order_from, to_ms: s.hold_order_to, whole_range: true, with_kept: s.with_kept }
+        s.deletion = .Deleting
+        s.delete_tag = settings_send(mut s, .DeleteRange { order: move order, only_here: s.only_here })
+    } else if s.hold_act == .DialogHold {
+        s.dialog = false
+        let _ = settings_send(mut s, .AgentsSeeAll { on: true })
+        settings_hold_reset(mut s)
+        settings_focus_to(mut s, .Agents, mut cmds)
+    }
+}
+
+priv fn settings_hold_down(mut s: SettingsState, act: SettingsAct, source: u64) {
+    if s.hold.held() || !settings_hold_ready(s, act) { return }
+    if source != HOLD_POINTER && s.focus != act { return }
+    if s.hold_act != act { settings_hold_reset(mut s) }
+    s.hold.press(s.now_ns)
+    if !s.hold.held() { return }
+    s.hold_act = act
+    s.hold_source = source
+    s.hold_armed = false
+    s.let_go_line = false
+    s.focus = act
+    if source == HOLD_POINTER { s.ring = false } else { s.ring = true }
+    if act == .Delete {
+        let order = settings_order(s)
+        s.hold_order_from = order.from_ms
+        s.hold_order_to = order.to_ms
+        s.hold_count = if s.count is .Some(count) { count.clips } else { 0u64 }
+    }
+}
+
+priv fn settings_frame(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.frame_pending = false
+    if !s.hold.held() { return }
+    let probe = s.hold
+    if probe.tick(s.now_ns) && !s.hold_armed {
+        s.hold_armed = true
+        return
+    }
+    s.hold_armed = false
+    if s.hold.tick(s.now_ns) { settings_fire(mut s, mut cmds) }
+}
+
+priv fn settings_pump(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.frame_pending { return }
+    if !s.hold.held() && !s.hold.flowing_back(s.now_ns) { return }
+    s.frame_pending = true
+    cmds.after(std.time.millis(SETTINGS_FRAME_MS), SettingsMsg.Frame)
+}
+
+priv fn settings_facts(mut s: SettingsState, move facts: shunt.desk.Facts) {
+    let old = if s.facts is .Some(known) { known.serial } else { 0u64 }
+    if facts.serial < old { return }
+    let changed = !(s.facts is .Some(_)) || facts.serial != old
+    if s.focus != .DeviceName { s.name_field.set(facts.settings.device_name.clone()) }
+    if s.first && !changed { s.facts = .Some(move facts) }
+    else {
+        s.facts = .Some(move facts)
+        if changed && s.page == .History && !s.hold.held() && s.deletion != .Deleting {
+            settings_freeable(mut s)
+            settings_recount(mut s)
+        }
+        if changed && s.page == .Snippets { settings_snippets_ask(mut s) }
+    }
+}
+
+priv fn settings_wished(mut s: SettingsState, tag: u64, move said: Result<shunt.desk.Said, shunt.Trouble>, mut cmds: ui.Cmds<SettingsMsg>) {
+    if tag == s.keys_tag && s.keys_tag != 0u64 {
+        settings_keys_answered(mut s, said, mut cmds)
+        s.errands.push(.Facts)
+        return
+    }
+    let path = tag == s.path_tag && s.path_tag != 0u64
+    if path { s.path_tag = 0u64 }
+    match move said {
+        .Ok(answer) => {
+            s.note = ""
+            if tag == s.delete_tag && s.deletion == .Deleting {
+                s.deletion = match answer {
+                    .Freed { freed } => SettingsDeletion.Deleted { clips: freed.clips, bytes: freed.bytes },
+                    _ => SettingsDeletion.Deleted { clips: s.hold_count, bytes: 0u64 },
+                }
+            }
+            if tag == s.save_tag && s.save_tag != 0u64 { s.saved = true }
+            if answer is .Removed { also } {
+                for device in also {
+                    if !std.Vec.contains(s.also_ids, device.id) {
+                        s.also_ids.push(device.id.clone())
+                        s.also_names.push(device.name.clone())
+                    }
+                }
+                if !s.first && s.page == .Devices { settings_focus_to(mut s, .AlsoKeep, mut cmds) }
+            }
+            if path { first_advance(mut s, mut cmds) }
+        }
+        .Err(why) => {
+            s.note = settings_trouble_words(why)
+            if tag == s.delete_tag && s.deletion == .Deleting { s.deletion = .Failed }
+        }
+    }
+    s.errands.push(.Facts)
+}
+
+priv fn settings_heard(mut s: SettingsState, move answer: Answer, mut cmds: ui.Cmds<SettingsMsg>) {
+    match move answer {
+        .Facts { facts } => {
+            settings_facts(mut s, move facts)
+            reader_heard(mut s, mut cmds)
+            if s.focus == .FirstAllow && (s.facts is .Some(known) && known.can_paste) { settings_focus_to(mut s, .FirstNext, mut cmds) }
+        }
+        .Page { page } => {
+            if page.serial == s.snippet_serial {
+                s.snippets = []
+                for row in move page.rows { s.snippets.push(move row) }
+                if s.snippet_top >= s.snippets.len() { s.snippet_top = 0u64 }
+            }
+        }
+        .Looked { id, look } => {
+            match move look {
+                .Ok(seen) => {
+                    if s.page == .Snippets {
+                        let body = if seen.text is .Some(text) { text.clone() } else { "" }
+                        let snippet = SettingsSnippet { id: .Some(id.clone()), title: ui.TextField {}, folder: ui.TextField {}, body: body, caret: 0u64 }
+                        let title = if seen.marks.title is .Some(named) { named.clone() } else { seen.clip.title.clone() }
+                        snippet.title.set(title)
+                        snippet.folder.set(if seen.marks.folder is .Some(folder) { folder.clone() } else { "" })
+                        snippet.caret = snippet.body.len()
+                        settings_open_snippet(mut s, move snippet, mut cmds)
+                    }
+                }
+                .Err(why) => s.note = settings_trouble_words(why),
+            }
+        }
+        .Pictured { .. } => {}
+        .WouldFree { how, freed } => {
+            match how {
+                .OlderThan { .. } => s.free_old = .Some(freed),
+                .LargerThan { .. } => s.free_large = .Some(freed),
+                .Images => s.free_images = .Some(freed),
+                .ToCap { bytes } => {
+                    if s.ask == (SettingsAsk.Cap { bytes: bytes }) { s.free_cap = .Some(freed) }
+                }
+            }
+        }
+        .WouldDelete { tag, freed } => {
+            if tag == s.count_tag { s.count = .Some(freed) }
+        }
+        .Folder { picked } => {
+            match move picked {
+                .Ok(folder) => {
+                    if folder is .Some(path) {
+                        if s.first && first_part(s) == .Restore {
+                            s.restore_folder = path.clone()
+                            settings_focus_to(mut s, .RestoreCode, mut cmds)
+                        } else if s.first {
+                            s.saved = false
+                            s.save_tag = settings_send(mut s, .SaveRecovery { folder: path.clone() })
+                        } else {
+                            let _ = settings_send(mut s, .AddMirror { folder: path.clone() })
+                        }
+                    }
+                }
+                .Err(why) => s.note = settings_trouble_words(why),
+            }
+        }
+        .PairingCode { code } => {
+            match move code {
+                .Ok(text) => {
+                    s.code = text
+                    s.code_until_ms = s.wall_ms + shunt.PAIR_CODE_MS
+                    s.copied = false
+                    s.joined_before = ""
+                    if s.facts is .Some(facts) && facts.joined is .Some(name) { s.joined_before = name.clone() }
+                }
+                .Err(why) => s.note = settings_trouble_words(why),
+            }
+        }
+        .RecoveryCode { code } => {
+            match move code {
+                .Ok(text) => s.recovery = text,
+                .Err(why) => s.note = settings_trouble_words(why),
+            }
+        }
+        .Wished { tag, said } => settings_wished(mut s, tag, move said, mut cmds),
+    }
+}
+
+priv fn settings_typed(mut s: SettingsState, act: SettingsAct, move change: ui.FieldChange) {
+    match act {
+        .DeviceName => {
+            let _ = s.name_field.apply_change(change)
+        }
+        .Relay => {
+            let _ = s.relay_field.apply_change(change)
+        }
+        .SetupCode => {
+            let _ = s.setup_field.apply_change(change)
+        }
+        .JoinLine => {
+            let _ = s.line_field.apply_change(change)
+        }
+        .JoinAddress => {
+            let _ = s.join_address_field.apply_change(change)
+        }
+        .JoinCode => {
+            let _ = s.join_code_field.apply_change(change)
+        }
+        .RestoreCode => {
+            let _ = s.restore_field.apply_change(change)
+        }
+        .SnipTitle => {
+            let .Some(snippet) = std.mem.replace(mut s.snippet, .None) else { return }
+            let _ = snippet.title.apply_change(change)
+            s.snippet = .Some(move snippet)
+        }
+        .SnipFolder => {
+            let .Some(snippet) = std.mem.replace(mut s.snippet, .None) else { return }
+            let _ = snippet.folder.apply_change(change)
+            s.snippet = .Some(move snippet)
+        }
+        _ => {}
+    }
+}
+
+priv fn settings_name_commit(mut s: SettingsState) {
+    let name = s.name_field.value.clone()
+    let known = if s.facts is .Some(facts) { facts.settings.device_name.clone() } else { "" }
+    if !name.is_empty() && name != known { let _ = settings_send(mut s, .DeviceName { name: name }) }
+}
+
+priv fn settings_activate(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    match s.focus {
+        .Delete | .DialogHold => {}
+        .Theme | .Mode | .Scale => {}
+        .DeviceName => settings_name_commit(mut s),
+        .Relay | .SetupCode => settings_press(mut s, .Connect, mut cmds),
+        .JoinLine | .JoinAddress | .JoinCode => settings_press(mut s, .Join, mut cmds),
+        .RestoreCode => settings_press(mut s, .Restore, mut cmds),
+        .SnipTitle | .SnipFolder => settings_save_snippet(mut s, mut cmds),
+        _ => {
+            let act = s.focus
+            settings_press(mut s, act, mut cmds)
+        }
+    }
+}
+
+pub fn settings_update(mut s: SettingsState, move msg: SettingsMsg, mut cmds: ui.Cmds<SettingsMsg>) {
+    match move msg {
+        .Heard { answer } => settings_heard(mut s, move answer, mut cmds),
+        .Press { act } => {
+            s.ring = false
+            if s.focus == .DeviceName && act != .DeviceName { settings_name_commit(mut s) }
+            if act != .Recorder { s.recording = false }
+            s.focus = act
+            settings_press(mut s, act, mut cmds)
+            if s.focus == act { settings_focus_to(mut s, act, mut cmds) }
+        }
+        .Segment { act, at } => {
+            s.ring = false
+            settings_segment(mut s, act, at, mut cmds)
+        }
+        .Step { back } => {
+            if s.focus == .DeviceName { settings_name_commit(mut s) }
+            settings_step(mut s, back, mut cmds)
+        }
+        .Activate => settings_activate(mut s, mut cmds),
+        .Arrow { dx, dy } => {
+            s.ring = true
+            settings_arrow(mut s, dx, dy, mut cmds)
+        }
+        .Escape => settings_escape(mut s, mut cmds),
+        .Go { at } => {
+            if !s.first && !s.dialog { settings_show_page(mut s, settings_page_at(at), mut cmds) }
+        }
+        .Close => {
+            settings_let_go(mut s)
+            s.closed = true
+        }
+        .FieldFocus { act } => {
+            if s.focus != act { s.ring = false }
+            s.focus = act
+        }
+        .Typed { act, change } => settings_typed(mut s, act, move change),
+        .BodyText { text } => settings_body_insert(mut s, text),
+        .BodyKey { key } => settings_body_key(mut s, key),
+        .Pasted { text } => {
+            s.paste_wanted = false
+            if s.focus == .SnipBody { settings_body_insert(mut s, text) }
+        }
+        .PasteWanted => s.paste_wanted = true,
+        .Recorded { key, mods } => settings_record(mut s, key, mods, mut cmds),
+        .Struck { keys } => settings_struck(mut s, keys, mut cmds),
+        .RecordCancel => {
+            s.recording = false
+            settings_focus_to(mut s, .Change, mut cmds)
+        }
+        .Slide { part, done } => {
+            let value = SETTINGS_SCALE_LOW + std.f32.clamp(part, 0.0, 1.0) * (SETTINGS_SCALE_HIGH - SETTINGS_SCALE_LOW)
+            s.focus = .Scale
+            if done { settings_scale_to(mut s, value) } else { s.scale_drag = .Some(value) }
+        }
+        .HoldDown { act, source } => settings_hold_down(mut s, act, source),
+        .HoldUp { source } => {
+            if s.hold_source == source { settings_let_go(mut s) }
+        }
+        .HoldOut => {
+            if s.hold_source == HOLD_POINTER { settings_let_go(mut s) }
+        }
+        .HoldBlur => settings_let_go(mut s),
+        .Frame => settings_frame(mut s, mut cmds),
+        .Away => {
+            settings_let_go(mut s)
+            s.popup = .Closed
+        }
+        .Wheel { dy } => {
+            let down = dy > 0.0
+            if s.page == .Snippets && s.snippet is .None {
+                if down && s.snippet_top + SETTINGS_SNIPPET_SHOWN < s.snippets.len() { s.snippet_top += 1u64 }
+                if !down && s.snippet_top > 0u64 { s.snippet_top -= 1u64 }
+            }
+        }
+        .ReaderLook { stamp } => reader_look(mut s, stamp, mut cmds),
+        .Expire { stamp } => {
+            if stamp == s.ask_stamp && s.ask != .Nothing {
+                s.ask = .Nothing
+                settings_focus_to(mut s, .Nav { at: settings_page_index(s.page) }, mut cmds)
+            }
+        }
+    }
+    settings_pump(mut s, mut cmds)
+}

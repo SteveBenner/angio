@@ -1,0 +1,172 @@
+namespace shunt.window
+
+priv const LEVEL_DEPTH: f32 = 3.0
+priv const LEVEL_SLICES: u64 = 24
+priv const HOLD_NS: u64 = shunt.HOLD_MS * 1_000_000
+priv const BACK_NS: u64 = 220_000_000
+priv const STEP_NS: u64 = 250_000_000
+
+priv fn level_curve(y: f32, h: f32) -> f32 {
+    let t = 2.0 * y / h - 1.0
+    1.0 - t * t
+}
+
+priv fn level_bend(k: Kit, x0: f32, wide: f32, moving: bool, leads: f32) -> f32 {
+    if !moving { return 0.0 }
+    let room = std.f32.max(0.0, std.f32.min(x0, wide - x0))
+    leads * k.u(LEVEL_DEPTH) * std.f32.min(1.0, room / k.u(6.0))
+}
+
+priv fn level_inset(y: f32, h: f32, radius: f32) -> f32 {
+    let dy = if y < radius { radius - y } else if y > h - radius { y - (h - radius) } else { 0.0 }
+    if dy <= 0.0 { return 0.0 }
+    radius - std.f32.sqrt(std.f32.max(0.0, radius * radius - dy * dy))
+}
+
+pub fn level_draw<M: std.Storable>(k: Kit, mut v: ui.View<M>, at: ui.Rect, part: f32, moving: bool, fill: ui.Color, ground: ui.Color, radius: f32, leads: f32 = -1.0) {
+    let wide = at.w
+    let high = at.h
+    let x0 = std.f32.clamp(part, 0.0, 1.0) * wide
+    let bend = level_bend(k, x0, wide, moving, leads)
+    let base = std.f32.max(0.0, x0 + std.f32.min(0.0, bend))
+    k.place(mut v, "level", at, ui.Style { bg: .Some(ground), radius: radius }) { mut v =>
+        if x0 > 0.0 {
+            if x0 >= wide - 0.01 {
+                k.fill(mut v, ui.Rect.new(0.0, 0.0, wide, high), fill, radius)
+            } else if base > 0.0 {
+                k.place(mut v, "body", ui.Rect.new(0.0, 0.0, base, high), ui.Style { clip_children: true }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, wide, high), fill: fill, radius: radius })
+                }
+            }
+            if moving && x0 < wide - 0.01 {
+                let thin = k.u(0.8)
+                let pen = ui.canvas.StrokeStyle { width: thin, ink: fill, caps: ui.CAP_ROUND }
+                k.place(mut v, "edge", ui.Rect.new(0.0, 0.0, wide, high), ui.Style {}) { mut v =>
+                    v.canvas_static("curve", ui.Size { w: wide, h: high }) { mut c =>
+                        let step = high / LEVEL_SLICES.to_f32()
+                        for j in 0..LEVEL_SLICES {
+                            let top = j.to_f32() * step
+                            let low = top + step
+                            let a = std.f32.min(wide - level_inset(top, high, radius), x0 + bend * level_curve(top, high))
+                            let b = std.f32.min(wide - level_inset(low, high, radius), x0 + bend * level_curve(low, high))
+                            let la = std.f32.max(base, level_inset(top, high, radius))
+                            let lb = std.f32.max(base, level_inset(low, high, radius))
+                            if a > la || b > lb {
+                                let one = ui.canvas.Pt.new(la, top)
+                                let two = ui.canvas.Pt.new(std.f32.max(a, la), top)
+                                let three = ui.canvas.Pt.new(std.f32.max(b, lb), low)
+                                let four = ui.canvas.Pt.new(lb, low)
+                                c.tri_solid(one, two, three, fill, 0u32)
+                                c.tri_solid(one, three, four, fill, 0u32)
+                            }
+                        }
+                        let inner = x0 - thin / 2.0
+                        if inner > radius && x0 < wide - radius {
+                            c.quad_bezier(ui.canvas.Pt.new(inner, thin), ui.canvas.Pt.new(inner + 2.0 * bend, high / 2.0), ui.canvas.Pt.new(inner, high - thin), pen)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn level_words<M: std.Storable>(mut v: ui.View<M>, shown: str, box: ui.Rect, text: ui.Rect, font: ui.Font, color: ui.Color) {
+    let _ = v.paint_text(shown, ui.PaintText { at: ui.Rect.new(text.x - box.x, text.y - box.y, text.w, text.h), color: color, font: font })
+}
+
+pub fn level_label<M: std.Storable>(k: Kit, mut v: ui.View<M>, at: ui.Rect, part: f32, text: str, on_fill: ui.Color, on_ground: ui.Color, moving: bool = false, leads: f32 = -1.0, align: ui.TextAlign = ui.TextAlign.Center, face: Face = Face.Strong) {
+    if text.is_empty() { return }
+    let wide = at.w
+    let high = at.h
+    let line = k.line(face)
+    let x0 = std.f32.clamp(part, 0.0, 1.0) * wide
+    let bend = level_bend(k, x0, wide, moving, leads)
+    let shown = k.fit(mut v, text, face, wide - k.u(24.0))
+    let font = k.font(face)
+    font.align = align
+    let words = ui.Rect.new(k.u(12.0), (high - line) / 2.0, wide - k.u(24.0), line)
+    let slices: u64 = if bend == 0.0 { 1u64 } else { 10u64 }
+    k.place(mut v, "words", at, ui.Style {}) { mut v =>
+        let step = words.h / slices.to_f32()
+        for j in 0..slices {
+            let top = words.y + j.to_f32() * step
+            let edge = std.f32.clamp(x0 + bend * level_curve(top + step / 2.0, high), 0.0, wide)
+            if edge > 0.0 {
+                let box = ui.Rect.new(0.0, top, edge, step)
+                k.place(mut v, "fill$j", box, ui.Style { clip_children: true }) { mut v =>
+                    level_words(mut v, shown, box, words, font, on_fill)
+                }
+            }
+            if edge < wide {
+                let box = ui.Rect.new(edge, top, wide - edge, step)
+                k.place(mut v, "ground$j", box, ui.Style { clip_children: true }) { mut v =>
+                    level_words(mut v, shown, box, words, font, on_ground)
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+pub struct Hold {
+    pub began_ns: Option<u64>
+    pub back_from: f32
+    pub back_ns: u64
+    pub done: bool
+}
+
+pub fn Hold.idle() -> Hold { Hold { began_ns: .None, back_from: 1.0, back_ns: 0u64, done: false } }
+
+pub fn Hold.reset(mut h: Hold) {
+    h.began_ns = .None
+    h.back_from = 1.0
+    h.back_ns = 0u64
+    h.done = false
+}
+
+pub fn Hold.held(h: Hold) -> bool { h.began_ns is .Some(_) }
+
+pub fn Hold.press(mut h: Hold, now_ns: u64) {
+    if h.done || h.began_ns is .Some(_) { return }
+    h.began_ns = .Some(now_ns)
+    h.back_ns = 0u64
+}
+
+priv fn hold_left(counted: u64) -> f32 { 1.0 - (std.num.min(counted, HOLD_NS).to_f64() / HOLD_NS.to_f64()).to_f32() }
+
+pub fn Hold.part(h: Hold, now_ns: u64) -> f32 {
+    if h.done { return 0.0 }
+    if h.began_ns is .Some(_) { return hold_left(h.back_ns) }
+    if h.back_ns == 0u64 || now_ns >= h.back_ns + BACK_NS { return 1.0 }
+    let spent = if now_ns > h.back_ns { now_ns - h.back_ns } else { 0u64 }
+    let rest = 1.0 - (spent.to_f64() / BACK_NS.to_f64()).to_f32()
+    h.back_from + (1.0 - h.back_from) * (1.0 - rest * rest * rest)
+}
+
+pub fn Hold.let_go(mut h: Hold, now_ns: u64) {
+    if h.done || !(h.began_ns is .Some(_)) { return }
+    h.back_from = h.part(now_ns)
+    h.back_ns = now_ns
+    h.began_ns = .None
+}
+
+pub fn Hold.tick(mut h: Hold, now_ns: u64) -> bool {
+    let .Some(last) = h.began_ns else { return false }
+    if h.done || now_ns <= last { return false }
+    h.back_ns += std.num.min(now_ns - last, STEP_NS)
+    h.began_ns = .Some(now_ns)
+    if h.back_ns < HOLD_NS { return false }
+    h.done = true
+    h.began_ns = .None
+    h.back_ns = 0u64
+    true
+}
+
+pub fn Hold.left_ms(h: Hold, now_ns: u64) -> u64 {
+    if h.done { return 0u64 }
+    if !(h.began_ns is .Some(_)) { return shunt.HOLD_MS }
+    shunt.HOLD_MS - std.num.min(h.back_ns / 1_000_000u64, shunt.HOLD_MS)
+}
+
+pub fn Hold.flowing_back(h: Hold, now_ns: u64) -> bool { !(h.began_ns is .Some(_)) && h.back_ns > 0u64 && now_ns < h.back_ns + BACK_NS }

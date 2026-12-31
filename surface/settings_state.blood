@@ -1,0 +1,313 @@
+namespace shunt.window
+
+pub const SETTINGS_WIDE: f32 = 960.0
+pub const SETTINGS_TALL: f32 = 680.0
+pub const FIRST_WIDE: f32 = 640.0
+pub const FIRST_TALL: f32 = 560.0
+pub const SETTINGS_FRAME_MS: i64 = 16
+pub const SETTINGS_CONFIRM_MS: i64 = 6_000
+pub const SETTINGS_SNIPPET_BYTES: u64 = 65_536
+pub const SETTINGS_SNIPPET_SHOWN: u64 = 9
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsPage { General, History, Snippets, Devices, Mirrors, Agents, About }
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsAct {
+    Nothing
+    Nav { at: u64 }
+    Change
+    Recorder
+    Theme
+    Scale
+    Login
+    ReadImages
+    DeviceName
+    Pause15
+    Pause60
+    PauseOn
+    Resume
+    Cap
+    CapItem { at: u64 }
+    Prune { at: u64 }
+    Yes
+    No
+    Mode
+    DateFrom
+    DateTo
+    Today
+    Week
+    Month
+    OnlyDevice
+    Kept
+    Delete
+    CalPrev
+    CalNext
+    CalDay { day: i64 }
+    SnipNew
+    SnipRow { at: u64 }
+    SnipTitle
+    SnipFolder
+    SnipBody
+    SnipSave
+    SnipCancel
+    SnipDelete
+    Relay
+    Connect
+    LeaveRelay
+    AddDevice
+    Remove { at: u64 }
+    Mirror { at: u64 }
+    MirrorDrop { at: u64 }
+    Agents
+    Ignore
+    IgnoreItem { at: u64 }
+    Unignore { at: u64 }
+    DialogKeep
+    DialogHold
+    FirstUse
+    FirstSkip
+    FirstSize
+    FirstNext
+    FirstCopy
+    FirstSave
+    FirstKept
+    FirstDone
+    SetupCode
+    JoinLine
+    JoinAddress
+    JoinCode
+    JoinApart
+    Join
+    Guide
+    CopyLine
+    AlsoKeep
+    AlsoRemove
+    FirstFresh
+    FirstJoin
+    FirstRestore
+    FirstBack
+    FirstFolder
+    RestoreCode
+    Restore
+    FirstAllow
+    ReaderSetup
+    ReaderCopy
+    ReaderInstall
+    ReaderClose
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsAsk {
+    Nothing
+    Prune { at: u64 }
+    Cap { bytes: u64 }
+    Remove { at: u64 }
+    MirrorDrop { at: u64 }
+    Snippet
+    LeaveRelay
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsPopup {
+    Closed
+    Cap
+    Ignore
+    Calendar { to: bool, cursor: i64 }
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsDeletion {
+    Idle
+    Deleting
+    Deleted { clips: u64, bytes: u64 }
+    Failed
+}
+
+pub struct SettingsSnippet {
+    pub id: Option<str>
+    pub title: ui.TextField
+    pub folder: ui.TextField
+    pub body: str = ""
+    pub caret: u64 = 0
+}
+
+pub struct SettingsState {
+    pub now_ns: u64 = 0
+    pub wall_ms: i64 = 0
+    pub zone_s: i64 = 0
+    pub system_dark: bool = true
+    pub room: f32 = ROOM_FREE
+    pub reduced: bool = false
+    pub facts: Option<shunt.desk.Facts> = .None
+    pub errands: Vec<Errand>
+    pub page: SettingsPage = SettingsPage.General
+    pub focus: SettingsAct = SettingsAct.Nothing
+    pub ring: bool = false
+    pub popup: SettingsPopup = SettingsPopup.Closed
+    pub ask: SettingsAsk = SettingsAsk.Nothing
+    pub ask_stamp: u64 = 0
+    pub tag: u64 = 0
+    pub note: str = ""
+    pub recording: bool = false
+    pub refused_keys: bool = false
+    pub keys_note: str = ""
+    pub keys_tag: u64 = 0
+    pub keys_then: bool = false
+    pub scale_drag: Option<f32> = .None
+    pub name_field: ui.TextField
+    pub relay_field: ui.TextField
+    pub range: bool = false
+    pub from_day: i64 = 0
+    pub to_day: i64 = 0
+    pub only_here: bool = false
+    pub with_kept: bool = false
+    pub count_tag: u64 = 0
+    pub count: Option<shunt.desk.Freed> = .None
+    pub free_old: Option<shunt.desk.Freed> = .None
+    pub free_large: Option<shunt.desk.Freed> = .None
+    pub free_images: Option<shunt.desk.Freed> = .None
+    pub free_cap: Option<shunt.desk.Freed> = .None
+    pub setup_field: ui.TextField
+    pub line_field: ui.TextField
+    pub join_address_field: ui.TextField
+    pub join_code_field: ui.TextField
+    pub restore_field: ui.TextField
+    pub join_apart: bool = false
+    pub joined_before: str = ""
+    pub also_ids: Vec<str>
+    pub also_names: Vec<str>
+    pub also_from: str = ""
+    pub drop_tag: u64 = 0
+    pub path_tag: u64 = 0
+    pub save_tag: u64 = 0
+    pub saved: bool = false
+    pub restore_folder: str = ""
+    pub first_path: u64 = 0
+    pub hold: Hold
+    pub hold_act: SettingsAct = SettingsAct.Nothing
+    pub hold_source: u64 = 0
+    pub hold_armed: bool = false
+    pub hold_order_from: i64 = 0
+    pub hold_order_to: i64 = 0
+    pub hold_count: u64 = 0
+    pub let_go_line: bool = false
+    pub delete_tag: u64 = 0
+    pub deletion: SettingsDeletion = SettingsDeletion.Idle
+    pub frame_pending: bool = false
+    pub snippets: Vec<shunt.Row>
+    pub snippet_serial: u64 = 0
+    pub snippet_top: u64 = 0
+    pub snippet: Option<SettingsSnippet> = .None
+    pub code: str = ""
+    pub code_until_ms: i64 = 0
+    pub dialog: bool = false
+    pub reader: bool = false
+    pub reader_wanted: bool = false
+    pub reader_alone: bool = false
+    pub reader_copied: bool = false
+    pub reader_stamp: u64 = 0
+    pub first: bool = false
+    pub first_step: u64 = 0
+    pub first_cap: u64 = DEFAULT_CAP_INDEX
+    pub recovery: str = ""
+    pub kept: bool = false
+    pub copied: bool = false
+    pub closed: bool = false
+    pub paste_wanted: bool = false
+}
+
+pub const DEFAULT_CAP_INDEX: u64 = 5
+
+pub fn SettingsState.new(system_dark: bool) -> SettingsState {
+    SettingsState {
+        system_dark: system_dark
+        errands: []
+        name_field: ui.TextField {}
+        relay_field: ui.TextField {}
+        setup_field: ui.TextField {}
+        line_field: ui.TextField {}
+        join_address_field: ui.TextField {}
+        join_code_field: ui.TextField {}
+        restore_field: ui.TextField {}
+        also_ids: []
+        also_names: []
+        hold: Hold.idle()
+        snippets: []
+    }
+}
+
+pub fn SettingsState.open(mut s: SettingsState) {
+    s.closed = false
+    s.errands.push(.Facts)
+}
+
+pub fn SettingsState.open_reader(mut s: SettingsState) {
+    s.open()
+    s.reader_wanted = true
+    s.reader_alone = true
+}
+
+pub fn SettingsState.open_first(mut s: SettingsState) {
+    s.closed = false
+    s.first = true
+    s.first_step = 0u64
+    s.first_path = 0u64
+    s.kept = false
+    s.focus = .FirstFresh
+    s.errands.push(.Facts)
+}
+
+pub fn SettingsState.clock(mut s: SettingsState, now_ns: u64, wall_ms: i64) {
+    s.now_ns = now_ns
+    s.wall_ms = wall_ms
+}
+
+pub fn SettingsState.take_errands(mut s: SettingsState) -> Vec<Errand> {
+    let out = std.mem.replace(mut s.errands, [])
+    out
+}
+
+pub fn SettingsState.dark(s: SettingsState) -> bool {
+    if s.facts is .Some(facts) {
+        if facts.settings.theme == "dark" { return true }
+        if facts.settings.theme == "light" { return false }
+    }
+    s.system_dark
+}
+
+pub fn SettingsState.scale(s: SettingsState) -> f32 {
+    if s.facts is .Some(facts) { return std.f32.min(std.f64.clamp(facts.settings.scale, 0.8, 2.0).to_f32(), s.room) }
+    std.f32.min(1.0, s.room)
+}
+
+pub fn SettingsState.kit(s: SettingsState) -> Kit { Kit.new(s.dark(), s.scale(), 1.0) }
+
+pub fn SettingsState.agents_on(s: SettingsState) -> bool {
+    if s.facts is .Some(facts) { return facts.settings.agents_see_all }
+    false
+}
+
+pub fn settings_page_at(at: u64) -> SettingsPage {
+    match at {
+        0u64 => .General,
+        1u64 => .History,
+        2u64 => .Snippets,
+        3u64 => .Devices,
+        4u64 => .Mirrors,
+        5u64 => .Agents,
+        _ => .About,
+    }
+}
+
+pub fn settings_page_index(page: SettingsPage) -> u64 {
+    match page {
+        .General => 0u64,
+        .History => 1u64,
+        .Snippets => 2u64,
+        .Devices => 3u64,
+        .Mirrors => 4u64,
+        .Agents => 5u64,
+        .About => 6u64,
+    }
+}

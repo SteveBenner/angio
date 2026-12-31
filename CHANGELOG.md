@@ -1,0 +1,53 @@
+# Changelog
+
+This project follows semantic versioning.
+
+## [0.2.0] - 2026-12-31
+
+The first public version. Until 0.1.2 the app was called Perfuse.
+
+### Added
+- MIT license, and pages for contributing and for security reports.
+- What stops the background program unexpectedly is now written to `~/.shunt/last-error.txt`.
+
+### Changed
+- The app, the command, the relay, and the browser extension are called Shunt. The app id is `io.github.SteveBenner.Shunt`, so GNOME asks once more about the shortcut and about pasting.
+- An existing history and its mirrors are taken over at the first start.
+- Devices, relays, and extensions from before 0.2.0 cannot talk to this version. Update all of them.
+
+## [0.1.2] - 2026-12-31
+
+### Changed
+- One click on a clip selects it and shows its preview. A double click copies it and closes the panel. Before, one click pasted at once.
+
+## [0.1.1] - 2026-12-31
+
+### Changed
+- The shortcut starts as Super+Shift+V. Ctrl+Shift+V belongs to terminals and is refused.
+- The shortcut chooser refuses keys that something else uses, and says in red what holds them: terminals, common editing keys, GNOME and Ubuntu, custom shortcuts, and other apps. It receives also the keys that GNOME normally keeps for itself.
+- Punctuation keys, Tab, Delete, and Backspace can be part of the shortcut.
+
+### Fixed
+- New keys did nothing on a computer with Homebrew. Shunt used Homebrew's `gsettings`, which writes a file that GNOME never reads. It now uses the system's own, and changes GNOME's permission for Shunt itself, so new keys work at once.
+- The search field filled with the letter of the shortcut. The panel took the keyboard while the key was still down, and GNOME never reported its release. The panel still opens at once and takes the keyboard when the key comes up.
+- Keys changed in GNOME's own settings are shown in Shunt too.
+
+## [0.1.0] - 2026-12-31
+
+The first version, used on one computer and never published.
+
+### Added
+- Clipboard history for Ubuntu with GNOME on Wayland: text, links, colors, images, and files, encrypted in `~/.shunt`.
+- A panel over the app in use: search the whole history, paste with Enter, or send a clip to a chat, a bundle, or the clipboard.
+- The `shunt` command for people and agents. It reads and appends, and never edits or deletes.
+- Rules without a model that keep passwords, keys, and tokens away from agents, and a setting that opens everything after a warning and a 3 second hold.
+- Snippets with folders, pinned clips, titles, and text in images.
+- A dialog on first use that offers to install the text reader for images when the computer lacks it, shows the command, and installs it on Ubuntu after the system's password question.
+- Almost no work at rest: every part sleeps until something changes.
+- A size limit with offers to prune, and deleting everything or a date range after a 3 second hold.
+- Up to three encrypted mirrors, and restoring a history on a new computer with the recovery code.
+- Sync between devices through a relay that you host and that never has a key: joining with a code, sending a clip to a device, and removing a device.
+- Content that cannot get lost on the way: the relay takes a clip only when its content is there, counts which clips need it, and tells devices when missing content arrives. Many small contents travel in one request.
+- An extension for Chrome and Firefox that puts a clip into the message field of claude.ai and chatgpt.com.
+- A skill and a hook for coding agents.
+- macOS code that compiles and has never run.

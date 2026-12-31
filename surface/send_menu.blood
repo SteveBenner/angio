@@ -1,0 +1,100 @@
+namespace shunt.window
+
+priv const MENU_WIDE: f32 = 280.0
+priv const PANEL_MENU_LEFT: f32 = 508.0
+priv const ITEM_TALL: f32 = 26.0
+priv const ITEMS_SHOWN: u64 = 11
+
+priv fn menu_keys(mut v: ui.View<PanelMsg>, confirming: bool, paired: bool) {
+    v.on_key(.Up, ui.Mods {}, .MenuStep { by: -1i64 })
+    v.on_key(.Down, ui.Mods {}, .MenuStep { by: 1i64 })
+    enter_or_shifted(mut v, .MenuEnter, if confirming && paired { .Some(.MenuOnlyHere) } else { .None })
+    v.on_key(.Escape, ui.Mods {}, .MenuClose)
+    v.on_key(.Tab, ui.Mods {}, .MenuClose)
+    v.on_key(.Tab, ui.Mods { shift: true }, .MenuClose)
+    if !confirming {
+        for n in 0..9u64 {
+            v.on_key(ui.KeyIn.Char { ch: 49u32 + n.to_u32() }, ui.Mods {}, .MenuChoose { at: n })
+        }
+    }
+}
+
+priv fn menu_item_row_top(n: u64) -> f32 { 44.0 + n.to_f32() * ITEM_TALL }
+
+priv fn menu_item_row(k: Kit, mut v: ui.View<PanelMsg>, item: MenuItem, at: u64, top: f32, chosen: bool) {
+    let wide = k.u(MENU_WIDE - 12.0)
+    let ground = if chosen { k.selected } else { k.background }
+    let ink = if item.target == "delete" { k.readable(k.danger, ground) } else { k.readable(k.text, ground) }
+    let quiet = k.readable(k.text_quiet, ground)
+    let number = if at < 9u64 { "${at + 1u64}" } else { "" }
+    k.placed(mut v, "item$at", ui.Rect.new(k.u(6.0), top, wide, k.u(ITEM_TALL)), pick_style(k, chosen), { mut v =>
+        k.icon(mut v, "glyph", item.glyph, k.u(8.0), k.u(5.0), 16.0, quiet)
+        k.ink(mut v, item.label, .Name, ink, ui.Rect.new(k.u(34.0), k.u(3.0), wide - k.u(70.0), k.u(20.0)))
+        if !number.is_empty() {
+            k.paint(mut v, number, .MetaStrong, quiet, ui.Rect.new(wide - k.u(30.0), k.u(5.0), k.u(20.0), k.u(16.0)), .Right)
+        }
+    }) { mut v =>
+        v.on_click(PanelMsg.MenuChoose { at: at })
+        v.describe_label(item.label)
+    }
+}
+
+priv fn panel_menu(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
+    let items = panel_menu_items(s)
+    let count = items.len()
+    let confirming = s.menu.confirming
+    let shown = std.num.min(count, ITEMS_SHOWN)
+    let start = if s.menu.chosen >= shown && shown > 0u64 { s.menu.chosen + 1u64 - shown } else { 0u64 }
+    let list = if confirming { 88.0 } else if shown == 0u64 { ITEM_TALL } else { shown.to_f32() * ITEM_TALL }
+    let tall = 6.0 + 32.0 + 6.0 + list + 6.0
+    let at = ui.Rect.new(k.u(PANEL_MENU_LEFT), k.u(34.0), k.u(MENU_WIDE), k.u(tall))
+    let face = ui.Style {
+        radius: k.u(10.0)
+        bg: .Some(k.popover)
+        border_w: k.u(1.0)
+        border: .Some(k.edge)
+        shadow_blur: k.u(32.0)
+        shadow_dy: k.u(12.0)
+        shadow_alpha: if k.dark { 0.36 } else { 0.12 }
+    }
+    k.placed(mut v, "menu", at, face, { mut v =>
+        let room = k.u(MENU_WIDE - 28.0)
+        let empty = s.menu.filter.value.is_empty()
+        let ink = if empty { k.placeholder } else { k.text }
+        let style = panel_entry(k, mut v, ink)
+        let spec = ui.FieldSpec { w: ui.Sizing.Fixed { pt: room }, h: ui.Sizing.Fixed { pt: k.u(20.0) }, font: .Some(k.font(.Body)), style: style }
+        k.place(mut v, "entry", ui.Rect.new(k.u(14.0), k.u(12.0), room, k.u(20.0)), ui.Style {}) { mut v =>
+            v.text_field("filter", "Send to", s.menu.filter, spec) { move c => PanelMsg.MenuFilter { change: move c } }
+            menu_keys(mut v, confirming, s.has_other_devices())
+        }
+        k.fill(mut v, ui.Rect.new(k.u(1.0), k.u(41.0), k.u(MENU_WIDE - 2.0), k.u(1.0)), k.hairline)
+        if confirming {
+            let doomed = panel_delete_ids(s, s.menu.id).len()
+            let many = doomed > 1u64
+            let paired = s.has_other_devices()
+            let head = if many { "Delete $doomed clips?" } else { "Delete this clip?" }
+            let under = if paired {
+                if many { "They are deleted on all your devices." } else { "It is deleted on all your devices." }
+            } else {
+                if many { "They cannot be brought back." } else { "It cannot be brought back." }
+            }
+            k.ink(mut v, head, .Strong, k.text, ui.Rect.new(k.u(14.0), k.u(52.0), room, k.u(20.0)))
+            k.ink(mut v, under, .Meta, k.text_quiet, ui.Rect.new(k.u(14.0), k.u(74.0), room, k.u(16.0)))
+            if paired {
+                k.button(mut v, "keep", ui.Rect.new(k.u(32.0), k.u(100.0), k.u(64.0), k.u(28.0)), "Keep", .Quiet, k.control, .MenuClose)
+                k.button(mut v, "onlyhere", ui.Rect.new(k.u(102.0), k.u(100.0), k.u(80.0), k.u(28.0)), "Only here", .Quiet, k.control, .MenuOnlyHere)
+            } else {
+                k.button(mut v, "keep", ui.Rect.new(k.u(102.0), k.u(100.0), k.u(80.0), k.u(28.0)), "Keep", .Quiet, k.control, .MenuClose)
+            }
+            k.button(mut v, "delete", ui.Rect.new(k.u(188.0), k.u(100.0), k.u(80.0), k.u(28.0)), "Delete", .Danger, k.control, .MenuConfirm { yes: true })
+        } else if shown == 0u64 {
+            k.ink(mut v, "Nothing matches", .Body, k.text_quiet, ui.Rect.new(k.u(14.0), k.u(48.0), room, k.u(20.0)))
+        } else {
+            for n in 0..shown {
+                let index = start + n
+                if index >= count { break }
+                menu_item_row(k, mut v, items[index], index, k.u(menu_item_row_top(n)), index == s.menu.chosen)
+            }
+        }
+    }) { mut v => v.on_click(PanelMsg.MenuStay) }
+}

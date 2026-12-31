@@ -1,0 +1,329 @@
+namespace shunt
+
+priv const SENSE_DECODED_MAX: u64 = 1_048_576
+
+priv fn sense_looks_html(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() && sense_blank(b[i]) { i += 1 }
+    if i + 1 >= b.len() || b[i] != '<' { return false }
+    if !(sense_letter(b[i + 1]) || b[i + 1] == '!') { return false }
+    sense_has(b, "</") || sense_has(b, "/>") || sense_at(b, i, "<meta") || sense_at(b, i, "<input")
+}
+
+priv fn sense_entity(b: [u8], at: u64, mut out: Vec<u8>) -> u64 {
+    if sense_at(b, at, "&amp;") { out.push('&'); return at + 5 }
+    if sense_at(b, at, "&lt;") { out.push('<'); return at + 4 }
+    if sense_at(b, at, "&gt;") { out.push('>'); return at + 4 }
+    if sense_at(b, at, "&quot;") { out.push('"'); return at + 6 }
+    if sense_at(b, at, "&apos;") { out.push('\''); return at + 6 }
+    if sense_at(b, at, "&nbsp;") { out.push(' '); return at + 6 }
+    if sense_at(b, at, "&#") {
+        let i: u64 = at + 2
+        let hex: bool = i < b.len() && (b[i] == 'x' || b[i] == 'X')
+        if hex { i += 1 }
+        let value: u64 = 0
+        let seen: u64 = 0
+        while i < b.len() && seen < 6 && (if hex { sense_hexc(b[i]) } else { sense_digit(b[i]) }) {
+            value = value * (if hex { 16 } else { 10 }) + sense_hex_value(b[i])
+            seen += 1
+            i += 1
+        }
+        if seen > 0 && i < b.len() && b[i] == ';' && value > 0 && value < 128 {
+            out.push(value.to_u8())
+            return i + 1
+        }
+    }
+    out.push('&')
+    at + 1
+}
+
+priv fn sense_hex_value(c: u8) -> u64 {
+    if sense_digit(c) { (c - '0').to_u64() } else { (sense_fold_case(c) - 'a').to_u64() + 10 }
+}
+
+priv fn sense_breaks(name: [u8]) -> bool {
+    let names: [u8] = " p div br li tr td th h1 h2 h3 h4 h5 h6 pre table ul ol section article header footer blockquote hr option textarea input meta html head body title "
+    if name.len() == 0 || name.len() > 10 { return false }
+    let probe: Vec<u8> = [' ']
+    for i in 0..name.len() { probe.push(sense_fold_case(name[i])) }
+    probe.push(' ')
+    std.bytes.find(names, 0, names.len(), probe) < names.len()
+}
+
+priv fn sense_html_text(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len())
+    let attrs: Vec<u8> = []
+    let i: u64 = 0
+    let n: u64 = b.len()
+    while i < n {
+        let c: u8 = b[i]
+        if c == '&' {
+            i = sense_entity(b, i, mut out)
+        } else if c != '<' || i + 1 >= n {
+            out.push(c)
+            i += 1
+        } else if sense_at(b, i, "<!--") {
+            let close: u64 = sense_next(b, i + 4, "-->")
+            out.push('\n')
+            for k in i + 4..close { out.push(b[k]) }
+            out.push('\n')
+            i = if close < n { close + 3 } else { n }
+        } else if sense_letter(b[i + 1]) || b[i + 1] == '/' || b[i + 1] == '!' {
+            i = sense_tag(b, i + 1, mut out, mut attrs)
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    out.push('\n')
+    for k in 0..attrs.len() { out.push(attrs[k]) }
+    out
+}
+
+priv fn sense_tag(b: [u8], from: u64, mut out: Vec<u8>, mut attrs: Vec<u8>) -> u64 {
+    let n: u64 = b.len()
+    let i: u64 = from
+    if i < n && (b[i] == '/' || b[i] == '!') { i += 1 }
+    let start: u64 = i
+    while i < n && sense_alnum(b[i]) { i += 1 }
+    if sense_breaks(b[start..i]) { out.push('\n') }
+    while i < n && b[i] != '>' {
+        if b[i] != '=' {
+            i += 1
+            continue
+        }
+        let name: u64 = i
+        while name > from && sense_wordc(b[name - 1]) { name -= 1 }
+        let low = sense_lowered(b[name..i])
+        let kept: u64 = attrs.len()
+        let quiet: bool = sense_in_words(" type name id class for autocomplete ", low)
+        i += 1
+        while i < n && sense_blank(b[i]) { i += 1 }
+        if i >= n { break }
+        let quote: u8 = b[i]
+        if quote == '"' || quote == '\'' {
+            i += 1
+            while i < n && b[i] != quote {
+                if b[i] == '&' { i = sense_entity(b, i, mut attrs) } else {
+                    attrs.push(b[i])
+                    i += 1
+                }
+            }
+            if i < n { i += 1 }
+        } else {
+            while i < n && !sense_blank(b[i]) && b[i] != '>' {
+                attrs.push(b[i])
+                i += 1
+            }
+        }
+        attrs.push('\n')
+        if quiet { attrs.truncate(kept) }
+    }
+    if i < n { i + 1 } else { n }
+}
+
+priv fn sense_fold(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len())
+    let i: u64 = 0
+    let n: u64 = b.len()
+    while i < n {
+        let c: u8 = b[i]
+        if c == 194 && i + 1 < n && b[i + 1] == 173 {
+            i += 2
+        } else if c == 194 && i + 1 < n && b[i + 1] == 160 {
+            out.push(' ')
+            i += 2
+        } else if i + 2 < n && c == 226 && b[i + 1] == 128 && ((b[i + 2] >= 139 && b[i + 2] <= 143) || (b[i + 2] >= 170 && b[i + 2] <= 174)) {
+            i += 3
+        } else if i + 2 < n && c == 226 && b[i + 1] == 129 && b[i + 2] >= 160 && b[i + 2] <= 175 {
+            i += 3
+        } else if i + 2 < n && c == 225 && b[i + 1] == 160 && b[i + 2] == 142 {
+            i += 3
+        } else if i + 2 < n && c == 239 && b[i + 1] == 187 && b[i + 2] == 191 {
+            i += 3
+        } else if i + 2 < n && c == 227 && b[i + 1] == 128 && b[i + 2] == 128 {
+            out.push(' ')
+            i += 3
+        } else if i + 2 < n && c == 239 && b[i + 1] == 188 && b[i + 2] >= 129 && b[i + 2] <= 191 {
+            out.push(b[i + 2] - 96)
+            i += 3
+        } else if i + 2 < n && c == 239 && b[i + 1] == 189 && b[i + 2] >= 128 && b[i + 2] <= 158 {
+            out.push(b[i + 2] - 32)
+            i += 3
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn sense_has_escape(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        i = std.bytes.find_byte(b, i, b.len(), '%')
+        if i + 2 < b.len() && sense_hexc(b[i + 1]) && sense_hexc(b[i + 2]) { return true }
+        i += 1
+    }
+    false
+}
+
+priv fn sense_url_decode(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len())
+    let i: u64 = 0
+    let n: u64 = b.len()
+    while i < n {
+        if b[i] == '%' && i + 2 < n && sense_hexc(b[i + 1]) && sense_hexc(b[i + 2]) {
+            out.push((sense_hex_value(b[i + 1]) * 16 + sense_hex_value(b[i + 2])).to_u8())
+            i += 3
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn sense_b64_value(c: u8) -> u64 {
+    if sense_upper(c) {
+        (c - 'A').to_u64()
+    } else if sense_lower(c) {
+        (c - 'a').to_u64() + 26
+    } else if sense_digit(c) {
+        (c - '0').to_u64() + 52
+    } else if c == '+' || c == '-' {
+        62
+    } else {
+        63
+    }
+}
+
+priv fn sense_b64_decode(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len() / 4 * 3 + 3)
+    let acc: u64 = 0
+    let bits: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '=' { break }
+        acc = ((acc << 6) | sense_b64_value(b[i])) & 16_777_215
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out.push(((acc >> bits) & 255).to_u8())
+        }
+    }
+    out
+}
+
+priv fn sense_is_text(b: [u8]) -> bool {
+    if b.len() < 8 || !std.bytes.is_valid_utf8(b) { return false }
+    let odd: u64 = 0
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if c == 0 { return false }
+        if c < 32 && !sense_blank(c) { odd += 1 }
+        if c == 127 { odd += 1 }
+    }
+    odd * 50 <= b.len()
+}
+
+priv fn sense_base64_forms(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let n: u64 = b.len()
+    while i < n && out.len() < SENSE_DECODED_MAX {
+        if !sense_tokc(b[i]) {
+            i += 1
+            continue
+        }
+        let start: u64 = i
+        while i < n && sense_tokc(b[i]) && b[i] != '=' { i += 1 }
+        let stop: u64 = i
+        while i < n && b[i] == '=' { i += 1 }
+        if stop - start >= 24 {
+            let plain = sense_b64_decode(b[start..stop])
+            if sense_is_text(plain) {
+                for k in 0..plain.len() { out.push(plain[k]) }
+                out.push('\n')
+            }
+        }
+    }
+    out
+}
+
+priv fn sense_wrapped(b: [u8], mut best: SenseBest) {
+    let n: u64 = b.len()
+    let at: u64 = 0
+    while at < n && best.rank > RANK_FORMAT {
+        let nl: u64 = sense_line_end(b, at)
+        if nl >= n { break }
+        at = nl + 1
+        let left: u64 = nl
+        while left > 0 && (b[left - 1] == '\r' || b[left - 1] == '\\') { left -= 1 }
+        let right: u64 = sense_indent(b, nl + 1)
+        if left == 0 || right >= n || !sense_gluec(b[left - 1]) || !sense_gluec(b[right]) || sense_sum_start(b, right) { continue }
+        let start: u64 = left
+        while start > 0 && left - start < 512 && sense_gluec(b[start - 1]) { start -= 1 }
+        let indented: bool = right > nl + 1 && b[nl + 1] != '\r'
+        let cap: u64 = if indented { 1_024 } else { 4_096 }
+        let joined: Vec<u8> = []
+        for k in start..left { joined.push(b[k]) }
+        let i: u64 = right
+        while i < n && joined.len() < cap {
+            if sense_gluec(b[i]) {
+                joined.push(b[i])
+                i += 1
+                continue
+            }
+            let j: u64 = i
+            while j < n && (b[j] == '\r' || b[j] == '\\') { j += 1 }
+            if j < n && b[j] == '\n' {
+                let k: u64 = sense_indent(b, j + 1)
+                if k < n && sense_gluec(b[k]) {
+                    i = k
+                    continue
+                }
+            }
+            break
+        }
+        if !indented { at = std.num.max(at, i) }
+        if !sense_keyish(joined) { continue }
+        sense_formats(joined, true, mut best)
+        let line: u64 = start
+        while line > 0 && start - line < 256 && b[line - 1] != '\n' { line -= 1 }
+        let context: Vec<u8> = []
+        for k in line..start { context.push(b[k]) }
+        for k in 0..joined.len() { context.push(joined[k]) }
+        if nl - line < 48 || !sense_split_token(b, start, left, right) { continue }
+        let separated: bool = std.bytes.find_byte2(context, 0, context.len(), '=', ':') < context.len()
+        if best.rank > RANK_ASSIGN && separated { sense_assignments(context, mut best) }
+        if best.rank > RANK_TOKEN { sense_entropy(joined, mut best) }
+    }
+}
+
+priv fn sense_split_token(b: [u8], start: u64, left: u64, right: u64) -> bool {
+    let i: u64 = start
+    while i < left && !sense_digit(b[i]) { i += 1 }
+    if i >= left { return false }
+    let k: u64 = right
+    while k < b.len() && sense_gluec(b[k]) && !sense_digit(b[k]) { k += 1 }
+    k < b.len() && sense_digit(b[k])
+}
+
+priv fn sense_indent(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '>') { i += 1 }
+    i
+}
+
+priv fn sense_keyish(b: [u8]) -> bool {
+    if b.len() < 12 { return false }
+    let digits: u64 = 0
+    let uppers: u64 = 0
+    let lowers: u64 = 0
+    for i in 0..b.len() {
+        if sense_digit(b[i]) { digits += 1 }
+        if sense_upper(b[i]) { uppers += 1 }
+        if sense_lower(b[i]) { lowers += 1 }
+    }
+    digits > 0 || (uppers >= 2 && lowers >= 1)
+}

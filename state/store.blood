@@ -1,0 +1,930 @@
+namespace shunt.store
+
+pub const RULES_NOW: u32 = shunt.RULES_VERSION
+priv const BLOCK_ROWS: u64 = 4_096
+priv const ID_BYTES: u64 = 11
+priv const PREVIEW_BYTES_MAX: u64 = 4_194_304
+
+@derive(Copy)
+struct Head {
+    made_ms: i64
+    used_ms: i64
+    bytes: u64
+    made_n: u32
+    made_dev: u32
+    used_n: u32
+    used_dev: u32
+    rules: u32
+    log: u32
+    seg: u32
+    off: u32
+    kind: u8
+    standing: u8
+    pinned: bool
+    command: bool
+    gone: bool
+    long: bool
+}
+
+struct Block {
+    text: std.bytes.Bytes
+    ends: Vec<u32>
+    loaded: bool
+    saved: bool
+    bloom: Vec<u64>
+}
+
+@derive(std.Json)
+struct Log {
+    device: str
+    seg: u64
+    len: u64
+    lo: Vec<u64>
+    hi: Vec<u64>
+}
+
+@derive(Copy)
+struct Loc {
+    log: u32
+    seg: u32
+    off: u32
+}
+
+@derive(std.Json)
+struct Shed {
+    id: str
+    made: shunt.Stamp
+    kept: bool = false
+}
+
+priv const TIDY_AFTER: u64 = 20_000
+priv const BUNDLE_DEPTH: u64 = 8
+
+pub linear struct Store {
+    root: str
+    device: str
+    keys: Keys
+    lock: std.os.Fd
+    heads: Vec<Head>
+    ids: Vec<str>
+    blob_list: Vec<str>
+    contents: Vec<str>
+    slots: Map<str, u32>
+    same: Map<str, u32>
+    blocks: Vec<Block>
+    refs: Map<str, u32>
+    devices: Vec<str>
+    marks: Map<u32, shunt.merge.Marks>
+    pending: Map<str, Vec<shunt.Change>>
+    dead: Set<str>
+    evicted: Map<str, Shed>
+    bundles: Map<u32, Vec<str>>
+    twins: Map<str, Vec<u32>>
+    sent_seq: u64
+    untidy: u64
+    ranges: Vec<shunt.merge.Range>
+    logs: Vec<Log>
+    last: shunt.Stamp
+    settings: shunt.Settings
+    next_seq: u64
+    deletes: u64
+    waste: u64
+    fresh_dead: Set<str>
+    dirty_blocks: Set<u64>
+    trash: Vec<str>
+    candidates: Vec<u32>
+    unbloomed: Vec<u32>
+    live_bytes: u64
+    command_bytes: u64
+    announced: Map<str, Said>
+    revoked: Vec<Said>
+    waiting: Vec<Sent>
+}
+
+pub fn kind_code(k: shunt.Kind) -> u8 {
+    match k {
+        .Text => 0u8,
+        .Rich => 1u8,
+        .Image => 2u8,
+        .Files => 3u8,
+        .Link => 4u8,
+        .Color => 5u8,
+        .Snippet => 6u8,
+        .Bundle => 7u8,
+        .Other => 8u8,
+    }
+}
+
+pub fn kind_of(code: u8) -> shunt.Kind {
+    match code {
+        0u8 => .Text,
+        1u8 => .Rich,
+        2u8 => .Image,
+        3u8 => .Files,
+        4u8 => .Link,
+        5u8 => .Color,
+        6u8 => .Snippet,
+        7u8 => .Bundle,
+        _ => .Other,
+    }
+}
+
+priv fn standing_code(s: shunt.Standing) -> u8 {
+    match s {
+        .Clear => 0u8,
+        .Sensitive => 1u8,
+        .Unread => 2u8,
+    }
+}
+
+priv fn random_hex(n: u64) -> str needs { std.sys.Random } fails { shunt.Trouble } {
+    let raw = try { std.sys.Random.bytes(n)? } catch { _ => fail broken("no random bytes from the system") }
+    hex(raw)
+}
+
+pub fn valid_device(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    let bytes: [u8] = name
+    for b in bytes {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000
+}
+
+pub fn Store.device_index(mut s: Store, name: str) -> u32 {
+    for i in 0..s.devices.len() {
+        if s.devices[i] == name { return i.to_u32() }
+    }
+    s.devices.push(name.clone())
+    (s.devices.len() - 1).to_u32()
+}
+
+pub fn Store.log_index(mut s: Store, device: str) -> u64 {
+    for i in 0..s.logs.len() {
+        if s.logs[i].device == device { return i }
+    }
+    s.logs.push(Log { device: device.clone(), seg: 1, len: 0, lo: [], hi: [] })
+    s.logs.len() - 1
+}
+
+pub fn Store.seg_path(s: Store, device: str, seg: u64) -> str {
+    "${s.root}/log/$device/${segment_name(seg)}"
+}
+
+pub fn Store.seen(s: Store, log: u64, seq: u64) -> bool {
+    let n = s.logs[log].lo.len()
+    for k in 0..n {
+        let i = n - 1 - k
+        if seq >= s.logs[log].lo[i] && seq <= s.logs[log].hi[i] { return true }
+    }
+    false
+}
+
+pub fn Store.see(mut s: Store, log: u64, seq: u64) {
+    let n = s.logs[log].lo.len()
+    if n > 0 {
+        let last = n - 1
+        if seq >= s.logs[log].lo[last] && seq <= s.logs[log].hi[last] { return }
+        if seq == s.logs[log].hi[last] + 1 {
+            s.logs[log].hi[last] = seq
+            return
+        }
+    }
+    if s.seen(log, seq) { return }
+    s.logs[log].lo.push(seq)
+    s.logs[log].hi.push(seq)
+}
+
+pub fn Store.made_of(s: Store, slot: u64) -> shunt.Stamp {
+    s.made_stamp(slot)
+}
+
+pub fn Store.visible(s: Store, slot: u64, reader: shunt.Reader) -> bool {
+    let h = s.heads[slot]
+    if h.gone { return false }
+    match reader {
+        .User => true,
+        .Agent => s.settings.agents_see_all || s.clear_now(slot),
+    }
+}
+
+priv fn Store.clear_within(s: Store, slot: u64, depth: u64) -> bool {
+    let h = s.heads[slot]
+    if h.standing != 0u8 || h.rules != RULES_NOW { return false }
+    if h.kind != 7u8 { return true }
+    if depth == 0 { return false }
+    let .Some(parts) = s.bundles.get_view(slot.to_u32()) else { return true }
+    for part in parts {
+        if s.slots.lookup(part) is .Some(at) {
+            if !s.clear_within(at.to_u64(), depth - 1) { return false }
+        }
+    }
+    true
+}
+
+pub fn Store.clear_now(s: Store, slot: u64) -> bool {
+    s.clear_within(slot, BUNDLE_DEPTH)
+}
+
+pub fn Store.hidden_count(s: Store) -> u64 {
+    if s.settings.agents_see_all { return 0 }
+    let n: u64 = 0
+    for i in 0..s.heads.len() {
+        if !s.heads[i].gone && !s.clear_now(i) { n += 1 }
+    }
+    n
+}
+
+pub fn effective(verdict: shunt.Verdict, mark: shunt.merge.Marks) -> shunt.Verdict {
+    if shunt.merge.changed_since_judged(mark) { return shunt.Verdict { standing: .Unread, rule: "changed", rules_version: RULES_NOW } }
+    if mark.verdict is .Some(judged) { return judged.clone() }
+    verdict.clone()
+}
+
+priv fn scrub(text: str) -> str {
+    if !text.contains("\0") { return text.clone() }
+    text.replace("\0", " ")
+}
+
+priv fn row_bytes(clip: shunt.Clip) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(clip.parts.len().to_u32())
+    out.push_u32_le(clip.width)
+    out.push_u32_le(clip.height)
+    out.push_str(scrub(clip.title))
+    out.push_byte(0u8)
+    out.push_str(scrub(clip.source.app))
+    out.push_byte(0u8)
+    out.push_str(scrub(clip.source.link))
+    out.push_byte(0u8)
+    out.push_str(scrub(clip.preview))
+    out.into_vec()
+}
+
+pub fn Store.push_row(mut s: Store, slot: u64, row: [u8]) {
+    let block = slot / BLOCK_ROWS
+    if block == s.blocks.len() {
+        s.blocks.push(Block { text: std.bytes.Bytes.new(), ends: [], loaded: true, saved: false, bloom: [] })
+    }
+    s.blocks[block].text.push_bytes(row)
+    s.blocks[block].ends.push(s.blocks[block].text.len().to_u32())
+    s.blocks[block].saved = false
+}
+
+priv fn blob_ids(clip: shunt.Clip) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in clip.formats {
+        if f.inline.is_none() && f.blob.len() == 64 { out.push(f.blob.clone()) }
+    }
+    out
+}
+
+pub fn Store.content_key(s: Store, formats: Vec<shunt.Format>) -> str needs { Cypher } {
+    if formats.is_empty() { return "" }
+    let parts: Vec<str> = []
+    for f in formats { parts.push("${f.mime}\n${f.blob}") }
+    parts.sort()
+    let full = s.keys.name_of(std.bytes.of_str(std.text.join(parts, "\n")))
+    full[0..22].clone()
+}
+
+priv fn is_plain(mime: str) -> bool {
+    mime.starts_with("text/plain") || mime == "UTF8_STRING" || mime == "STRING"
+}
+
+pub fn long_text(clip: shunt.Clip) -> bool {
+    for f in clip.formats {
+        if is_plain(f.mime) && f.bytes > clip.preview.len() { return true }
+    }
+    false
+}
+
+pub fn Store.marks_at(s: Store, slot: u64) -> shunt.merge.Marks {
+    s.marks.lookup(slot.to_u32()) ?? shunt.merge.Marks.new()
+}
+
+pub fn Store.kill(mut s: Store, slot: u64) {
+    if s.heads[slot].gone { return }
+    let h = s.heads[slot]
+    s.heads[slot].gone = true
+    s.live_bytes -= h.bytes
+    if h.command { s.command_bytes -= h.bytes }
+    let id = s.ids[slot].clone()
+    let _a = s.slots.remove(id)
+    let _b = s.marks.remove(slot.to_u32())
+    s.ids[slot] = ""
+    let _bundle = s.bundles.remove(slot.to_u32())
+    let content = s.contents[slot].clone()
+    if !content.is_empty() {
+        s.drop_twin(content, slot)
+        s.contents[slot] = ""
+    }
+    let blobs = std.Vec.replace(mut s.blob_list, slot, "") ?? ""
+    for blob in blobs.split(" ") {
+        if blob.is_empty() { continue }
+        let owned = blob.clone()
+        let n = s.refs.lookup(owned) ?? 1u32
+        if n <= 1u32 {
+            let _d = s.refs.remove(owned)
+            s.trash.push(owned.clone())
+        } else {
+            s.refs.insert(owned.clone(), n - 1u32)
+        }
+    }
+    s.blank_row(slot)
+}
+
+priv fn Store.drop_twin(mut s: Store, content: str, slot: u64) {
+    let .Some(first) = s.same.lookup(content) else { return }
+    let others = s.twins.remove(content) ?? []
+    others.retain { t => t.to_u64() != slot }
+    if first.to_u64() == slot {
+        if others.is_empty() {
+            let _c = s.same.remove(content)
+        } else {
+            let next = others[0]
+            s.same.insert(content.clone(), next)
+            others.retain { t => t != next }
+        }
+    }
+    if !others.is_empty() { s.twins.insert(content.clone(), others) }
+}
+
+pub fn Store.note_content(mut s: Store, content: str, slot: u32) {
+    if content.is_empty() { return }
+    if !s.same.contains(content) {
+        s.same.insert(content.clone(), slot)
+        return
+    }
+    let others = s.twins.remove(content) ?? []
+    others.push(slot)
+    s.twins.insert(content.clone(), others)
+}
+
+priv fn Store.find_same(s: Store, content: str, for_agent: bool) -> Option<u64> {
+    let .Some(first) = s.same.lookup(content) else { return .None }
+    if s.may_reuse(first.to_u64(), for_agent) { return .Some(first.to_u64()) }
+    if s.twins.get_view(content) is .Some(others) {
+        for other in others {
+            if s.may_reuse(other.to_u64(), for_agent) { return .Some(other.to_u64()) }
+        }
+    }
+    .None
+}
+
+priv fn Store.may_reuse(s: Store, slot: u64, for_agent: bool) -> bool {
+    if for_agent { s.visible(slot, .Agent) } else { !s.heads[slot].command }
+}
+
+pub fn Store.blank_row(mut s: Store, slot: u64) {
+    let block = slot / BLOCK_ROWS
+    s.dirty_blocks.insert(block)
+    if !s.blocks[block].loaded { return }
+    let row = slot % BLOCK_ROWS
+    let from: u64 = if row == 0 { 0 } else { s.blocks[block].ends[row - 1].to_u64() }
+    let to = s.blocks[block].ends[row].to_u64()
+    let room = s.blocks[block].text.slice_mut(from, to)
+    for i in 0..room.len() { room[i] = 0u8 }
+    s.blocks[block].saved = false
+}
+
+pub fn Store.bloom_add(mut s: Store, block: u64, text: [u8]) {
+    if s.blocks[block].bloom.is_empty() {
+        s.blocks[block].bloom = std.Vec.filled<u64>(8_192, 0u64)
+    }
+    let w: u64 = 0
+    let n = std.num.min(text.len(), PREVIEW_BYTES_MAX)
+    for i in 0..n {
+        w = ((w << 8u64) | lower(text[i]).to_u64()) & 0xFF_FFFFu64
+        if i >= 2 {
+            let bit = trigram_bit(w)
+            s.blocks[block].bloom[bit >> 6u64] |= 1u64 << (bit & 63u64)
+        }
+    }
+    s.blocks[block].saved = false
+}
+
+pub fn lower(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+pub fn trigram_bit(w: u64) -> u64 {
+    std.hash.mix64(w) & 524_287u64
+}
+
+pub fn Store.stamp_of_used(s: Store, slot: u64) -> shunt.Stamp {
+    let h = s.heads[slot]
+    shunt.Stamp { wall_ms: h.used_ms, count: h.used_n, device: s.devices[h.used_dev.to_u64()].clone() }
+}
+
+pub fn Store.made_stamp(s: Store, slot: u64) -> shunt.Stamp {
+    let h = s.heads[slot]
+    shunt.Stamp { wall_ms: h.made_ms, count: h.made_n, device: s.devices[h.made_dev.to_u64()].clone() }
+}
+
+pub fn Store.mark_one(mut s: Store, slot: u64, change: shunt.Change) {
+    match change.act {
+        .Use => {
+            if shunt.clock.later(change.at, s.stamp_of_used(slot)) {
+                let dev = s.device_index(change.at.device)
+                s.heads[slot].used_ms = change.at.wall_ms
+                s.heads[slot].used_n = change.at.count
+                s.heads[slot].used_dev = dev
+            }
+        },
+        .Pin | .Unpin => {
+            let m = s.marks_at(slot)
+            if shunt.clock.later(change.at, m.pinned_at) {
+                m.pinned_at = change.at.clone()
+                s.heads[slot].pinned = change.act == .Pin
+                s.marks.insert(slot.to_u32(), m)
+            }
+        },
+        .Title => {
+            let m = s.marks_at(slot)
+            if shunt.clock.later(change.at, m.title_at) {
+                m.title_at = change.at.clone()
+                m.title = .Some(change.text.clone())
+                if shunt.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
+                s.marks.insert(slot.to_u32(), m)
+            }
+        },
+        .Folder => {
+            let m = s.marks_at(slot)
+            if shunt.clock.later(change.at, m.folder_at) {
+                m.folder_at = change.at.clone()
+                m.folder = .Some(change.text.clone())
+                if shunt.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
+                s.marks.insert(slot.to_u32(), m)
+            }
+        },
+        .ImageText => {
+            let m = s.marks_at(slot)
+            if shunt.clock.later(change.at, m.image_at) {
+                m.image_at = change.at.clone()
+                m.image_text = .Some(change.text.clone())
+                if shunt.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
+                s.marks.insert(slot.to_u32(), m)
+            }
+        },
+        .Judge => {
+            let .Some(verdict) = change.verdict else { return }
+            let m = s.marks_at(slot)
+            if shunt.clock.later(change.at, m.judged_at) {
+                m.judged_at = change.at.clone()
+                m.verdict = .Some(verdict.clone())
+                s.heads[slot].standing = if shunt.merge.changed_since_judged(m) { 2u8 } else { standing_code(verdict.standing) }
+                s.heads[slot].rules = verdict.rules_version
+                s.marks.insert(slot.to_u32(), m)
+            }
+        },
+        _ => {},
+    }
+}
+
+pub fn Store.apply_add(mut s: Store, clip: shunt.Clip, loc: Loc) needs { Cypher } {
+    if s.dead.contains(clip.id) || s.evicted.contains(clip.id) || s.slots.contains(clip.id) { return }
+    let slot = s.heads.len()
+    let made_dev = s.device_index(clip.made.device)
+    let content = s.content_key(clip.formats)
+    let head = Head {
+        made_ms: clip.made.wall_ms,
+        used_ms: clip.made.wall_ms,
+        bytes: clip.bytes,
+        made_n: clip.made.count,
+        made_dev,
+        used_n: clip.made.count,
+        used_dev: made_dev,
+        rules: clip.verdict.rules_version,
+        log: loc.log,
+        seg: loc.seg,
+        off: loc.off,
+        kind: kind_code(clip.kind),
+        standing: standing_code(clip.verdict.standing),
+        pinned: false,
+        command: clip.source.origin == .Command,
+        gone: false,
+        long: long_text(clip),
+    }
+    s.heads.push(head)
+    s.ids.push(clip.id.clone())
+    s.slots.insert(clip.id.clone(), slot.to_u32())
+    s.contents.push(content.clone())
+    s.note_content(content, slot.to_u32())
+    if !clip.parts.is_empty() { s.bundles.insert(slot.to_u32(), clip.parts.clone()) }
+    let blobs = blob_ids(clip)
+    for blob in blobs {
+        let n = s.refs.lookup(blob) ?? 0u32
+        s.refs.insert(blob.clone(), n + 1u32)
+    }
+    s.blob_list.push(std.text.join(blobs, " "))
+    s.live_bytes += clip.bytes
+    if head.command { s.command_bytes += clip.bytes }
+    s.push_row(slot, row_bytes(clip))
+    if s.pending.remove(clip.id) is .Some(waiting) {
+        for change in waiting { s.mark_one(slot, change) }
+    }
+    s.candidates.push(slot.to_u32())
+    if head.long { s.unbloomed.push(slot.to_u32()) }
+}
+
+pub fn Store.emit_change(mut s: Store, change: shunt.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    s.emit(change)?
+}
+
+pub fn Store.apply_change(mut s: Store, change: shunt.Change, loc: Loc) needs { Cypher, std.sys.Clock } {
+    s.apply(change, loc)
+}
+
+pub fn Store.settle_now(mut s: Store) {
+    s.settle()
+}
+
+pub fn Store.covered(s: Store, slot: u64) -> bool {
+    if s.ranges.is_empty() { return false }
+    let made = s.made_stamp(slot)
+    for i in 0..s.ranges.len() {
+        if shunt.merge.covers(s.ranges[i], made, s.ids[slot]) { return true }
+    }
+    false
+}
+
+pub fn Store.remove_id(mut s: Store, id: str) {
+    s.dead.insert(id.clone())
+    s.fresh_dead.insert(id.clone())
+    let _p = s.pending.remove(id)
+    if s.slots.lookup(id) is .Some(slot) { s.kill(slot.to_u64()) }
+}
+
+pub fn Store.apply(mut s: Store, change: shunt.Change, loc: Loc) needs { Cypher, std.sys.Clock } {
+    s.last = shunt.clock.observe(s.last, change.at, now_ms())
+    match change.act {
+        .Add => {
+            if change.clip is .Some(clip) {
+                if s.dead.contains(clip.id) { s.fresh_dead.insert(clip.id.clone()) }
+                s.apply_add(clip, loc)
+            }
+        },
+        .Delete => {
+            let .Some(order) = change.order else { return }
+            s.deletes += 1
+            for id in order.ids { s.remove_id(id) }
+            if order.whole_range {
+                let except = order.except.clone()
+                except.sort()
+                let range = shunt.merge.Range { from_ms: order.from_ms, to_ms: order.to_ms, at: change.at.clone(), except }
+                for i in 0..s.heads.len() {
+                    if !s.heads[i].gone { s.candidates.push(i.to_u32()) }
+                }
+                let shed: Vec<str> = []
+                for entry in s.evicted.entries() {
+                    if shunt.merge.covers(range, entry.1.made, entry.0) { shed.push(entry.0.clone()) }
+                }
+                s.ranges.push(move range)
+                for id in shed {
+                    s.dead.insert(id.clone())
+                    s.fresh_dead.insert(id.clone())
+                }
+            }
+        },
+        .Use | .Pin | .Unpin | .Title | .Folder | .ImageText | .Judge => {
+            if s.dead.contains(change.id) || s.evicted.contains(change.id) { return }
+            if s.slots.lookup(change.id) is .Some(slot) {
+                s.mark_one(slot.to_u64(), change)
+            } else {
+                let waiting = s.pending.remove(change.id) ?? []
+                waiting.push(change.clone())
+                s.pending.insert(change.id.clone(), waiting)
+            }
+        },
+        .Device | .Revoke => s.heard(change),
+        _ => {},
+    }
+}
+
+pub fn Store.settle(mut s: Store) {
+    for i in 0..s.candidates.len() {
+        let slot = s.candidates[i].to_u64()
+        if !s.heads[slot].gone && s.covered(slot) {
+            let id = s.ids[slot].clone()
+            s.remove_id(id)
+        }
+    }
+    s.candidates.clear()
+}
+
+pub fn Store.write_record(mut s: Store, change: shunt.Change) -> Loc needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let log = s.log_index(s.device)
+    let text = std.json.encode(change)
+    let out = std.bytes.Bytes.new()
+    let seq = s.next_seq
+    frame(s.keys, s.device, seq, std.bytes.of_str(text), mut out)?
+    if s.logs[log].len > 0 && s.logs[log].len + out.len() > SEGMENT_BYTES {
+        s.logs[log].seg += 1
+        s.logs[log].len = 0
+    }
+    make_dir("${s.root}/log/${s.device}")?
+    let path = s.seg_path(s.device, s.logs[log].seg)
+    let at = s.logs[log].len
+    append_or_cut(path, out.view_of(), at)?
+    s.logs[log].len += out.len()
+    s.next_seq += 1
+    s.see(log, seq)
+    Loc { log: log.to_u32(), seg: s.logs[log].seg.to_u32(), off: at.to_u32() }
+}
+
+pub fn Store.emit(mut s: Store, change: shunt.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let loc = s.write_record(change)?
+    s.apply(change, loc)
+    s.untidy += 1
+}
+
+pub fn Store.tidy(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    s.save_index()?
+}
+
+pub fn Store.add_epoch(mut s: Store, n: u32, key: [u8]) needs { Cypher } fails { shunt.Trouble } {
+    s.keys.add(n, key)?
+}
+
+pub fn Store.stamp_at(mut s: Store, now_ms: i64) -> shunt.Stamp {
+    s.last = shunt.clock.tick(s.last, now_ms, s.device)
+    s.last.clone()
+}
+
+priv fn kind_for(payloads: Vec<shunt.Payload>) -> shunt.Kind {
+    let image = false
+    let files = false
+    let rich = false
+    let plain: Option<u64> = .None
+    for i in 0..payloads.len() {
+        let mime: str = payloads[i].mime.clone()
+        if mime.starts_with("image/") { image = true }
+        if mime == "text/uri-list" || mime == "x-special/gnome-copied-files" { files = true }
+        if mime.starts_with("text/html") || mime.starts_with("text/rtf") || mime == "application/rtf" { rich = true }
+        if is_plain(mime) && plain.is_none() { plain = .Some(i) }
+    }
+    if files { return .Files }
+    if image { return .Image }
+    if rich { return .Rich }
+    let .Some(i) = plain else { return .Other }
+    let .Some(text) = (try std.text.from_utf8_slice(payloads[i].data)).ok() else { return .Other }
+    let trimmed = text.trim()
+    if (trimmed.starts_with("http://") || trimmed.starts_with("https://")) && !trimmed.contains(" ") && !trimmed.contains("\n") { return .Link }
+    if is_color(trimmed) { return .Color }
+    .Text
+}
+
+priv fn is_color(text: str) -> bool {
+    if !text.starts_with("#") { return false }
+    let n = text.len() - 1
+    if n != 3 && n != 6 && n != 8 { return false }
+    let bytes: [u8] = text
+    for i in 1..bytes.len() {
+        let b = lower(bytes[i])
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn preview_of(kind: shunt.Kind, payloads: Vec<shunt.Payload>) -> str {
+    if kind == .Image { return "" }
+    for i in 0..payloads.len() {
+        let mime: str = payloads[i].mime.clone()
+        let wanted = if kind == .Files { mime == "text/uri-list" || mime == "x-special/gnome-copied-files" } else { is_plain(mime) }
+        if !wanted { continue }
+        let data: [u8] = payloads[i].data
+        let take = std.num.min(data.len(), shunt.PREVIEW_CHARS * 4)
+        let head = std.text.from_utf8_lossy(data[0..take])
+        let out = ""
+        let n: u64 = 0
+        for c in head.chars() {
+            if n == shunt.PREVIEW_CHARS { break }
+            std.text.push_char(mut out, c)
+            n += 1
+        }
+        return out
+    }
+    ""
+}
+
+pub fn Store.put_format(s: Store, mime: str, data: [u8]) -> shunt.Format needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let blob = s.keys.name_of(data)
+    let inline: Option<str> = .None
+    if data.len() <= shunt.INLINE_MAX_BYTES {
+        inline = (try std.text.from_utf8_slice(data)).ok()
+    }
+    if inline.is_none() { blob_write(s.keys, s.root, blob, data)? }
+    shunt.Format { mime: mime.clone(), bytes: data.len(), blob, inline }
+}
+
+pub fn Store.max_clip(s: Store) -> u64 {
+    if s.settings.cap_bytes is .Some(cap) { return std.num.min(shunt.CLIP_MAX_BYTES, cap / 2) }
+    shunt.CLIP_MAX_BYTES
+}
+
+pub fn Store.add(mut s: Store, capture: shunt.Capture, source: shunt.Source, verdict: shunt.Verdict, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    if capture.too_large is .Some(size) { fail shunt.Trouble.TooLarge { bytes: size } }
+    let total: u64 = 0
+    for i in 0..capture.payloads.len() { total += capture.payloads[i].data.len() }
+    if total > s.max_clip() { fail shunt.Trouble.TooLarge { bytes: total } }
+    if capture.payloads.is_empty() { fail shunt.Trouble.Missing { what: "clipboard content" } }
+    let formats: Vec<shunt.Format> = []
+    let written: Vec<str> = []
+    for i in 0..capture.payloads.len() {
+        let mime = capture.payloads[i].mime.clone()
+        match try s.put_format(mime, capture.payloads[i].data) {
+            .Ok(f) => {
+                if f.inline.is_none() { written.push(f.blob.clone()) }
+                formats.push(f)
+            },
+            .Err(e) => {
+                s.drop_unused(written)
+                fail e
+            },
+        }
+    }
+    let content = s.content_key(formats)
+    if s.find_same(content, source.origin == .Command) is .Some(slot) {
+        let id = s.ids[slot].clone()
+        if source.origin != .Command || s.heads[slot].command {
+            let used = s.stamp_at(now_ms)
+            s.emit(shunt.Change { at: used, act: .Use, id: id.clone() })?
+        }
+        let marks = s.marks_at(slot)
+        let by_user = if marks.verdict is .Some(v) { v.by_user } else { false }
+        if !by_user && verdict.standing != .Clear && s.heads[slot].standing == 0u8 {
+            let judged = s.stamp_at(now_ms)
+            s.emit(shunt.Change { at: judged, act: .Judge, id: id.clone(), verdict: .Some(verdict.clone()) })?
+        }
+        return id
+    }
+    let kind = kind_for(capture.payloads)
+    let made = s.stamp_at(now_ms)
+    let id = random_hex(ID_BYTES)?
+    let clip = shunt.Clip {
+        id: id.clone(),
+        made: made.clone(),
+        kind,
+        title: "",
+        preview: preview_of(kind, capture.payloads),
+        formats,
+        source: source.clone(),
+        verdict: verdict.clone(),
+        bytes: total,
+    }
+    s.insert_clip(move clip, made) catch {
+        e => {
+            s.drop_unused(written)
+            fail e
+        }
+    }
+    id
+}
+
+priv fn Store.drop_unused(s: Store, written: Vec<str>) needs { std.sys.Fs } {
+    for blob in written {
+        if !s.refs.contains(blob) { let _dropped = try drop_file(blob_path(s.root, blob)) }
+    }
+}
+
+pub fn Store.insert_clip(mut s: Store, move clip: shunt.Clip, at: shunt.Stamp) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let id = clip.id.clone()
+    let change = shunt.Change { at: at.clone(), act: .Add, id: id.clone(), clip: .Some(move clip) }
+    s.emit(change)?
+    s.settle()
+    s.bloom_pending()
+    let _u = s.hold_cap(s.slots.lookup(id) ?? 0u32)?
+    if s.untidy >= TIDY_AFTER { s.save_index()? }
+}
+
+pub fn Store.format_bytes(s: Store, f: shunt.Format) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    if f.inline is .Some(text) { return std.bytes.of_str(text) }
+    blob_read(s.keys, s.root, f.blob)?
+}
+
+pub fn Store.change(mut s: Store, act: shunt.Act, id: str, text: str, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    match act {
+        .Add | .Delete | .SendTo | .Device | .Revoke => fail shunt.Trouble.Unsupported { what: "this act has its own function" },
+        .Use | .Pin | .Unpin | .Title | .Folder | .ImageText | .Judge => {
+            if !s.slots.contains(id) { fail shunt.Trouble.Missing { what: "clip" } }
+        },
+    }
+    let verdict: Option<shunt.Verdict> = .None
+    if act == .Judge {
+        let standing: shunt.Standing = if text == "clear" { .Clear } else if text == "sensitive" { .Sensitive } else {
+            fail shunt.Trouble.Refused { why: "a mark is clear or sensitive" }
+        }
+        verdict = .Some(shunt.Verdict { standing, rule: "user", rules_version: RULES_NOW, by_user: true })
+    }
+    let at = s.stamp_at(now_ms)
+    s.emit(shunt.Change { at, act, id: id.clone(), text: text.clone(), verdict })?
+    s.settle()
+}
+
+pub fn Store.judge(mut s: Store, id: str, verdict: shunt.Verdict, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let .Some(slot) = s.slots.lookup(id) else { fail shunt.Trouble.Missing { what: "clip" } }
+    let kept = s.users_word(slot.to_u64(), verdict)
+    let at = s.stamp_at(now_ms)
+    s.emit(shunt.Change { at, act: .Judge, id: id.clone(), verdict: .Some(kept) })?
+}
+
+priv fn Store.users_word(s: Store, slot: u64, verdict: shunt.Verdict) -> shunt.Verdict {
+    let marks = s.marks_at(slot)
+    if marks.verdict is .Some(held) {
+        if held.by_user && held.standing != .Clear && !verdict.by_user { return held.clone() }
+    }
+    verdict.clone()
+}
+
+pub fn Store.snippet(mut s: Store, title: str, folder: str, text: str, verdict: shunt.Verdict, replaces: Option<str>, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let data = std.bytes.of_str(text)
+    if data.len() > s.max_clip() { fail shunt.Trouble.TooLarge { bytes: data.len() } }
+    let old: Option<str> = .None
+    let pinned = false
+    let place = folder.clone()
+    let judged = verdict.clone()
+    if replaces is .Some(previous) {
+        let .Some(found) = s.slots.lookup(previous) else { fail shunt.Trouble.Missing { what: "snippet" } }
+        let slot = found.to_u64()
+        if s.heads[slot].kind != kind_code(.Snippet) { fail shunt.Trouble.Refused { why: "only a snippet can be replaced" } }
+        old = .Some(previous.clone())
+        pinned = s.heads[slot].pinned
+        if place.is_empty() {
+            if s.marks_at(slot).folder is .Some(held) { place = held.clone() }
+        }
+        judged = s.users_word(slot, verdict)
+    }
+    let formats: Vec<shunt.Format> = [s.put_format("text/plain;charset=utf-8", data)?]
+    let made = s.stamp_at(now_ms)
+    let id = random_hex(ID_BYTES)?
+    let payloads: Vec<shunt.Payload> = [shunt.Payload { mime: "text/plain", data: std.bytes.of_str(text) }]
+    let clip = shunt.Clip {
+        id: id.clone(),
+        made: made.clone(),
+        kind: .Snippet,
+        title: title.clone(),
+        preview: preview_of(.Snippet, payloads),
+        formats,
+        source: shunt.Source { origin: .User, device: s.device.clone() },
+        verdict: judged.clone(),
+        bytes: data.len(),
+    }
+    s.insert_clip(move clip, made)?
+    if pinned { s.change(.Pin, id, "", now_ms)? }
+    if !place.is_empty() || judged.by_user {
+        if !place.is_empty() { s.change(.Folder, id, place, now_ms)? }
+        s.judge(id, judged, now_ms)?
+    }
+    if old is .Some(previous) {
+        let _gone = s.delete(shunt.DeleteOrder { ids: [previous.clone()] }, false, now_ms)?
+    }
+    id
+}
+
+pub fn Store.bundle(mut s: Store, ids: [str], title: str, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    if ids.len() == 0 || ids.len() > 1000 { fail shunt.Trouble.Refused { why: "a bundle holds 1 to 1000 clips" } }
+    let parts: Vec<str> = []
+    for i in 0..ids.len() {
+        if !s.slots.contains(ids[i]) { fail shunt.Trouble.Missing { what: "clip" } }
+        parts.push(ids[i].clone())
+    }
+    let made = s.stamp_at(now_ms)
+    let id = random_hex(ID_BYTES)?
+    let clip = shunt.Clip {
+        id: id.clone(),
+        made: made.clone(),
+        kind: .Bundle,
+        title: title.clone(),
+        preview: "",
+        formats: [],
+        parts,
+        source: shunt.Source { origin: .User, device: s.device.clone() },
+        verdict: shunt.Verdict { standing: .Unread, rule: "bundle.not-read", rules_version: RULES_NOW },
+        bytes: 0,
+    }
+    s.insert_clip(move clip, made)?
+    id
+}
+
+pub fn Store.release(move s: Store) needs { Cypher, std.sys.Fs } {
+    let Store { lock, keys, .. } = move s
+    std.sys.Fs.close_quiet(move lock)
+    let owned = keys
+    owned.wipe()
+}
+
+pub fn Store.close(move s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let saved = try s.save_index()
+    let Store { lock, keys, .. } = move s
+    std.sys.Fs.close_quiet(move lock)
+    let owned = keys
+    owned.wipe()
+    if saved is .Err(e) { fail e }
+}

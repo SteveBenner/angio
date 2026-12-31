@@ -1,0 +1,494 @@
+namespace shunt.x11
+
+pub const WAIT_NS: u64 = 2_000_000_000
+pub const PACKET_BYTES: u64 = 32
+pub const REPLY_MAX_BYTES: u64 = 4_194_304
+pub const EVENTS_MAX: u64 = 4_096
+pub const AUTH_FILE_MAX_BYTES: u64 = 65_536
+pub const RECEIVE_BYTES: u64 = 262_144
+pub const READ_WORDS: u32 = 262_144
+pub const COOKIE_NAME: str = "MIT-MAGIC-COOKIE-1"
+
+pub const PRIMARY_ATOM: u32 = 1
+pub const ATOM_ATOM: u32 = 4
+pub const INTEGER_ATOM: u32 = 19
+pub const STRING_ATOM: u32 = 31
+pub const WM_HINTS_ATOM: u32 = 35
+pub const WM_CLASS_ATOM: u32 = 67
+pub const WM_NAME_ATOM: u32 = 39
+
+pub const EVENT_STRUCTURE_MASK: u32 = 0x20000
+pub const EVENT_PROPERTY_MASK: u32 = 0x400000
+
+pub const DESTROY_NOTIFY: u8 = 17
+pub const PROPERTY_NOTIFY: u8 = 28
+pub const SELECTION_CLEAR: u8 = 29
+pub const SELECTION_REQUEST: u8 = 30
+pub const SELECTION_NOTIFY: u8 = 31
+pub const GENERIC_EVENT: u8 = 35
+
+pub linear struct Conn {
+    pub fd: std.os.Fd
+    pub inbox: std.bytes.Bytes
+    pub events: Vec<Vec<u8>>
+    pub seq: u32
+    pub root: u32
+    pub id_base: u32
+    pub next_id: u32
+}
+
+pub struct Property {
+    pub kind: u32
+    pub format: u8
+    pub data: Vec<u8>
+    pub after: u64
+}
+
+pub fn broken(why: str) -> shunt.Trouble { shunt.Trouble.Broken { why: "X11: $why" } }
+
+fn io_trouble(e: std.sys.IoError) -> shunt.Trouble { broken(e.kind.message()) }
+
+pub fn display_number(display: str) -> str fails { shunt.Trouble } {
+    if display.len == 0 { fail shunt.Trouble.Missing { what: "an X display" } }
+    let rest = if display.starts_with("unix:") { display[5..display.len].clone() } else { display.clone() }
+    if !rest.starts_with(":") { fail shunt.Trouble.Unsupported { what: "an X display over tcp" } }
+    let number = ""
+    for code in std.bytes.of_str(rest[1..rest.len].clone()) {
+        if code == '.' { break }
+        if code < '0' || code > '9' || number.len > 4 { fail shunt.Trouble.Unsupported { what: "an X display name that is not a number" } }
+        number.push_byte(code)
+    }
+    if number.len == 0 { fail shunt.Trouble.Unsupported { what: "an X display name without a number" } }
+    number
+}
+
+pub fn put16(mut out: Vec<u8>, value: u64) {
+    out.push(value.to_u8())
+    out.push((value >> 8).to_u8())
+}
+
+pub fn put32(mut out: Vec<u8>, value: u32) {
+    put16(mut out, value.to_u64())
+    put16(mut out, value.to_u64() >> 16)
+}
+
+pub fn get16(data: [u8], at: u64) -> u32 {
+    if at + 2 > data.len() { return 0 }
+    data[at].to_u32() | (data[at + 1].to_u32() << 8)
+}
+
+pub fn get32(data: [u8], at: u64) -> u32 {
+    if at + 4 > data.len() { return 0 }
+    get16(data, at) | (get16(data, at + 2) << 16)
+}
+
+fn cookie(file: [u8], number: str) -> Vec<u8> {
+    let at: u64 = 0
+    while at + 2 <= file.len() {
+        at += 2
+        let fields: Vec<Vec<u8>> = []
+        for _ in 0..4u64 {
+            if at + 2 > file.len() { return [] }
+            let size = (file[at].to_u64() << 8) | file[at + 1].to_u64()
+            at += 2
+            if at + size > file.len() { return [] }
+            fields.push(file[at..at + size].to_vec())
+            at += size
+        }
+        let shown = std.text.from_utf8_lossy(fields[1].view_of())
+        let name = std.text.from_utf8_lossy(fields[2].view_of())
+        if name == COOKIE_NAME && (shown == number || shown.len == 0) { return fields[3].clone() }
+    }
+    []
+}
+
+fn authority(path: str, number: str) -> Vec<u8> needs { std.sys.Fs } {
+    if path.len == 0 { return [] }
+    let file = try std.sys.Fs.read_regular_bounded(path, AUTH_FILE_MAX_BYTES)
+    match file {
+        .Ok(bytes) => cookie(bytes.view_of(), number)
+        .Err(_) => []
+    }
+}
+
+pub fn wait_fd(fd: i32, interest: std.sys.Interest, wait_ns: u64) -> bool needs { std.sys.Poll } fails { shunt.Trouble } {
+    let opened = try std.sys.Poll.open()
+    let .Ok(poller) = move opened else { fail broken("no poller") }
+    let found = poll_once(mut poller, fd, interest, wait_ns)
+    let closed = try std.sys.Poll.close(mut poller)
+    if closed is .Err(e) { fail io_trouble(e) }
+    match found {
+        .Ok(n) => n > 0
+        .Err(e) => fail io_trouble(e)
+    }
+}
+
+fn poll_once(mut p: std.sys.Poller, fd: i32, interest: std.sys.Interest, wait_ns: u64) -> Result<u64, std.sys.IoError> needs { std.sys.Poll } {
+    try {
+        std.sys.Poll.register(mut p, fd, std.sys.Token { raw: 1 }, interest)?
+        let events: Vec<std.sys.PollEvent> = []
+        std.sys.Poll.wait(mut p, mut events, .Some(wait_ns))?
+    }
+}
+
+pub fn Conn.raw(c: Conn) -> i32 { c.fd.borrow().raw_fd() }
+
+pub fn receive(mut c: Conn) -> bool needs { std.sys.Net } fails { shunt.Trouble } {
+    let got = try std.sys.Net.recv_upto(c.fd, mut c.inbox, RECEIVE_BYTES)
+    match got {
+        .Ok(n) => {
+            if n == 0 { fail broken("the server closed the connection") }
+            true
+        }
+        .Err(e) => {
+            if e.kind is .WouldBlock { false } else { fail io_trouble(e) }
+        }
+    }
+}
+
+fn take_packet(mut c: Conn) -> Option<Vec<u8>> fails { shunt.Trouble } {
+    if c.inbox.len() < PACKET_BYTES { return .None }
+    let size = PACKET_BYTES
+    let first = c.inbox.view_of()[0]
+    if first == 1 || (first & 0x7f) == GENERIC_EVENT {
+        let more = get32(c.inbox.view_of(), 4).to_u64() * 4
+        if more > REPLY_MAX_BYTES { fail broken("a reply that is too large") }
+        size += more
+    }
+    if c.inbox.len() < size { return .None }
+    let out = c.inbox.view_range(0, size).to_vec()
+    c.inbox.consume(size)
+    .Some(out)
+}
+
+fn queue_event(mut c: Conn, move packet: Vec<u8>) fails { shunt.Trouble } {
+    if c.events.len() >= EVENTS_MAX { fail broken("too many waiting events") }
+    c.events.push(move packet)
+}
+
+pub fn Conn.collect(mut c: Conn) needs { std.sys.Net } fails { shunt.Trouble } {
+    loop {
+        let got = take_packet(mut c)?
+        if move got is .Some(packet) {
+            if packet[0] > 1 { queue_event(mut c, move packet)? }
+            continue
+        }
+        if !receive(mut c)? { break }
+    }
+}
+
+pub fn Conn.next_event(mut c: Conn) -> Option<Vec<u8>> {
+    if c.events.is_empty() { return .None }
+    let first = try std.Vec.remove(mut c.events, 0)
+    match move first {
+        .Ok(packet) => .Some(packet.clone())
+        .Err(_) => .None
+    }
+}
+
+fn send_all(mut c: Conn, bytes: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let from: u64 = 0
+    let began = std.sys.Clock.now()
+    while from < bytes.len() {
+        let wrote = try std.sys.Net.send_from(c.fd, bytes, from)
+        match wrote {
+            .Ok(n) => { from += n }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail io_trouble(e) }
+            }
+        }
+        if from < bytes.len() {
+            if std.sys.Clock.now() - began > WAIT_NS { fail shunt.Trouble.TimedOut { what: "sending to the X server" } }
+            let _ = receive(mut c)?
+            let _ = wait_fd(c.raw(), std.sys.Interest.of(.Writable), 10_000_000)?
+        }
+    }
+}
+
+pub fn Conn.request(mut c: Conn, opcode: u8, second: u8, body: [u8]) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let words = 1 + (body.len() + 3) / 4
+    if words > 65_535 { fail broken("a request that is too large") }
+    let out = std.bytes.Bytes.with_capacity(words * 4)
+    out.push_byte(opcode)
+    out.push_byte(second)
+    out.push_u16_le(words.to_u16())
+    out.push_bytes(body)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    send_all(mut c, out)?
+    c.seq = (c.seq + 1) & 0xFFFF
+    c.seq
+}
+
+pub fn Conn.reply(mut c: Conn, seq: u32) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let began = std.sys.Clock.now()
+    loop {
+        let got = take_packet(mut c)?
+        if move got is .Some(packet) {
+            if packet[0] > 1 {
+                queue_event(mut c, move packet)?
+                continue
+            }
+            if get16(packet.view_of(), 2) != seq { continue }
+            if packet[0] == 0 { fail broken("error ${packet[1]} from request ${packet[10]}") }
+            return packet
+        }
+        if std.sys.Clock.now() - began > WAIT_NS { fail shunt.Trouble.TimedOut { what: "the X server" } }
+        if !receive(mut c)? { let _ = wait_fd(c.raw(), std.sys.Interest.of(.Readable), 100_000_000)? }
+    }
+}
+
+pub fn Conn.wait_event(mut c: Conn, wanted: (view Vec<u8>) -> bool, until_ns: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    loop {
+        c.collect()?
+        for i in 0..c.events.len() {
+            if wanted(c.events[i]) {
+                let taken = try std.Vec.remove(mut c.events, i)
+                match move taken {
+                    .Ok(packet) => return .Some(packet.clone())
+                    .Err(_) => return .None
+                }
+            }
+        }
+        let now = std.sys.Clock.now()
+        if now >= until_ns { return .None }
+        let _ = wait_fd(c.raw(), std.sys.Interest.of(.Readable), std.num.min(until_ns - now, 100_000_000))?
+    }
+}
+
+pub fn Conn.atom(mut c: Conn, name: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put16(mut body, name.len)
+    put16(mut body, 0)
+    body.push_bytes(std.bytes.of_str(name))
+    let seq = c.request(16, 0, body.view_of())?
+    let reply = c.reply(seq)?
+    get32(reply.view_of(), 8)
+}
+
+pub fn Conn.atom_name(mut c: Conn, atom: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, atom)
+    let seq = c.request(17, 0, body.view_of())?
+    let reply = c.reply(seq)?
+    let size = get16(reply.view_of(), 8).to_u64()
+    if PACKET_BYTES + size > reply.len() { fail broken("a short atom name") }
+    std.text.from_utf8_lossy(reply.view_of()[PACKET_BYTES..PACKET_BYTES + size])
+}
+
+pub fn Conn.sync(mut c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let none: Vec<u8> = []
+    let seq = c.request(43, 0, none.view_of())?
+    let _ = c.reply(seq)?
+}
+
+pub fn Conn.change_property(mut c: Conn, window: u32, mode: u8, property: u32, kind: u32, format: u8, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, window)
+    put32(mut body, property)
+    put32(mut body, kind)
+    body.push(format)
+    for _ in 0..3u64 { body.push(0) }
+    put32(mut body, (data.len() / (format.to_u64() / 8)).to_u32())
+    body.push_bytes(data)
+    let _ = c.request(18, mode, body.view_of())?
+}
+
+pub fn Conn.delete_property(mut c: Conn, window: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, window)
+    put32(mut body, property)
+    let _ = c.request(19, 0, body.view_of())?
+}
+
+pub fn Conn.property(mut c: Conn, window: u32, name: u32, offset_words: u32, words: u32) -> Option<Property> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, window)
+    put32(mut body, name)
+    put32(mut body, 0)
+    put32(mut body, offset_words)
+    put32(mut body, words)
+    let seq = c.request(20, 0, body.view_of())?
+    let reply = c.reply(seq)?
+    let format = reply[1]
+    let kind = get32(reply.view_of(), 8)
+    if kind == 0 { return .None }
+    let after = get32(reply.view_of(), 12).to_u64()
+    let size = get32(reply.view_of(), 16).to_u64() * (format.to_u64() / 8)
+    if PACKET_BYTES + size > reply.len() { fail broken("a short property") }
+    .Some(Property { kind, format, data: reply.view_of()[PACKET_BYTES..PACKET_BYTES + size].to_vec(), after })
+}
+
+pub fn Conn.new_window(mut c: Conn) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    c.next_id += 1
+    let id = c.id_base | c.next_id
+    let body: Vec<u8> = []
+    put32(mut body, id)
+    put32(mut body, c.root)
+    put16(mut body, 0)
+    put16(mut body, 0)
+    put16(mut body, 1)
+    put16(mut body, 1)
+    put16(mut body, 0)
+    put16(mut body, 2)
+    put32(mut body, 0)
+    put32(mut body, 0x800)
+    put32(mut body, EVENT_PROPERTY_MASK)
+    let _ = c.request(1, 0, body.view_of())?
+    id
+}
+
+pub fn Conn.watch_window(mut c: Conn, window: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, window)
+    put32(mut body, 0x800)
+    put32(mut body, EVENT_PROPERTY_MASK | EVENT_STRUCTURE_MASK)
+    let _ = c.request(2, 0, body.view_of())?
+}
+
+pub fn Conn.selection_owner(mut c: Conn, selection: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, selection)
+    let seq = c.request(23, 0, body.view_of())?
+    let reply = c.reply(seq)?
+    get32(reply.view_of(), 8)
+}
+
+pub fn Conn.own_selection(mut c: Conn, window: u32, selection: u32, time: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, window)
+    put32(mut body, selection)
+    put32(mut body, time)
+    let _ = c.request(22, 0, body.view_of())?
+}
+
+pub fn Conn.convert(mut c: Conn, window: u32, selection: u32, target: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, window)
+    put32(mut body, selection)
+    put32(mut body, target)
+    put32(mut body, property)
+    put32(mut body, 0)
+    let _ = c.request(24, 0, body.view_of())?
+}
+
+pub fn Conn.notify_selection(mut c: Conn, requestor: u32, time: u32, selection: u32, target: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, requestor)
+    put32(mut body, 0)
+    body.push(SELECTION_NOTIFY)
+    body.push(0)
+    put16(mut body, 0)
+    put32(mut body, time)
+    put32(mut body, requestor)
+    put32(mut body, selection)
+    put32(mut body, target)
+    put32(mut body, property)
+    body.resize_u8(8 + PACKET_BYTES, 0)
+    let _ = c.request(25, 0, body.view_of())?
+}
+
+pub fn Conn.server_time(mut c: Conn, window: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let none: Vec<u8> = []
+    c.change_property(window, 2, WM_NAME_ATOM, STRING_ATOM, 8, none.view_of())?
+    let got = c.wait_event({ packet => (packet[0] & 0x7f) == PROPERTY_NOTIFY && get32(packet.view_of(), 4) == window && get32(packet.view_of(), 8) == WM_NAME_ATOM }, std.sys.Clock.now() + WAIT_NS)?
+    let .Some(event) = move got else { fail shunt.Trouble.TimedOut { what: "the X server time" } }
+    get32(event.view_of(), 12)
+}
+
+@derive(Copy)
+pub struct Fixes {
+    pub major: u8
+    pub first_event: u8
+}
+
+pub fn Conn.xfixes(mut c: Conn) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let name = "XFIXES"
+    let body: Vec<u8> = []
+    put16(mut body, name.len)
+    put16(mut body, 0)
+    body.push_bytes(std.bytes.of_str(name))
+    let seq = c.request(98, 0, body.view_of())?
+    let found = c.reply(seq)?
+    if found[8] == 0 { fail shunt.Trouble.Unsupported { what: "an X server without XFIXES" } }
+    let major = found[9]
+    let first_event = found[10]
+    let version: Vec<u8> = []
+    put32(mut version, 5)
+    put32(mut version, 0)
+    let asked = c.request(major, 0, version.view_of())?
+    let _ = c.reply(asked)?
+    Fixes { major, first_event }
+}
+
+pub fn Conn.watch_selection(mut c: Conn, fixes: Fixes, window: u32, selection: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    put32(mut body, window)
+    put32(mut body, selection)
+    put32(mut body, 7)
+    let _ = c.request(fixes.major, 2, body.view_of())?
+    c.sync()?
+}
+
+pub fn Conn.close(move c: Conn) needs { std.sys.Net } {
+    let Conn { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn hello(mut c: Conn, number: str, xauthority: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let secret = authority(xauthority, number)
+    let name = if secret.is_empty() { "" } else { COOKIE_NAME.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('l')
+    out.push_byte(0)
+    out.push_u16_le(11)
+    out.push_u16_le(0)
+    out.push_u16_le(name.len.to_u16())
+    out.push_u16_le(secret.len().to_u16())
+    out.push_u16_le(0)
+    out.push_str(name)
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    out.push_bytes(secret.view_of())
+    while out.len() % 4 != 0 { out.push_byte(0) }
+    send_all(mut c, out)?
+    let began = std.sys.Clock.now()
+    let size: u64 = 8
+    while c.inbox.len() < size {
+        if std.sys.Clock.now() - began > WAIT_NS { fail shunt.Trouble.TimedOut { what: "the X server greeting" } }
+        if !receive(mut c)? { let _ = wait_fd(c.raw(), std.sys.Interest.of(.Readable), 100_000_000)? }
+        if c.inbox.len() >= 8 { size = 8 + get16(c.inbox.view_of(), 6).to_u64() * 4 }
+    }
+    if c.inbox.view_of()[0] != 1 { fail shunt.Trouble.Refused { why: "the X server refused the connection" } }
+    let rest = c.inbox.view_range(8, size).to_vec()
+    c.inbox.consume(size)
+    if rest.len() < 32 { fail broken("a short greeting") }
+    let vendor = get16(rest.view_of(), 16).to_u64()
+    let formats = rest[21].to_u64()
+    let screen = 32 + (vendor + 3) / 4 * 4 + formats * 8
+    if rest[20] == 0 || screen + 4 > rest.len() { fail broken("a server without a screen") }
+    c.id_base = get32(rest.view_of(), 4)
+    c.root = get32(rest.view_of(), screen)
+}
+
+pub fn open(display: str, xauthority: str) -> Conn needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let number = display_number(display)?
+    let dialed = provide { std.sys.Unix.Live } { try std.sys.Unix.connect("/tmp/.X11-unix/X$number") }
+    match move dialed {
+        .Err(e) => fail shunt.Trouble.Away { what: "the X server: ${e.kind.message()}" }
+        .Ok(fd) => {
+            let c = Conn { fd: move fd, inbox: std.bytes.Bytes.new(), events: [], seq: 0, root: 0, id_base: 0, next_id: 0 }
+            let ready = try std.sys.Net.set_nonblocking(c.fd, true)
+            if ready is .Err(e) {
+                c.close()
+                fail io_trouble(e)
+            }
+            let greeted = try hello(mut c, number, xauthority)
+            match greeted {
+                .Ok(_) => move c
+                .Err(e) => {
+                    c.close()
+                    fail e
+                }
+            }
+        }
+    }
+}

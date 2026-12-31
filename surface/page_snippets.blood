@@ -1,0 +1,147 @@
+namespace shunt.window
+
+priv const SNIPPETS_ROW: f32 = 44.0
+priv const SNIPPETS_LINES: u64 = 11
+
+pub fn snippets_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
+    if s.snippet is .Some(snippet) {
+        out.push(.SnipTitle)
+        out.push(.SnipFolder)
+        out.push(.SnipBody)
+        out.push(.SnipSave)
+        out.push(.SnipCancel)
+        if snippet.id is .Some(_) {
+            if s.ask == .Snippet {
+                out.push(.No)
+                out.push(.Yes)
+            } else {
+                out.push(.SnipDelete)
+            }
+        }
+        return
+    }
+    out.push(.SnipNew)
+    let last = std.num.min(s.snippets.len(), s.snippet_top + SETTINGS_SNIPPET_SHOWN)
+    for i in s.snippet_top..last { out.push(.SnipRow { at: i }) }
+}
+
+priv fn snippets_body(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, body: str, caret: u64, x: f32, y: f32, w: f32, h: f32) {
+    let act = SettingsAct.SnipBody
+    let focused = s.focus == act
+    let at = ctl_rect(k, x, y, w, h)
+    ctl_focus(s, k, mut v, act, x, y, w, h, 6.0)
+    k.placed(mut v, "$act", at, ui.Style {}, { mut v =>
+        ctl_box(k, mut v, 0.0, 0.0, w, h, k.control, if focused { k.focus } else { k.control_edge }, if focused { 1.5 } else { 1.0 }, 6.0)
+        let pieces = k.wrap(mut v, body, .Body, k.u(w - 20.0), 400u64)
+        let line: u64 = 0u64
+        for i in 0..pieces.len() {
+            if pieces[i].from <= caret { line = i }
+        }
+        let first: u64 = if line >= SNIPPETS_LINES { line + 1u64 - SNIPPETS_LINES } else { 0u64 }
+        let last = std.num.min(pieces.len(), first + SNIPPETS_LINES)
+        for i in first..last {
+            let row = (i - first).to_f32()
+            ctl_text(k, mut v, body[pieces[i].from..pieces[i].to].clone(), .Body, k.text, 10.0, 8.0 + 20.0 * row, w - 20.0, .Left)
+        }
+        if body.is_empty() { ctl_text(k, mut v, "Text of the snippet", .Body, k.placeholder, 10.0, 8.0, w - 20.0, .Left) }
+        if focused && pieces.len() > line {
+            let before = body[pieces[line].from..std.num.min(caret, body.len())].clone()
+            let ahead = ctl_width(k, mut v, before, .Body)
+            ctl_fill(k, mut v, 10.0 + std.f32.min(ahead, w - 22.0), 8.0 + 20.0 * (line - first).to_f32(), 1.5, 20.0, k.match_mark, 0.0)
+        }
+    }) { mut v =>
+        v.describe_label("Text of the snippet")
+        v.on_input_masked(ui.InputMask.pointer().union(ui.InputMask.keys()).with(ui.InputMask.Flag.Text).with(ui.InputMask.Flag.Focus)) { move event =>
+            match event.kind {
+                .Down => .Send(SettingsMsg.FieldFocus { act: act }),
+                .Focus => .Send(SettingsMsg.FieldFocus { act: act }),
+                .Text { text } => if event.mods.cmd || event.mods.ctrl {
+                    .Pass
+                } else {
+                    .Send(SettingsMsg.BodyText { text: text.clone() })
+                },
+                .Key { key, repeat: _ } => match key {
+                    .Enter | .Space | .Backspace | .Delete | .Left | .Right | .Up | .Down | .Home | .End => .Send(SettingsMsg.BodyKey { key: key }),
+                    .Char { ch } => if ch == 118u32 && event.mods.cmd { .Send(SettingsMsg.PasteWanted) } else { .Pass },
+                    _ => .Pass,
+                },
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+priv fn snippets_editor(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, snippet: SettingsSnippet) {
+    ctl_title(k, mut v, if snippet.id is .Some(_) { "Edit snippet" } else { "New snippet" })
+    ctl_text(k, mut v, "Title", .Meta, k.text_quiet, 0.0, 60.0, 200.0, .Left)
+    ctl_focus(s, k, mut v, .SnipTitle, 0.0, 80.0, 672.0, 28.0, 6.0)
+    ctl_field(s, k, mut v, .SnipTitle, snippet.title, "Title", 0.0, 80.0, 672.0)
+    ctl_text(k, mut v, "Folder", .Meta, k.text_quiet, 0.0, 120.0, 200.0, .Left)
+    ctl_focus(s, k, mut v, .SnipFolder, 0.0, 140.0, 320.0, 28.0, 6.0)
+    ctl_field(s, k, mut v, .SnipFolder, snippet.folder, "No folder", 0.0, 140.0, 320.0)
+    if s.facts is .Some(facts) {
+        if !facts.folders.is_empty() {
+            let known = "Folders: "
+            for i in 0..facts.folders.len() {
+                if i > 0u64 { known.push(", ") }
+                known.push(facts.folders[i])
+            }
+            ctl_text(k, mut v, known, .Meta, k.text_quiet, 336.0, 146.0, 336.0, .Left)
+        }
+    }
+    ctl_text(k, mut v, "Text", .Meta, k.text_quiet, 0.0, 180.0, 200.0, .Left)
+    snippets_body(s, k, mut v, snippet.body, snippet.caret, 0.0, 200.0, 672.0, 236.0)
+    let save = ctl_button_width(k, mut v, "Save", .Primary)
+    ctl_button(s, k, mut v, .SnipSave, "Save", 0.0, 452.0, save, .Primary, false, k.canvas)
+    let cancel = ctl_button_width(k, mut v, "Cancel", .Quiet)
+    ctl_button(s, k, mut v, .SnipCancel, "Cancel", save + 8.0, 454.0, cancel, .Quiet, false, k.canvas)
+    if snippet.id is .Some(_) {
+        if s.ask == .Snippet {
+            let left = ctl_confirm(s, k, mut v, "Delete", 672.0, 454.0, k.canvas)
+            ctl_text(k, mut v, "Delete this snippet?", .Body, k.text, left - 248.0, 458.0, 236.0, .Right)
+        } else {
+            let _ = ctl_button_right(s, k, mut v, .SnipDelete, "Delete", 672.0, 454.0, .Danger, false, k.canvas)
+        }
+    }
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 0.0, 496.0, 672.0, .Left) }
+}
+
+pub fn draw_snippets(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    if s.snippet is .Some(snippet) {
+        snippets_editor(s, k, mut v, snippet)
+        return
+    }
+    ctl_title(k, mut v, "Snippets")
+    let _ = ctl_button_right(s, k, mut v, .SnipNew, "New snippet", 672.0, 20.0, .Quiet, false, k.canvas)
+    if s.snippets.is_empty() {
+        ctl_icon(k, mut v, "none", .Snippet, 324.0, 220.0, 24.0, k.text_quiet)
+        ctl_text(k, mut v, "No snippets yet", .Strong, k.text, 0.0, 256.0, 672.0, .Center)
+        ctl_text(k, mut v, "Save a text you type often, and paste it like any clip.", .Meta, k.text_quiet, 0.0, 280.0, 672.0, .Center)
+        return
+    }
+    let last = std.num.min(s.snippets.len(), s.snippet_top + SETTINGS_SNIPPET_SHOWN)
+    for i in s.snippet_top..last {
+        let y = 60.0 + SNIPPETS_ROW * (i - s.snippet_top).to_f32()
+        let act = SettingsAct.SnipRow { at: i }
+        ctl_focus(s, k, mut v, act, 0.0, y, 672.0, SNIPPETS_ROW, 6.0)
+        let title = one_line(s.snippets[i].title, 120u64)
+        let preview = one_line(s.snippets[i].preview, 200u64)
+        let folder = one_line(s.snippets[i].folder, 60u64)
+        let room: f32 = if folder.is_empty() { 632.0 } else { 440.0 }
+        ctl_place(k, mut v, "row$i", 0.0, y, 672.0, SNIPPETS_ROW, ui.Style {}) { mut v =>
+            let hovered = ctl_hit(mut v, act)
+            if hovered { ctl_fill(k, mut v, 0.0, 0.0, 672.0, SNIPPETS_ROW, ctl_hover(k, k.canvas), 6.0) }
+            ctl_icon(k, mut v, "glyph", .Snippet, 2.0, 14.0, 16.0, k.text_quiet)
+            ctl_text(k, mut v, title, .Name, k.text, 32.0, 4.0, room - 24.0, .Left)
+            if !folder.is_empty() { ctl_text(k, mut v, folder, .Meta, k.text_quiet, 480.0, 4.0, 184.0, .Right) }
+            ctl_text(k, mut v, preview, .Meta, k.text_quiet, 32.0, 24.0, 608.0, .Left)
+            v.describe_label(if folder.is_empty() { title.clone() } else { "$title, in $folder" })
+        }
+        ctl_fill(k, mut v, 0.0, y + SNIPPETS_ROW - 1.0, 672.0, 1.0, ctl_line(k), 0.0)
+    }
+    let count = s.snippets.len()
+    if count > SETTINGS_SNIPPET_SHOWN {
+        ctl_text(k, mut v, "${s.snippet_top + 1u64} to $last of ${settings_number(count)}. Scroll for more.", .Meta, k.text_quiet, 0.0, 64.0 + SNIPPETS_ROW * SETTINGS_SNIPPET_SHOWN.to_f32(), 672.0, .Left)
+    }
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 0.0, 500.0, 672.0, .Left) }
+}

@@ -1,0 +1,81 @@
+namespace shunt.window
+
+priv const PICTURES_MAX: u64 = 48
+
+pub struct Held {
+    pub id: str
+    pub side: u32
+    pub width: u32
+    pub height: u32
+    pub image: ui.ImageId
+    pub rgba: Vec<u8>
+    pub ready: bool = false
+    pub failed: bool = false
+}
+
+pub struct Pictures {
+    pub held: Vec<Held>
+    pub old: Vec<ui.ImageId>
+}
+
+pub fn Pictures.new() -> Pictures { Pictures { held: [], old: [] } }
+
+pub fn Pictures.find(p: Pictures, id: str, side: u32) -> Option<u64> {
+    for i in 0..p.held.len() { if p.held[i].id == id && p.held[i].side == side { return .Some(i) } }
+    .None
+}
+
+pub fn Pictures.expect(mut p: Pictures, id: str, side: u32) {
+    if p.held.len() >= PICTURES_MAX {
+        let all = std.mem.replace(mut p.held, [])
+        let at: u64 = 0u64
+        for item in move all {
+            if at == 0u64 {
+                if item.ready { p.old.push(item.image) }
+            } else {
+                p.held.push(move item)
+            }
+            at += 1u64
+        }
+    }
+    p.held.push(Held { id: id.clone(), side: side, width: 0u32, height: 0u32, image: ui.ImageId.none(), rgba: [] })
+}
+
+pub fn Pictures.arrive(mut p: Pictures, id: str, side: u32, move picture: Result<shunt.desk.Picture, shunt.Trouble>) {
+    let .Some(at) = p.find(id, side) else { return }
+    match move picture {
+        .Ok(got) => {
+            let expected = got.width.to_u64() * got.height.to_u64() * 4u64
+            if expected > 0u64 && got.rgba.len() == expected {
+                p.held[at].width = got.width
+                p.held[at].height = got.height
+                p.held[at].rgba = got.rgba.clone()
+            } else {
+                p.held[at].failed = true
+            }
+        }
+        .Err(_) => p.held[at].failed = true,
+    }
+}
+
+pub fn Pictures.shown(p: Pictures, id: str, side: u32) -> Option<(ui.ImageId, u32, u32)> {
+    let .Some(at) = p.find(id, side) else { return .None }
+    if !p.held[at].ready { return .None }
+    .Some((p.held[at].image, p.held[at].width, p.held[at].height))
+}
+
+pub fn Pictures.settle(mut p: Pictures, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let changed = false
+    for image in p.old { w.release_image(image) }
+    p.old = []
+    for i in 0..p.held.len() {
+        if p.held[i].ready || p.held[i].rgba.is_empty() { continue }
+        let width = p.held[i].width.to_u64()
+        let height = p.held[i].height.to_u64()
+        p.held[i].image = w.upload_image(p.held[i].rgba.view_of(), width, height)
+        p.held[i].ready = true
+        p.held[i].rgba = []
+        changed = true
+    }
+    changed
+}

@@ -1,0 +1,218 @@
+namespace shunt.mac.shortcut
+
+const SIGNATURE: u32 = 0x50524653
+const ID: u32 = 1
+const KEYBOARD_CLASS: u32 = 0x6B657962
+const HOTKEY_PRESSED: u32 = 5
+const EXCLUSIVE: u32 = 1
+const DONE: i32 = 0
+const TAKEN: i32 = -9878
+const COMMAND: u32 = 256
+const SHIFT: u32 = 512
+const OPTION: u32 = 2048
+const CONTROL: u32 = 4096
+const PRESSES_MAX: u64 = 64
+
+pub shareable extern service Carbon {
+    @target(os: "macos")
+    fn application_target() -> u64 = "GetApplicationEventTarget"
+    @target(os: "macos")
+    fn install(target: u64, handler: std.ffi.CFn<fn(u64, u64, u64) -> i32>, count: u64, spec: shunt.mac.EventSpec, context: shunt.mac.Obj, mut installed: u64) -> i32 = "InstallEventHandler"
+    @target(os: "macos")
+    fn remove(installed: u64) -> i32 = "RemoveEventHandler"
+    @target(os: "macos")
+    fn register(code: u32, modifiers: u32, move id: shunt.mac.HotKeyId, target: u64, options: u32, mut registered: u64) -> i32 = "RegisterEventHotKey"
+    @target(os: "macos")
+    fn unregister(registered: u64) -> i32 = "UnregisterEventHotKey"
+    @target(os: "macos")
+    @c_symbol("shunt_mac_hotkey")
+    fn pressed() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
+}
+
+pub linear struct Listener {
+    registered: u64
+    installed: u64
+    inbox: shunt.mac.Obj
+    described: str
+}
+
+@target(os: "macos")
+@c_fn("shunt_mac_hotkey")
+pub fn hotkey_pressed(_call: u64, _event: u64, context: u64) -> i32 needs { shunt.mac.Sys } {
+    if shunt.mac.obj_of(context) is .Some(inbox) {
+        let pool = shunt.mac.Sys.pool_push()
+        if shunt.mac.Sys.count(inbox) < PRESSES_MAX {
+            shunt.mac.Sys.push(inbox, shunt.mac.Sys.null_value(shunt.mac.Sys.null_class()))
+        }
+        shunt.mac.Sys.pool_pop(pool)
+    }
+    DONE
+}
+
+pub fn key_code(key: str) -> Option<u32> {
+    match key.upper() {
+        "A" => .Some(0u32)
+        "S" => .Some(1u32)
+        "D" => .Some(2u32)
+        "F" => .Some(3u32)
+        "H" => .Some(4u32)
+        "G" => .Some(5u32)
+        "Z" => .Some(6u32)
+        "X" => .Some(7u32)
+        "C" => .Some(8u32)
+        "V" => .Some(9u32)
+        "B" => .Some(11u32)
+        "Q" => .Some(12u32)
+        "W" => .Some(13u32)
+        "E" => .Some(14u32)
+        "R" => .Some(15u32)
+        "Y" => .Some(16u32)
+        "T" => .Some(17u32)
+        "1" => .Some(18u32)
+        "2" => .Some(19u32)
+        "3" => .Some(20u32)
+        "4" => .Some(21u32)
+        "6" => .Some(22u32)
+        "5" => .Some(23u32)
+        "9" => .Some(25u32)
+        "7" => .Some(26u32)
+        "8" => .Some(28u32)
+        "0" => .Some(29u32)
+        "O" => .Some(31u32)
+        "U" => .Some(32u32)
+        "I" => .Some(34u32)
+        "P" => .Some(35u32)
+        "ENTER" => .Some(36u32)
+        "L" => .Some(37u32)
+        "J" => .Some(38u32)
+        "K" => .Some(40u32)
+        "N" => .Some(45u32)
+        "M" => .Some(46u32)
+        "TAB" => .Some(48u32)
+        "SPACE" => .Some(49u32)
+        "F5" => .Some(96u32)
+        "F6" => .Some(97u32)
+        "F7" => .Some(98u32)
+        "F3" => .Some(99u32)
+        "F8" => .Some(100u32)
+        "F9" => .Some(101u32)
+        "F11" => .Some(103u32)
+        "F10" => .Some(109u32)
+        "F12" => .Some(111u32)
+        "HOME" => .Some(115u32)
+        "PAGE UP" => .Some(116u32)
+        "F4" => .Some(118u32)
+        "END" => .Some(119u32)
+        "F2" => .Some(120u32)
+        "PAGE DOWN" => .Some(121u32)
+        "F1" => .Some(122u32)
+        "LEFT" => .Some(123u32)
+        "RIGHT" => .Some(124u32)
+        "DOWN" => .Some(125u32)
+        "UP" => .Some(126u32)
+        _ => .None
+    }
+}
+
+fn modifiers(keys: shunt.shortcut.Keys) -> u32 {
+    let out: u32 = 0
+    if keys.logo { out |= COMMAND }
+    if keys.shift { out |= SHIFT }
+    if keys.alt { out |= OPTION }
+    if keys.ctrl { out |= CONTROL }
+    out
+}
+
+pub fn holder(spoken: str) -> Option<str> {
+    let .Some(keys) = shunt.shortcut.parse(spoken) else { return .None }
+    match shunt.shortcut.spoken(keys) {
+        "Ctrl+Shift+V" => .Some("Terminal (paste)")
+        "Ctrl+Shift+C" => .Some("Terminal (copy)")
+        "Super+Space" => .Some("Spotlight")
+        "Super+Alt+Space" => .Some("Finder (search)")
+        "Ctrl+Space" => .Some("macOS (input source)")
+        "Super+Tab" | "Super+Shift+Tab" => .Some("macOS (switch apps)")
+        "Super+`" => .Some("macOS (switch windows)")
+        "Super+Shift+3" | "Super+Shift+4" | "Super+Shift+5" => .Some("macOS (screenshot)")
+        "Super+Alt+Escape" => .Some("macOS (force quit)")
+        "Super+Ctrl+Q" => .Some("macOS (lock screen)")
+        "Super+Shift+Q" => .Some("macOS (log out)")
+        "Super+Ctrl+Space" => .Some("macOS (emoji and symbols)")
+        "Super+Alt+D" => .Some("Dock (hide)")
+        "Ctrl+Up" => .Some("Mission Control")
+        "Ctrl+Down" => .Some("macOS (app windows)")
+        "Ctrl+Left" | "Ctrl+Right" => .Some("macOS (switch spaces)")
+        "Super+A" => .Some("every app (select all)")
+        "Super+C" => .Some("every app (copy)")
+        "Super+V" => .Some("every app (paste)")
+        "Super+X" => .Some("every app (cut)")
+        "Super+Z" => .Some("every app (undo)")
+        "Super+S" => .Some("every app (save)")
+        "Super+Q" => .Some("every app (quit)")
+        "Super+W" => .Some("every app (close window)")
+        "Super+H" => .Some("every app (hide)")
+        "Super+M" => .Some("every app (minimize)")
+        _ => .None
+    }
+}
+
+fn described(keys: shunt.shortcut.Keys) -> str {
+    let out = ""
+    if keys.ctrl { out.push("Ctrl+") }
+    if keys.alt { out.push("Option+") }
+    if keys.shift { out.push("Shift+") }
+    if keys.logo { out.push("Cmd+") }
+    out.push(keys.key)
+    out
+}
+
+pub fn listen(_env: std.sys.EnvMap, _app_id: str, spoken: str) -> Listener needs { shunt.mac.Sys, Carbon } fails { shunt.Trouble } {
+    shunt.mac.require_main("the global shortcut")?
+    let chosen = if spoken.len == 0 { shunt.shortcut.DEFAULT_KEYS.clone() } else { spoken.clone() }
+    let .Some(keys) = shunt.shortcut.parse(chosen) else { fail shunt.Trouble.Refused { why: "a shortcut needs Cmd, Ctrl, or Option and one key" } }
+    let .Some(code) = key_code(keys.key) else { fail shunt.Trouble.Unsupported { what: "this key in a shortcut" } }
+    let pool = shunt.mac.Sys.pool_push()
+    defer shunt.mac.Sys.pool_pop(pool)
+    let _ = shunt.mac.application()
+    let inbox = shunt.mac.Sys.retain(shunt.mac.Sys.array_new(shunt.mac.Sys.array_class()))
+    let target = Carbon.application_target()
+    let spec = shunt.mac.EventSpec { class: KEYBOARD_CLASS, kind: HOTKEY_PRESSED }
+    let installed: u64 = 0
+    let status = Carbon.install(target, Carbon.pressed(), 1, spec, inbox, mut installed)
+    if status != DONE {
+        shunt.mac.Sys.release(inbox)
+        fail shunt.Trouble.Broken { why: "the system did not watch for the shortcut, status $status" }
+    }
+    let registered: u64 = 0
+    let id = shunt.mac.HotKeyId { signature: SIGNATURE, id: ID }
+    let kept = Carbon.register(code, modifiers(keys), move id, target, EXCLUSIVE, mut registered)
+    if kept != DONE {
+        let _ = Carbon.remove(installed)
+        shunt.mac.Sys.release(inbox)
+        if kept == TAKEN { fail shunt.Trouble.Refused { why: "another app holds these keys" } }
+        fail shunt.Trouble.Broken { why: "the system refused the shortcut, status $kept" }
+    }
+    Listener { registered, installed, inbox, described: described(keys) }
+}
+
+pub fn Listener.turn(mut l: Listener) -> u64 needs { shunt.mac.Sys } fails { shunt.Trouble } {
+    if shunt.mac.on_main_thread() { shunt.mac.pump() }
+    let pool = shunt.mac.Sys.pool_push()
+    defer shunt.mac.Sys.pool_pop(pool)
+    let presses = shunt.mac.Sys.count(l.inbox)
+    if presses > 0 { shunt.mac.Sys.clear(l.inbox) }
+    presses
+}
+
+pub fn Listener.standing(_l: Listener) -> shunt.shortcut.Standing { shunt.shortcut.Standing.Active }
+
+pub fn Listener.described(l: Listener) -> str { l.described.clone() }
+
+pub fn Listener.wake_fd(_l: Listener) -> i32 { -1 }
+
+pub fn Listener.end(move l: Listener) needs { shunt.mac.Sys, Carbon } {
+    let Listener { registered, installed, inbox, .. } = move l
+    let _ = Carbon.unregister(registered)
+    let _ = Carbon.remove(installed)
+    shunt.mac.Sys.release(inbox)
+}

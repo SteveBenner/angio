@@ -1,0 +1,381 @@
+namespace shunt.store
+
+priv const LIMIT_MAX: u64 = 500
+priv const NEEDLE_MAX: u64 = 256
+
+@derive(Copy)
+struct Key {
+    score: i64
+    used_ms: i64
+    used_n: u32
+    slot: u64
+}
+
+priv fn above(a: Key, b: Key) -> bool {
+    if a.score != b.score { return a.score > b.score }
+    if a.used_ms != b.used_ms { return a.used_ms > b.used_ms }
+    if a.used_n != b.used_n { return a.used_n > b.used_n }
+    a.slot > b.slot
+}
+
+priv fn keep_top(mut top: Vec<Key>, key: Key, limit: u64) {
+    if top.len() == limit && !above(key, top[limit - 1]) { return }
+    if top.len() < limit { top.push(key) } else { top[limit - 1] = key }
+    let i = top.len() - 1
+    while i > 0 && above(top[i], top[i - 1]) {
+        let held = top[i - 1]
+        top[i - 1] = top[i]
+        top[i] = held
+        i -= 1
+    }
+}
+
+priv fn cursor_text(k: Key) -> str {
+    "${k.score}:${k.used_ms}:${k.used_n}:${k.slot}"
+}
+
+priv fn cursor_key(text: str) -> Option<Key> {
+    let parts = text.split(":")
+    if parts.len() != 4 { return .None }
+    let .Some(score) = (try std.num.parse_i64(parts[0])).ok() else { return .None }
+    let .Some(used_ms) = (try std.num.parse_i64(parts[1])).ok() else { return .None }
+    let .Some(used_n) = (try std.num.parse_u64(parts[2])).ok() else { return .None }
+    let .Some(slot) = (try std.num.parse_u64(parts[3])).ok() else { return .None }
+    .Some(Key { score, used_ms, used_n: used_n.to_u32(), slot })
+}
+
+@derive(Copy)
+priv struct Spans {
+    title: (u64, u64)
+    app: (u64, u64)
+    link: (u64, u64)
+    preview: (u64, u64)
+}
+
+priv fn zero_at(data: [u8], from: u64, to: u64) -> u64 {
+    let i = from
+    while i < to && data[i] != 0u8 { i += 1 }
+    i
+}
+
+priv fn spans(data: [u8], from: u64, to: u64) -> Spans {
+    let a = zero_at(data, from + 12, to)
+    let b = zero_at(data, std.num.min(a + 1, to), to)
+    let c = zero_at(data, std.num.min(b + 1, to), to)
+    Spans {
+        title: (from + 12, a),
+        app: (std.num.min(a + 1, to), b),
+        link: (std.num.min(b + 1, to), c),
+        preview: (std.num.min(c + 1, to), to),
+    }
+}
+
+priv fn row_span(block: Block, row: u64) -> (u64, u64) {
+    let from: u64 = if row == 0 { 0 } else { block.ends[row - 1].to_u64() }
+    (from, block.ends[row].to_u64())
+}
+
+priv fn better(best: Option<i64>, next: Option<i64>) -> Option<i64> {
+    let .Some(n) = next else { return best }
+    let .Some(b) = best else { return next }
+    .Some(std.num.max(b, n))
+}
+
+priv fn contains_folded(hay: [u8], needle: [u8]) -> bool {
+    if needle.len() == 0 || needle.len() > hay.len() { return false }
+    let first = needle[0]
+    for i in 0..hay.len() - needle.len() + 1 {
+        if lower(hay[i]) != first { continue }
+        let k: u64 = 1
+        while k < needle.len() && lower(hay[i + k]) == needle[k] { k += 1 }
+        if k == needle.len() { return true }
+    }
+    false
+}
+
+priv fn may_hold(bloom: Vec<u64>, needle: [u8]) -> bool {
+    if bloom.is_empty() { return false }
+    let w: u64 = 0
+    for i in 0..needle.len() {
+        w = ((w << 8u64) | needle[i].to_u64()) & 0xFF_FFFFu64
+        if i >= 2 {
+            let bit = trigram_bit(w)
+            if (bloom[bit >> 6u64] & (1u64 << (bit & 63u64))) == 0u64 { return false }
+        }
+    }
+    true
+}
+
+pub fn Store.fits(s: Store, slot: u64, ask: shunt.Ask, reader: shunt.Reader) -> bool {
+    if !s.visible(slot, reader) { return false }
+    let h = s.heads[slot]
+    if ask.kind is .Some(kind) {
+        if h.kind != kind_code(kind) { return false }
+    }
+    if ask.since_ms != 0 && h.used_ms < ask.since_ms { return false }
+    if ask.until_ms != 0 && h.used_ms > ask.until_ms { return false }
+    !ask.pinned || h.pinned
+}
+
+pub fn Store.scan_block(s: Store, number: u64, block: Block, ask: shunt.Ask, reader: shunt.Reader, needle: [u8], folded: [u8], mut matcher: fuzzy.Matcher, after: Option<Key>, mut top: Vec<Key>, limit: u64) -> Option<shunt.Trouble> needs { Cypher, std.sys.Fs } {
+    let failed: Option<shunt.Trouble> = .None
+    let data: [u8] = block.text.view_of()
+    let deep = folded.len() >= 3 && may_hold(block.bloom, folded)
+    let base = number * BLOCK_ROWS
+    let count = block.ends.len()
+    for k in 0..count {
+        let row = count - 1 - k
+        let slot = base + row
+        if !s.fits(slot, ask, reader) { continue }
+        let span = row_span(block, row)
+        let at = spans(data, span.0, span.1)
+        let best: Option<i64> = .None
+        let renamed = false
+        if s.marks.get_view(slot.to_u32()) is .Some(mark) {
+            if mark.title is .Some(title) {
+                renamed = true
+                best = better(best, matcher.score_only(needle, std.bytes.of_str(title)))
+            }
+            if mark.image_text is .Some(seen) {
+                if contains_folded(std.bytes.of_str(seen), folded) { best = better(best, .Some(folded.len().to_i64())) }
+            }
+        }
+        if !renamed { best = better(best, matcher.score_only(needle, data[at.title.0..at.title.1])) }
+        best = better(best, matcher.score_only(needle, data[at.app.0..at.app.1]))
+        best = better(best, matcher.score_only(needle, data[at.link.0..at.link.1]))
+        best = better(best, matcher.score_only(needle, data[at.preview.0..at.preview.1]))
+        if best.is_none() && deep && s.heads[slot].long {
+            match try s.plain_text(slot) {
+                .Ok(text) => { if contains_folded(text, folded) { best = .Some(folded.len().to_i64()) } },
+                .Err(e) => { failed = .Some(e) },
+            }
+        }
+        let .Some(score) = best else { continue }
+        let key = Key { score, used_ms: s.heads[slot].used_ms, used_n: s.heads[slot].used_n, slot }
+        if after is .Some(limit_key) {
+            if !above(limit_key, key) { continue }
+        }
+        keep_top(mut top, key, limit)
+    }
+    failed
+}
+
+pub fn Store.row_from(s: Store, key: Key, block: Block) -> shunt.Row {
+    let slot = key.slot
+    let h = s.heads[slot]
+    let data: [u8] = block.text.view_of()
+    let span = row_span(block, slot % BLOCK_ROWS)
+    let at = spans(data, span.0, span.1)
+    let title = std.text.from_utf8_lossy(data[at.title.0..at.title.1])
+    let folder = ""
+    if s.marks.get_view(slot.to_u32()) is .Some(mark) {
+        if mark.title is .Some(changed) { title = changed.clone() }
+        if mark.folder is .Some(named) { folder = named.clone() }
+    }
+    shunt.Row {
+        id: s.ids[slot].clone(),
+        kind: kind_of(h.kind),
+        title,
+        preview: std.text.from_utf8_lossy(data[at.preview.0..at.preview.1]),
+        app: std.text.from_utf8_lossy(data[at.app.0..at.app.1]),
+        link: std.text.from_utf8_lossy(data[at.link.0..at.link.1]),
+        device: s.devices[h.made_dev.to_u64()].clone(),
+        at_ms: h.used_ms,
+        bytes: h.bytes,
+        pinned: h.pinned,
+        sensitive: !s.clear_now(slot),
+        parts: std.bytes.load_u32_le(data, span.0),
+        width: std.bytes.load_u32_le(data, span.0 + 4),
+        height: std.bytes.load_u32_le(data, span.0 + 8),
+        by_command: h.command,
+        folder,
+    }
+}
+
+pub fn Store.newest(s: Store, kind: Option<shunt.Kind>) -> Option<u64> {
+    let best: Option<Key> = .None
+    let by_command: Option<Key> = .None
+    for slot in 0..s.heads.len() {
+        let h = s.heads[slot]
+        if h.gone { continue }
+        if kind is .Some(wanted) {
+            if h.kind != kind_code(wanted) { continue }
+        }
+        let key = Key { score: 0, used_ms: h.used_ms, used_n: h.used_n, slot }
+        if kind.is_none() && h.command {
+            if by_command is .Some(held) {
+                if !above(key, held) { continue }
+            }
+            by_command = .Some(key)
+        } else {
+            if best is .Some(held) {
+                if !above(key, held) { continue }
+            }
+            best = .Some(key)
+        }
+    }
+    if best is .Some(found) { return .Some(found.slot) }
+    let .Some(found) = by_command else { return .None }
+    .Some(found.slot)
+}
+
+pub fn Store.newer_hidden(s: Store, reader: shunt.Reader) -> bool {
+    let .Some(slot) = s.newest(.None) else { return false }
+    !s.visible(slot, reader)
+}
+
+pub fn Store.latest(s: Store, kind: Option<shunt.Kind>, reader: shunt.Reader) -> str fails { shunt.Trouble } {
+    let .Some(slot) = s.newest(kind) else { fail shunt.Trouble.Missing { what: "clip" } }
+    if !s.visible(slot, reader) { fail shunt.Trouble.Hidden }
+    s.ids[slot].clone()
+}
+
+pub fn Store.page(s: Store, ask: shunt.Ask, reader: shunt.Reader, stop: () -> bool) -> shunt.Page needs { Cypher, std.sys.Fs } {
+    let limit = std.num.clamp(ask.limit, 1, LIMIT_MAX)
+    let hidden = s.hidden_count()
+    let newer_hidden = s.newer_hidden(reader)
+    let after: Option<Key> = .None
+    if !ask.cursor.is_empty() {
+        after = cursor_key(ask.cursor)
+        if after.is_none() {
+            return shunt.Page { rows: [], cursor: "", hidden, serial: ask.serial, trouble: .Some(shunt.Trouble.Refused { why: "unknown cursor" }), newer_hidden }
+        }
+    }
+    let raw: view str = ask.text[0..ask.text.floor_char_boundary(std.num.min(ask.text.len(), NEEDLE_MAX))]
+    let needle = std.bytes.of_str(raw)
+    let folded = Vec.with_capacity<u8>(needle.len())
+    for i in 0..needle.len() { folded.push(lower(needle[i])) }
+    let top: Vec<Key> = []
+    let trouble: Option<shunt.Trouble> = .None
+    if needle.is_empty() {
+        let total = s.heads.len()
+        for k in 0..total {
+            let slot = total - 1 - k
+            if !s.fits(slot, ask, reader) { continue }
+            let key = Key { score: 0, used_ms: s.heads[slot].used_ms, used_n: s.heads[slot].used_n, slot }
+            if after is .Some(limit_key) {
+                if !above(limit_key, key) { continue }
+            }
+            keep_top(mut top, key, limit + 1)
+        }
+    } else {
+        let matcher = fuzzy.Matcher.new(.Smart)
+        let n = s.blocks.len()
+        for k in 0..n {
+            if stop() { break }
+            let number = n - 1 - k
+            if s.blocks[number].loaded {
+                if s.scan_block(number, s.blocks[number], ask, reader, needle, folded, mut matcher, after, mut top, limit + 1) is .Some(e) { trouble = .Some(e) }
+            } else {
+                try {
+                    let block = s.read_block(number)?
+                    if s.scan_block(number, block, ask, reader, needle, folded, mut matcher, after, mut top, limit + 1) is .Some(e) { trouble = .Some(e) }
+                } catch {
+                    e => { trouble = .Some(e) }
+                }
+            }
+        }
+    }
+    let more = top.len() > limit
+    let shown = std.num.min(top.len(), limit)
+    let rows: Vec<shunt.Row> = []
+    for i in 0..shown {
+        let key = top[i]
+        let number = key.slot / BLOCK_ROWS
+        if s.blocks[number].loaded {
+            rows.push(s.row_from(key, s.blocks[number]))
+        } else {
+            try {
+                let block = s.read_block(number)?
+                rows.push(s.row_from(key, block))
+            } catch {
+                e => { trouble = .Some(e) }
+            }
+        }
+    }
+    let cursor = if more { cursor_text(top[shown - 1]) } else { "" }
+    shunt.Page { rows, cursor, hidden, serial: ask.serial, trouble, newer_hidden }
+}
+
+pub fn Store.read_clip(s: Store, slot: u64) -> shunt.Clip needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let h = s.heads[slot]
+    let device = s.logs[h.log.to_u64()].device.clone()
+    let path = s.seg_path(device, h.seg.to_u64())
+    let start = read_range(path, h.off.to_u64(), 8)?
+    if start.len() < 8 { fail broken("damaged log $path") }
+    let len = std.bytes.load_u32_le(start.view_of(), 0).to_u64()
+    if len > FRAME_MAX { fail broken("damaged log $path") }
+    let data = read_range(path, h.off.to_u64(), 8 + len)?
+    let bytes: [u8] = data.view_of()
+    let .Some(found) = scan(bytes, 0) else { fail broken("damaged log $path") }
+    if found.frames.len() != 1 { fail broken("damaged log $path") }
+    if !s.keys.knows(frame_epoch(bytes, found.frames[0])) { fail shunt.Trouble.Refused { why: "a key epoch of this store is missing" } }
+    let .Some(plain) = open_frame(s.keys, device, bytes, found.frames[0]) else { fail broken("damaged log $path") }
+    let change = try { std.json.decode<shunt.Change>(std.text.from_utf8_slice(plain)?)? } catch {
+        _ => fail broken("unreadable record in $path")
+    }
+    wipe(mut plain)
+    let .Some(clip) = change.clip else { fail broken("damaged log $path") }
+    if clip.id != s.ids[slot] { fail broken("wrong record in $path") }
+    clip.clone()
+}
+
+pub fn Store.plain_text(s: Store, slot: u64) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let clip = s.read_clip(slot)?
+    let out = std.bytes.Bytes.new()
+    for f in clip.formats {
+        if f.mime.starts_with("text/plain") || f.mime == "UTF8_STRING" || f.mime == "STRING" {
+            out.push_bytes(s.format_bytes(f)?)
+            break
+        }
+    }
+    out.into_vec()
+}
+
+pub fn Store.slot_for(s: Store, id: str, reader: shunt.Reader) -> u64 fails { shunt.Trouble } {
+    let .Some(found) = s.slots.lookup(id) else { fail shunt.Trouble.Missing { what: "clip" } }
+    let slot = found.to_u64()
+    if !s.visible(slot, reader) { fail shunt.Trouble.Hidden }
+    slot
+}
+
+pub fn Store.clip(s: Store, id: str, reader: shunt.Reader) -> shunt.Clip needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let slot = s.slot_for(id, reader)?
+    let clip = s.read_clip(slot)?
+    if s.marks.get_view(slot.to_u32()) is .Some(mark) {
+        if mark.title is .Some(title) { clip.title = title.clone() }
+        clip.verdict = effective(clip.verdict, mark)
+    }
+    if !clip.parts.is_empty() {
+        let parts: Vec<str> = []
+        for part in clip.parts {
+            if s.slots.lookup(part) is .Some(at) {
+                if s.visible(at.to_u64(), reader) { parts.push(part.clone()) }
+            }
+        }
+        clip.parts = parts
+    }
+    clip
+}
+
+pub fn Store.payload(s: Store, id: str, mime: str, reader: shunt.Reader) -> shunt.Payload needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let clip = s.clip(id, reader)?
+    for f in clip.formats {
+        if f.mime == mime { return shunt.Payload { mime: mime.clone(), data: s.format_bytes(f)? } }
+    }
+    fail shunt.Trouble.Missing { what: "format" }
+}
+
+pub fn Store.usage(s: Store) -> shunt.Usage {
+    let clips: u64 = 0
+    let pinned: u64 = 0
+    let oldest: i64 = 0
+    for i in 0..s.heads.len() {
+        let h = s.heads[i]
+        if h.gone { continue }
+        clips += 1
+        if h.pinned { pinned += 1 }
+        if oldest == 0 || h.made_ms < oldest { oldest = h.made_ms }
+    }
+    shunt.Usage { clips, bytes: s.live_bytes, pinned, hidden: s.hidden_count(), agent_bytes: s.command_bytes, oldest_ms: oldest }
+}

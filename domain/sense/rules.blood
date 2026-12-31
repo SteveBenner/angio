@@ -1,0 +1,156 @@
+namespace shunt
+
+pub const RULES_VERSION: u32 = 1
+
+pub struct Matter {
+    pub text: str
+    pub app: str
+    pub link: str
+    pub names: Vec<str>
+    pub secret_hint: bool
+    pub kind: Kind
+    pub image_text: Option<str>
+    pub whole: bool
+}
+
+priv const SENSE_RULES: str = """
+source.hint|The source app marked it as secret
+source.app|It came from a password manager
+file.name|The file name is one that holds keys or passwords
+key.pem|A private key
+key.openssh|An OpenSSH private key
+key.pgp|A PGP private key
+key.age|An age secret key
+key.wireguard|A WireGuard key
+key.putty|A PuTTY private key
+token.jwt|A signed web token
+key.aws|An AWS access key
+key.github|A GitHub token
+key.gitlab|A GitLab token
+key.bitbucket|A Bitbucket token
+key.atlassian|An Atlassian token
+key.slack|A Slack token
+link.slack-hook|A Slack web hook
+key.stripe|A Stripe key
+key.openai|An OpenAI key
+key.anthropic|An Anthropic key
+key.google-api|A Google API key
+key.google-oauth|A Google OAuth secret or token
+key.huggingface|A Hugging Face token
+key.npm|An npm token
+key.pypi|A PyPI token
+key.crates|A crates.io token
+key.docker|A Docker token
+key.digitalocean|A DigitalOcean token
+key.cloudflare|A Cloudflare token
+key.twilio|A Twilio key
+key.sendgrid|A SendGrid key
+key.mailgun|A Mailgun key
+key.discord|A Discord token or web hook
+key.telegram|A Telegram bot token
+key.shopify|A Shopify token
+key.square|A Square token
+key.datadog|A Datadog key
+key.newrelic|A New Relic key
+key.sentry|A Sentry token or key
+key.linear|A Linear key
+key.notion|A Notion token
+key.figma|A Figma token
+key.airtable|An Airtable token
+key.databricks|A Databricks token
+key.vault|A HashiCorp Vault token
+key.doppler|A Doppler token
+key.supabase|A Supabase key
+key.vercel|A Vercel token
+key.netlify|A Netlify token
+key.fly|A Fly token
+key.tailscale|A Tailscale key
+key.1password|A 1Password service account token
+key.azure|An Azure key or connection string
+link.otpauth|A one-time code setup link
+link.password|A link with a password in it
+link.query|A link with a token or signature in it
+header.basic|A Basic sign-in header
+header.bearer|A Bearer token header
+header.cookie|A cookie header
+number.card|A payment card number
+number.iban|A bank account number
+number.ssn|A US social security number
+number.recovery-phrase|A recovery phrase
+hash.password|A stored password hash
+key.adobe|An Adobe secret
+key.alibaba|An Alibaba access key
+key.artifactory|An Artifactory key
+key.authress|An Authress access key
+key.clickhouse|A ClickHouse key
+key.clojars|A Clojars token
+key.defined-networking|A Defined Networking token
+key.duffel|A Duffel token
+key.dynatrace|A Dynatrace token
+key.easypost|An EasyPost token
+key.facebook|A Facebook access token
+key.flutterwave|A Flutterwave key
+key.frameio|A Frame.io token
+key.freemius|A Freemius secret key
+key.grafana|A Grafana token
+key.harness|A Harness key
+key.terraform|A Terraform token
+key.heroku|A Heroku key
+key.infracost|An Infracost token
+key.intra42|An Intra 42 secret
+key.kubernetes|A Kubernetes secret
+key.maxmind|A MaxMind license key
+key.mailchimp|A Mailchimp key
+key.octopus|An Octopus Deploy key
+key.openshift|An OpenShift token
+key.perplexity|A Perplexity key
+key.planetscale|A PlanetScale token or password
+key.postman|A Postman token
+key.prefect|A Prefect token
+key.pulumi|A Pulumi token
+key.readme|A ReadMe token
+key.rubygems|A RubyGems token
+key.scalingo|A Scalingo token
+key.sendinblue|A Sendinblue token
+key.settlemint|A SettleMint token
+key.shippo|A Shippo token
+key.sourcegraph|A Sourcegraph token
+key.typeform|A Typeform token
+key.yandex|A Yandex key
+link.teams-hook|A Microsoft Teams web hook
+assign.service|A value assigned to a name with a service in it
+assign.password|A password assigned to a name
+assign.secret|A secret assigned to a name
+assign.token|A token assigned to a name
+assign.key|A key assigned to a name
+assign.credential|A credential assigned to a name
+token.hex|A long random hexadecimal value
+token.random|A long random value
+password.line|It looks like a password
+code.digits|It looks like a one-time code
+image.not-read|The text in this image was not read
+type.unknown|The type of this clip is not known
+text.not-read|The text could not be read completely
+"""
+
+pub fn rule_names() -> Vec<str> {
+    let out: Vec<str> = []
+    for line in SENSE_RULES.lines() {
+        let at: u64 = sense_bar(line)
+        if at < line.len() { out.push(line[0..at].clone()) }
+    }
+    out
+}
+
+pub fn rule_words(rule: str) -> str {
+    for line in SENSE_RULES.lines() {
+        let at: u64 = sense_bar(line)
+        if at < line.len() && line[0..at] == rule { return line[at + 1..line.len()].clone() }
+    }
+    ""
+}
+
+priv fn sense_bar(line: str) -> u64 {
+    let b: [u8] = line
+    std.bytes.find_byte(b, 0, b.len(), '|')
+}

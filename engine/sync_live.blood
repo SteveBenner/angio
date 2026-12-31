@@ -1,0 +1,247 @@
+namespace shunt.engine
+
+const ASKS_MAX: u64 = 4
+const HEARD_MAX: u64 = 4
+const ANSWER_WAIT_NS: u64 = 180_000_000_000
+const WAIT_MS: u64 = 50_000
+const POLL_FLOOR_NS: u64 = 5_000_000
+
+enum Request {
+    Pair
+    Connect { address: str, code: str }
+    Join { line: str }
+    Leave
+    SendTo { ids: Vec<str>, device: str }
+    Drop { id: str }
+}
+
+struct Ask {
+    seq: u64
+    what: Request
+}
+
+struct Reply {
+    seq: u64 = 0
+    text: str = ""
+    devices: Vec<shunt.DeviceInfo> = []
+    trouble: Option<shunt.Trouble> = .None
+}
+
+struct Heard {
+    generation: u64
+    base: u64
+    records: Vec<Vec<u8>>
+    news: Option<shunt.News>
+    trouble: Option<shunt.Trouble>
+}
+
+struct Plan {
+    generation: u64 = 0
+    active: bool = false
+    out: bool = false
+    address: str = ""
+    token: str = ""
+    folder: str = ""
+    base: u64 = 0
+    wait_until_ms: i64 = 0
+    boot: str = NO_BOOT
+    serial: u64 = 0
+}
+
+struct PollDue {
+    address: str
+    token: str
+    folder: str
+    base: u64
+    boot: str
+    serial: u64
+}
+
+struct Hub {
+    asks: std.sync.Channel<Ask>
+    replies: std.sync.Channel<Reply>
+    heard: std.sync.Channel<Heard>
+    turn: std.sync.Mutex<u64>
+    plan: std.sync.Mutex<Plan>
+    shown: std.sync.Mutex<Vec<shunt.DeviceInfo>>
+    running: std.sync.Atomic<bool>
+    lane: Bell
+    poll: Bell
+    turned: Bell
+}
+
+fn new_hub() -> std.sync.Shared<Hub> {
+    let shown: Vec<shunt.DeviceInfo> = []
+    std.sync.Shared.new(Hub {
+        asks: std.sync.Channel.new<Ask>(ASKS_MAX),
+        replies: std.sync.Channel.new<Reply>(ASKS_MAX),
+        heard: std.sync.Channel.new<Heard>(HEARD_MAX),
+        turn: std.sync.Mutex.new(0u64),
+        plan: std.sync.Mutex.new(Plan {}),
+        shown: std.sync.Mutex.new(shown),
+        running: std.sync.Atomic.new(false),
+        lane: new_bell(),
+        poll: new_bell(),
+        turned: new_bell(),
+    })
+}
+
+fn shut_hub(move h: Hub) {
+    let Hub { asks, replies, heard, turn, plan, shown, lane, poll, turned, .. } = move h
+    let _turn = std.sync.Mutex.into_inner(move turn)
+    let _plan = std.sync.Mutex.into_inner(move plan)
+    let _shown = std.sync.Mutex.into_inner(move shown)
+    asks.release()
+    replies.release()
+    heard.release()
+    lane.shut()
+    poll.shut()
+    turned.shut()
+}
+
+fn drop_hub(move hub: std.sync.Shared<Hub>) {
+    std.sync.Shared.release_with(move hub) { move h => shut_hub(move h) }
+}
+
+fn asked(h: Hub, what: Request) -> Reply needs { std.sys.Clock } fails { shunt.Trouble } {
+    if !h.running.load(.Acquire) { fail .Away { what: "sync is still starting" } }
+    h.turn.with { mut seq =>
+        seq += 1
+        let mine = seq
+        while h.replies.try_recv() is .Ok(_) {}
+        let ask = Ask { seq: mine, what: what.clone() }
+        if h.asks.try_send(move ask) is .Err(_) { fail .Away { what: "sync is busy" } }
+        h.lane.ring()
+        let until = std.sys.Clock.now() + ANSWER_WAIT_NS
+        loop {
+            let now = std.sys.Clock.now()
+            if now >= until { fail .TimedOut { what: "sync" } }
+            match h.replies.recv_timeout(until - now) {
+                .Ok(reply) => {
+                    if reply.seq != mine { continue }
+                    if reply.trouble is .Some(trouble) { fail trouble.clone() }
+                    return reply
+                }
+                .Err(_) => fail .TimedOut { what: "sync" }
+            }
+        }
+    }
+}
+
+fn through(hub: std.sync.Shared<Hub>, what: Request) -> Reply needs { std.sys.Clock } fails { shunt.Trouble } {
+    let done: Result<Reply, shunt.Trouble> = std.sync.Shared.with(hub) { h => try asked(h, what) }
+    done?
+}
+
+fn polled(due: PollDue, state: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> shunt.RelayMail needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let config = shunt.LinkConfig { address: due.address.clone(), token: due.token.clone(), folder: due.folder.clone() }
+    let got: Result<shunt.RelayMail,shunt.Trouble> = provide { shunt.Relay.Curl(config, state) } {
+        try shunt.Relay.listen(due.base, WAIT_MS, due.boot, due.serial)
+    }
+    got?
+}
+
+fn due_poll(h: Hub, generation: u64, at_ms: i64) -> Option<PollDue> {
+    h.plan.with { mut p =>
+        if p.generation != generation || !p.active || p.out || at_ms < p.wait_until_ms {
+            .None
+        } else {
+            p.out = true
+            .Some(PollDue { address: p.address.clone(), token: p.token.clone(), folder: p.folder.clone(), base: p.base, boot: p.boot.clone(), serial: p.serial })
+        }
+    }
+}
+
+fn poll_rest(h: Hub, at_ms: i64) -> u64 {
+    h.plan.with { p => if p.active && !p.out { std.num.max(wait_ns_until(p.wait_until_ms, at_ms), POLL_FLOOR_NS) } else { LONG_NS } }
+}
+
+fn polling(h: Hub, state: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, generation: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    while !std.tasks.scope_cancelled() && (h.plan.with { p => p.generation == generation }) {
+        let .Some(due) = due_poll(h, generation, now_ms()) else {
+            h.poll.rest(poll_rest(h, now_ms()))
+            continue
+        }
+        let page = shunt.RelayMail {}
+        let trouble: Option<shunt.Trouble> = .None
+        match try polled(due, state) {
+            .Ok(got) => { page = got.clone() }
+            .Err(e) => { trouble = .Some(e.clone()) }
+        }
+        if std.tasks.scope_cancelled() { break }
+        let _sent = h.heard.try_send(Heard { generation, base: due.base, records: page.records.clone(), news: page.news.clone(), trouble })
+        h.lane.ring()
+    }
+}
+
+fn listen_lane(c: Core, h: Hub) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    while !c.is_closing() && !std.tasks.scope_cancelled() {
+        let generation = h.plan.with { p => p.generation }
+        let state = shunt.link_state()
+        scope {
+            let poll = fork { polling(h, state, generation) }
+            while !c.is_closing() && !std.tasks.scope_cancelled() && (h.plan.with { p => p.generation == generation }) { h.turned.rest(LONG_NS) }
+            shunt.link_switch(state, true)
+            std.tasks.Task.cancel(move poll)
+            h.poll.ring()
+        }
+        std.sync.Shared.release_mutex<shunt.LinkState>(move state)
+    }
+}
+
+fn ring_hub(h: Hub) {
+    h.lane.ring()
+    h.turned.ring()
+    h.poll.ring()
+}
+
+fn forwarding(c: Core, h: Hub) {
+    while !c.is_closing() {
+        c.bells.link.rest(LONG_NS)
+        h.lane.ring()
+    }
+}
+
+fn serve_sync(hub: std.sync.Shared<Hub>, core: std.sync.Shared<Core>) needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let work = shunt.link_state()
+    scope {
+        let lane = fork { std.sync.Shared.with(core) { c => std.sync.Shared.with(hub) { h => sync_lane(c, h, work) } } }
+        let far = fork { std.sync.Shared.with(core) { c => std.sync.Shared.with(hub) { h => listen_lane(c, h) } } }
+        std.sync.Shared.with(core) { c => std.sync.Shared.with(hub) { h => forwarding(c, h) } }
+        shunt.link_switch(work, true)
+        std.tasks.Task.cancel(move lane)
+        std.tasks.Task.cancel(move far)
+        std.sync.Shared.with(hub) { h => ring_hub(h) }
+    }
+    std.sync.Shared.release_mutex<shunt.LinkState>(move work)
+}
+
+pub layer Sync.Live: Sync needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let hub: std.sync.Shared<Hub> = new_hub()
+    defer drop_hub(move hub)
+
+    fn devices() -> Vec<shunt.DeviceInfo> {
+        std.sync.Shared.with(hub) { h => h.shown.with { d => d.clone() } }
+    }
+    fn pairing_code() -> str fails { shunt.Trouble } {
+        through(hub, .Pair)?.text.clone()
+    }
+    fn connect(address: str, code: str) fails { shunt.Trouble } {
+        let _done = through(hub, .Connect { address: address.clone(), code: code.clone() })?
+    }
+    fn join(line: str) -> str fails { shunt.Trouble } {
+        through(hub, .Join { line: line.clone() })?.text.clone()
+    }
+    fn leave() fails { shunt.Trouble } {
+        let _done = through(hub, .Leave)?
+    }
+    fn send_to(ids: Vec<str>, device: str) fails { shunt.Trouble } {
+        let _done = through(hub, .SendTo { ids: ids.clone(), device: device.clone() })?
+    }
+    fn drop_device(id: str) -> Vec<shunt.DeviceInfo> fails { shunt.Trouble } {
+        through(hub, .Drop { id: id.clone() })?.devices.clone()
+    }
+    fn serve(core: std.sync.Shared<Core>) {
+        serve_sync(hub, core)
+    }
+}

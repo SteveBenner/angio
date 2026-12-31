@@ -1,0 +1,339 @@
+namespace shunt
+
+pub const VERSION: str = "0.2.0"
+pub const CONTRACT: u32 = 1
+pub const CLIP_MAX_BYTES: u64 = 67_108_864
+pub const INLINE_MAX_BYTES: u64 = 4_096
+pub const CHUNK_BYTES: u64 = 4_194_304
+pub const PAGE_ROWS: u64 = 60
+pub const PREVIEW_CHARS: u64 = 240
+pub const INDEX_MEMORY_BYTES: u64 = 134_217_728
+pub const DEFAULT_CAP_BYTES: u64 = 1_073_741_824
+pub const AGENT_SHARE_PERCENT: u64 = 10
+pub const MIRRORS_MAX: u64 = 3
+pub const HOLD_MS: u64 = 3_000
+pub const PAIR_CODE_MS: i64 = 600_000
+
+@derive(std.Eq, std.Show)
+pub enum Trouble {
+    Missing { what: str }
+    Refused { why: str }
+    Broken { why: str }
+    TooLarge { bytes: u64 }
+    TimedOut { what: str }
+    Unsupported { what: str }
+    Away { what: str }
+    OnlyUser { what: str }
+    Hidden
+}
+
+@derive(std.Json, std.Eq, Copy, std.Show, std.Hash)
+pub enum Kind { Text, Rich, Image, Files, Link, Color, Snippet, Bundle, Other }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Stamp {
+    wall_ms: i64
+    count: u32
+    device: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Format {
+    mime: str
+    bytes: u64
+    blob: str
+    inline: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub enum Origin { Clipboard, Command, Browser, Device, User }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Source {
+    origin: Origin
+    app: str = ""
+    link: str = ""
+    device: str = ""
+}
+
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub enum Standing { Clear, Sensitive, Unread }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Verdict {
+    standing: Standing
+    rule: str
+    rules_version: u32
+    by_user: bool = false
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Clip {
+    id: str
+    made: Stamp
+    kind: Kind
+    title: str
+    preview: str
+    formats: Vec<Format>
+    parts: Vec<str> = []
+    source: Source
+    verdict: Verdict
+    bytes: u64
+    width: u32 = 0
+    height: u32 = 0
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Marks {
+    used: Stamp
+    pinned: bool = false
+    title: Option<str> = .None
+    folder: Option<str> = .None
+    image_text: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DeleteOrder {
+    ids: Vec<str> = []
+    from_ms: i64 = 0
+    to_ms: i64 = 0
+    whole_range: bool = false
+    with_kept: bool = false
+    except: Vec<str> = []
+}
+
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub enum Act { Add, Use, Pin, Unpin, Title, Folder, ImageText, Judge, Delete, SendTo, Device, Revoke }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Change {
+    at: Stamp
+    act: Act
+    id: str = ""
+    text: str = ""
+    clip: Option<Clip> = .None
+    verdict: Option<Verdict> = .None
+    order: Option<DeleteOrder> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Row {
+    id: str
+    kind: Kind
+    title: str
+    preview: str
+    app: str
+    link: str
+    device: str
+    at_ms: i64
+    bytes: u64
+    pinned: bool
+    sensitive: bool
+    parts: u32
+    width: u32
+    height: u32
+    by_command: bool = false
+    folder: str = ""
+}
+
+@derive(std.Eq, std.Show)
+pub struct Ask {
+    text: str = ""
+    kind: Option<Kind> = .None
+    since_ms: i64 = 0
+    until_ms: i64 = 0
+    pinned: bool = false
+    limit: u64 = PAGE_ROWS
+    cursor: str = ""
+    serial: u64 = 0
+}
+
+@derive(std.Eq, std.Show)
+pub struct Page {
+    rows: Vec<Row>
+    cursor: str
+    hidden: u64
+    serial: u64
+    trouble: Option<Trouble> = .None
+    newer_hidden: bool = false
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Reader { User, Agent }
+
+@derive(std.Eq)
+pub struct Payload {
+    mime: str
+    data: Vec<u8>
+}
+
+@derive(std.Eq)
+pub struct Capture {
+    payloads: Vec<Payload>
+    app: str
+    link: str
+    secret_hint: bool
+    too_large: Option<u64> = .None
+}
+
+@derive(std.Eq, std.Show)
+pub struct Usage {
+    clips: u64
+    bytes: u64
+    pinned: u64
+    hidden: u64
+    agent_bytes: u64
+    oldest_ms: i64
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MirrorPlace {
+    id: str
+    folder: str
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum MirrorState { Ready, CatchingUp, Away, Full, ReadOnly, Failed }
+
+@derive(std.Eq, std.Show)
+pub struct MirrorReport {
+    place: MirrorPlace
+    state: MirrorState
+    waiting_bytes: u64
+    note: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Settings {
+    schema: u32 = 1
+    cap_bytes: Option<u64> = .Some(DEFAULT_CAP_BYTES)
+    mirrors: Vec<MirrorPlace> = []
+    ignored_apps: Vec<str> = []
+    shortcut: str = ""
+    theme: str = "auto"
+    scale: f64 = 1.0
+    start_at_login: bool = false
+    read_images: bool = true
+    reader_asked: bool = false
+    relay: str = ""
+    device_name: str = ""
+    agents_see_all: bool = false
+    paused_until_ms: Option<i64> = .None
+}
+
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub enum RelayState { Off, InStep, Busy, Away, Refused, Full, NoKey }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RelayReport {
+    state: RelayState = .Off
+    since_ms: i64 = 0
+    waiting: u64 = 0
+    joining_left: u64 = 0
+    note: str = ""
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DeviceInfo {
+    id: str
+    name: str
+    platform: str
+    seen_ms: i64
+    this_one: bool = false
+}
+
+pub shareable service Board {
+    fn watch(take: (move Capture) -> bool) fails { Trouble }
+    fn read_now() -> Capture fails { Trouble }
+    fn put(move payloads: Vec<Payload>) fails { Trouble }
+    fn leave()
+}
+
+pub shareable service Keyring {
+    fn load(name: str) -> Option<Vec<u8>> fails { Trouble }
+    fn save(name: str, secret: [u8]) fails { Trouble }
+    fn forget(name: str) fails { Trouble }
+}
+
+@derive(std.Eq, std.Show)
+pub struct ReaderHelp {
+    command: str = ""
+    can_install: bool = false
+}
+
+pub shareable service ImageReader {
+    fn present() -> bool
+    fn help() -> ReaderHelp
+    fn install(leaving: () -> bool) fails { Trouble }
+    fn text(image: [u8], mime: str) -> str fails { Trouble }
+}
+
+pub shareable service Hands {
+    fn can_paste() -> bool
+    fn paste(text: bool) fails { Trouble }
+    fn pick_folder(title: str) -> Option<str> fails { Trouble }
+    fn start_at_login(on: bool) fails { Trouble }
+}
+
+pub struct Need {
+    pub id: str
+    pub chunks: u64
+    pub away: bool = false
+}
+
+pub struct Parcel {
+    pub record: Vec<u8>
+    pub needs: Vec<Need> = []
+}
+
+pub struct Chunk {
+    pub id: str
+    pub at: u64
+    pub data: Vec<u8> = []
+}
+
+pub struct Posted {
+    pub last: u64 = 0
+    pub absent: Vec<str> = []
+}
+
+@derive(std.Json)
+pub struct News {
+    pub boot: str
+    pub serial: u64
+    pub asked: Vec<str>
+    pub came: Vec<str>
+}
+
+pub struct RelayMail {
+    pub records: Vec<Vec<u8>> = []
+    pub news: Option<News> = .None
+}
+
+pub shareable service Relay {
+    fn present() -> bool
+    fn send(parcels: [Parcel]) -> Posted fails { Trouble }
+    fn after(mark: u64, wait_ms: u64) -> Vec<Vec<u8>> fails { Trouble }
+    fn listen(mark: u64, wait_ms: u64, boot: str, serial: u64) -> RelayMail fails { Trouble }
+    fn absent(needs: [Need]) -> Vec<str> fails { Trouble }
+    fn wanted(needs: [Need]) -> Vec<str> fails { Trouble }
+    fn fetch(which: [Chunk]) -> Vec<Chunk> fails { Trouble }
+    fn store(chunks: [Chunk]) fails { Trouble }
+    fn put_blob(id: str, chunk: u32, data: [u8]) fails { Trouble }
+    fn get_blob(id: str, chunk: u32) -> Vec<u8> fails { Trouble }
+    fn delete_blobs(ids: [str]) fails { Trouble }
+}
+
+pub layer Relay.None: Relay {
+    fn present() -> bool { false }
+    fn send(_parcels: [Parcel]) -> Posted fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn after(_mark: u64, _wait_ms: u64) -> Vec<Vec<u8>> fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn listen(_mark: u64, _wait_ms: u64, _boot: str, _serial: u64) -> RelayMail fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn absent(_needs: [Need]) -> Vec<str> fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn wanted(_needs: [Need]) -> Vec<str> fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn fetch(_which: [Chunk]) -> Vec<Chunk> fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn store(_chunks: [Chunk]) fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn put_blob(_id: str, _chunk: u32, _data: [u8]) fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn get_blob(_id: str, _chunk: u32) -> Vec<u8> fails { Trouble } { fail .Unsupported { what: "relay" } }
+    fn delete_blobs(_ids: [str]) fails { Trouble } { fail .Unsupported { what: "relay" } }
+}

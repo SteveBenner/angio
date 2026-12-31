@@ -1,0 +1,319 @@
+namespace shunt.store
+
+priv const SEND_RECORDS: u64 = 256
+priv const SEND_BYTES: u64 = 4_194_304
+
+pub struct Taken {
+    taken: u64
+    skipped: u64
+    unknown_epoch: u64
+    sent_here: Vec<Sent>
+    revoked: bool
+    heard: Vec<shunt.Change> = []
+    added: Vec<str> = []
+    ahead_ms: i64 = 0
+}
+
+pub struct Held {
+    records: Vec<Vec<u8>>
+    next: str
+}
+
+priv struct Cursor {
+    device: str
+    seg: u64
+    seq: u64
+}
+
+priv fn cursor_of(after: str) -> Cursor fails { shunt.Trouble } {
+    if after.is_empty() { return Cursor { device: "", seg: 0, seq: 0 } }
+    let parts: Vec<str> = []
+    for part in after.split("/") { parts.push(part.clone()) }
+    let bad = shunt.Trouble.Refused { why: "not a page position" }
+    if parts.len() != 3 || !valid_device(parts[0]) { fail bad }
+    let .Some(seg) = (try std.num.parse_u64(parts[1])).ok() else { fail bad }
+    let .Some(seq) = (try std.num.parse_u64(parts[2])).ok() else { fail bad }
+    Cursor { device: parts[0].clone(), seg, seq }
+}
+
+pub fn Store.held(s: Store, after: str, max_bytes: u64) -> Held needs { std.sys.Fs } fails { shunt.Trouble } {
+    let from = cursor_of(after)?
+    let devices: Vec<str> = []
+    for i in 0..s.logs.len() { devices.push(s.logs[i].device.clone()) }
+    devices.sort()
+    let records: Vec<Vec<u8>> = []
+    let used: u64 = 0
+    let last = ""
+    for device in devices {
+        if device < from.device { continue }
+        let tip: u64 = 0
+        for i in 0..s.logs.len() {
+            if s.logs[i].device == device { tip = s.logs[i].seg }
+        }
+        let first: u64 = if device == from.device { from.seg } else { 1 }
+        for seg in std.num.max(first, 1)..=tip {
+            let path = s.seg_path(device, seg)
+            if !exists(path) { continue }
+            let data = read_whole(path)?
+            let bytes: [u8] = data.view_of()
+            let .Some(found) = scan(bytes, 0) else { fail broken("damaged log $path") }
+            let ordered: Vec<(u64, u64, u64)> = []
+            for f in found.frames {
+                if device == from.device && seg == from.seg && f.seq <= from.seq { continue }
+                ordered.push((f.seq, f.at, f.end))
+            }
+            ordered.sort_by { a, b => a.0.cmp(b.0) }
+            for i in 0..ordered.len() {
+                let size = ordered[i].2 - ordered[i].1
+                if !records.is_empty() && used + size > max_bytes { return Held { records, next: last } }
+                records.push(wire(device, bytes[ordered[i].1..ordered[i].2]))
+                used += size
+                last = "$device/$seg/${ordered[i].0}"
+            }
+        }
+    }
+    Held { records, next: "" }
+}
+
+pub fn wire(device: str, frame: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(frame.len() + device.len() + 1)
+    out.push_byte(device.len().to_u8())
+    out.push_str(device)
+    out.push_bytes(frame)
+    out.into_vec()
+}
+
+pub fn Store.first_seq(s: Store, path: str) -> u64 needs { std.sys.Fs } fails { shunt.Trouble } {
+    let head = read_range(path, 0, 16)?
+    if head.len() < 16 { return std.u64.MAX }
+    std.bytes.load_u64_le(head.view_of(), 8)
+}
+
+pub fn Store.outgoing(s: Store, after: u64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { shunt.Trouble } {
+    let out: Vec<Vec<u8>> = []
+    let found: Option<u64> = .None
+    for i in 0..s.logs.len() {
+        if s.logs[i].device == s.device { found = .Some(i) }
+    }
+    let .Some(log) = found else { return out }
+    let last = s.logs[log].seg
+    let start: u64 = 1
+    let seg = last
+    while seg > 1 {
+        let path = s.seg_path(s.device, seg)
+        if exists(path) && s.first_seq(path)? <= after + 1 {
+            start = seg
+            break
+        }
+        seg -= 1
+    }
+    let held: u64 = 0
+    for number in start..=last {
+        let path = s.seg_path(s.device, number)
+        if !exists(path) { continue }
+        let data = read_whole(path)?
+        let bytes: [u8] = data.view_of()
+        let .Some(scanned) = scan(bytes, 0) else { fail broken("damaged log $path") }
+        for f in scanned.frames {
+            if f.seq <= after { continue }
+            let size = f.end - f.at
+            if out.len() == SEND_RECORDS || (held > 0 && held + size > SEND_BYTES) { return out }
+            out.push(wire(s.device, bytes[f.at..f.end]))
+            held += size
+        }
+    }
+    out
+}
+
+pub fn Store.sent(mut s: Store, seq: u64) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if seq <= s.sent_seq { return }
+    s.sent_seq = seq
+    s.save_local()?
+}
+
+pub fn wire_head(record: [u8]) -> Option<(str, u64)> {
+    if record.len() < 2 { return .None }
+    let n = record[0].to_u64()
+    if record.len() < 1 + n + 16 { return .None }
+    let .Some(device) = (try std.text.from_utf8_slice(record[1..1 + n])).ok() else { return .None }
+    if !valid_device(device) { return .None }
+    .Some((device.clone(), std.bytes.load_u64_le(record, 1 + n + 8)))
+}
+
+priv struct Arrived {
+    device: str
+    seq: u64
+    frame: Vec<u8>
+    change: shunt.Change
+}
+
+priv enum Checked {
+    Good { item: Arrived }
+    Damaged
+    Unknown
+}
+
+priv fn usable(change: shunt.Change) -> bool {
+    if change.clip is .Some(clip) {
+        for f in clip.formats {
+            if !valid_blob(f.blob) { return false }
+        }
+    }
+    well_told(change.act, change.id, change.text)
+}
+
+priv fn told(act: shunt.Act) -> bool {
+    act == .SendTo || act == .Device || act == .Revoke
+}
+
+priv fn Store.verify(s: Store, record: [u8]) -> Checked needs { Cypher } {
+    if record.len() < 2 { return .Damaged }
+    let n = record[0].to_u64()
+    if record.len() <= 1 + n { return .Damaged }
+    let .Some(device) = (try std.text.from_utf8_slice(record[1..1 + n])).ok() else { return .Damaged }
+    if !valid_device(device) { return .Damaged }
+    let body = record[1 + n..]
+    let .Some(found) = scan(body, 0) else { return .Damaged }
+    if found.torn || found.frames.len() != 1 { return .Damaged }
+    let f = found.frames[0]
+    if !s.keys.knows(frame_epoch(body, f)) { return .Unknown }
+    let .Some(plain) = open_frame(s.keys, device, body, f) else { return .Damaged }
+    let .Some(text) = (try std.text.from_utf8_slice(plain)).ok() else { return .Damaged }
+    let .Some(change) = (try std.json.decode<shunt.Change>(text)).ok() else { return .Damaged }
+    wipe(mut plain)
+    if !usable(change) { return .Damaged }
+    .Good { item: Arrived { device, seq: f.seq, frame: body.to_vec(), change } }
+}
+
+priv struct Placed {
+    change: shunt.Change
+    loc: Loc
+}
+
+priv fn Store.commit(mut s: Store, log: u64, mut out: std.bytes.Bytes, mut placed: Vec<Placed>) -> u64 needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+    if out.is_empty() { return 0 }
+    let device = s.logs[log].device.clone()
+    make_dir("${s.root}/log/$device")?
+    let path = s.seg_path(device, s.logs[log].seg)
+    append_or_cut(path, out.view_of(), s.logs[log].len)?
+    s.logs[log].len += out.len()
+    out.clear()
+    let applied = placed.len()
+    for item in placed { s.apply_change(item.change, item.loc) }
+    placed.clear()
+    s.untidy += applied
+    applied
+}
+
+priv fn Store.note_seen(mut s: Store, log: u64, seq: u64) {
+    s.see(log, seq)
+    if s.logs[log].device == s.device && seq >= s.next_seq { s.next_seq = seq + 1 }
+}
+
+priv fn Store.place(mut s: Store, items: Vec<Arrived>) -> u64 needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let placed: Vec<Placed> = []
+    let waiting: Vec<u64> = []
+    let out = std.bytes.Bytes.new()
+    let current: u64 = 0
+    let applied: u64 = 0
+    for item in items {
+        let log = s.log_index(item.device)
+        if s.seen(log, item.seq) { continue }
+        let id = item.change.id.clone()
+        if !told(item.change.act) && !id.is_empty() && (s.dead.contains(id) || s.evicted.contains(id)) {
+            if s.dead.contains(id) && !s.settings.relay.is_empty() { s.note_removed([Gone { id: id.clone(), device: item.device.clone(), seq: item.seq }])? }
+            s.note_seen(log, item.seq)
+            continue
+        }
+        let full = s.logs[log].len + out.len() > 0 && s.logs[log].len + out.len() + item.frame.len() > SEGMENT_BYTES
+        if !out.is_empty() && (current != log || full) {
+            applied += s.commit(current, mut out, mut placed)?
+            for seq in waiting { s.note_seen(current, seq) }
+            waiting.clear()
+        }
+        if full {
+            s.logs[log].seg += 1
+            s.logs[log].len = 0
+        }
+        current = log
+        let loc = Loc { log: log.to_u32(), seg: s.logs[log].seg.to_u32(), off: (s.logs[log].len + out.len()).to_u32() }
+        out.push_bytes(item.frame)
+        waiting.push(item.seq)
+        placed.push(Placed { change: item.change.clone(), loc })
+    }
+    if !out.is_empty() {
+        applied += s.commit(current, mut out, mut placed)?
+        for seq in waiting { s.note_seen(current, seq) }
+    }
+    s.settle_now()
+    applied
+}
+
+priv fn Store.keeping(s: Store, change: shunt.Change) -> bool {
+    if change.act != .Delete || change.at.device == s.device { return false }
+    let .Some(order) = change.order else { return false }
+    order.whole_range && !order.with_kept
+}
+
+pub fn Store.receive(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let result = Taken { taken: 0, skipped: 0, unknown_epoch: 0, sent_here: [], revoked: false }
+    let revokes_before = s.revoked.len()
+    let noted = false
+    let plain: Vec<Arrived> = []
+    let orders: Vec<Arrived> = []
+    let queued: Set<str> = Set.new()
+    for i in 0..records.len() {
+        match s.verify(records[i]) {
+            .Good { item } => {
+                let name = "${item.device} ${item.seq}"
+                if queued.contains(name) { continue }
+                queued.insert(name)
+                let log = s.log_index(item.device)
+                let fresh = !s.seen(log, item.seq)
+                if item.change.act == .SendTo && item.change.text == s.device {
+                    if fresh && s.note_sent(item.change.id, item.change.at.device, item.change.at.wall_ms) { noted = true }
+                }
+                if item.change.act == .Device || item.change.act == .Revoke { result.heard.push(item.change.clone()) }
+                if fresh {
+                    let ahead = item.change.at.wall_ms - now_ms()
+                    if ahead > result.ahead_ms { result.ahead_ms = ahead }
+                    if (item.change.act == .Add || item.change.act == .Judge) && !item.change.id.is_empty() { result.added.push(item.change.id.clone()) }
+                }
+                if s.keeping(item.change) { orders.push(item) } else { plain.push(item) }
+            },
+            .Damaged => { result.skipped += 1 },
+            .Unknown => { result.unknown_epoch += 1 },
+        }
+    }
+    if noted { s.save_waiting()? }
+    result.taken = s.place(plain)?
+    for i in 0..orders.len() {
+        let log = s.log_index(orders[i].device)
+        if s.seen(log, orders[i].seq) { continue }
+        s.save_own(orders[i].change)?
+    }
+    result.taken += s.place(orders)?
+    result.revoked = s.revoked.len() > revokes_before
+    result
+}
+
+pub fn Store.take(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let result = s.receive(records)?
+    s.bloom_pending()
+    s.purge()?
+    let _over = s.hold_cap(std.u32.MAX)?
+    let held = s.waiting.len()
+    result.sent_here = s.arrived_here()
+    if s.waiting.len() != held { s.save_waiting()? }
+    result
+}
+
+pub fn Store.settings(s: Store) -> shunt.Settings {
+    s.settings.clone()
+}
+
+pub fn Store.save_settings(mut s: Store, settings: shunt.Settings) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if settings.mirrors.len() > shunt.MIRRORS_MAX { fail shunt.Trouble.Refused { why: "at most three mirrors" } }
+    s.settings = settings.clone()
+    s.save_local()?
+}

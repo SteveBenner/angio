@@ -1,0 +1,141 @@
+namespace blib_linux_desk.child
+
+const SLICE_NS: u64 = 20_000_000
+const MS_NS: u64 = 1_000_000
+const FEED_CHUNK_BYTES: u64 = 262_144
+
+pub struct Ask {
+    pub argv: Vec<str>
+    pub env: Option<Vec<str>> = .None
+    pub input: Option<Vec<u8>> = .None
+    pub limit_bytes: u64 = 262_144
+    pub timeout_ms: u64 = 5_000
+}
+
+pub struct Output {
+    pub exit: std.sys.Exit
+    pub bytes: Vec<u8>
+    pub cut: bool
+}
+
+pub fn Output.ok(o: Output) -> bool {
+    match o.exit {
+        .Code(code) => code == 0
+        .Signal { .. } => false
+        .Unknown => false
+    }
+}
+
+pub fn Output.text(o: Output) -> str { std.text.from_utf8_lossy(o.bytes.view_of()) }
+
+fn trouble_of(program: str, e: std.sys.IoError) -> blib_linux_desk.Trouble {
+    match e.kind {
+        .NotFound => blib_linux_desk.Trouble.Missing { what: program.clone() }
+        .TimedOut => blib_linux_desk.Trouble.TimedOut { what: program.clone() }
+        .Denied => blib_linux_desk.Trouble.Refused { why: "$program: ${e.kind.message()}" }
+        _ => blib_linux_desk.Trouble.Broken { why: "$program: ${e.kind.message()}" }
+    }
+}
+
+fn start(ask: Ask) -> std.sys.IoChild needs { std.sys.Process } fails { blib_linux_desk.Trouble } {
+    if ask.argv.len() == 0 { fail .Missing { what: "program" } }
+    let cmd = std.sys.command(ask.argv[0])
+    for i in 1..ask.argv.len() { std.sys.arg(mut cmd, ask.argv[i]) }
+    cmd.env = ask.env.clone()
+    std.sys.timeout(mut cmd, ask.timeout_ms * MS_NS)
+    let options = std.sys.SpawnOptions {
+        stdin: if ask.input.is_some() { std.sys.StdinMode.Pipe } else { std.sys.StdinMode.Null }
+        stdout: std.sys.Stream.Capture
+        stderr: std.sys.Stream.Null
+        own_group: true
+        reset_sigpipe: true
+    }
+    std.sys.spawn_io(cmd, options) catch { e => fail trouble_of(ask.argv[0], e) }
+}
+
+fn feed(mut child: std.sys.IoChild, input: [u8], program: str) needs { std.sys.Process } fails { blib_linux_desk.Trouble } {
+    let at: u64 = 0
+    while at < input.len() {
+        let end = std.num.min(at + FEED_CHUNK_BYTES, input.len())
+        let wrote: Result<(), std.sys.IoError> = try child.write_all(input[at..end])
+        if wrote is .Err(e) {
+            if e.kind is .BrokenPipe { break }
+            fail trouble_of(program, e)
+        }
+        at = end
+    }
+    child.close_stdin()
+}
+
+fn read(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, deadline: u64, program: str) -> Option<u64> needs { std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { fail .TimedOut { what: program.clone() } }
+    let wait = std.num.min(deadline - now, SLICE_NS)
+    try {
+        Option<u64>.Some(child.read_stdout_within(mut into, wait)?)
+    } catch {
+        std.sys.IoError { kind, path } => {
+            if !(kind is .TimedOut) { fail trouble_of(program, std.sys.IoError { kind, path }) }
+            if std.sys.Clock.now() >= deadline { fail .TimedOut { what: program.clone() } }
+            Option<u64>.None
+        }
+    }
+}
+
+fn finish(move child: std.sys.IoChild, deadline: u64, program: str) -> std.sys.Exit needs { std.sys.Process, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let held = child
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        let seen: Result<Option<std.sys.Exit>, std.sys.IoError> = try held.wait_within(std.num.min(deadline - now, SLICE_NS))
+        match seen {
+            .Ok(found) => {
+                if found is .Some(exit) {
+                    std.sys.IoChild.abort(move held)
+                    return exit
+                }
+            }
+            .Err(e) => {
+                std.sys.IoChild.abort(move held)
+                fail trouble_of(program, e)
+            }
+        }
+    }
+    std.sys.IoChild.abort(move held)
+    fail .TimedOut { what: program.clone() }
+}
+
+fn drain(mut child: std.sys.IoChild, mut got: std.bytes.Bytes, ask: Ask, deadline: u64, stop: () -> bool) -> bool needs { std.sys.Process, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    if ask.input is .Some(input) { feed(mut child, input.view_of(), ask.argv[0])? }
+    while true {
+        if stop() { return true }
+        let count = read(mut child, mut got, deadline, ask.argv[0])?
+        if got.len() > ask.limit_bytes { return true }
+        if count is .Some(n) {
+            if n == 0 { break }
+        }
+    }
+    false
+}
+
+pub fn run(ask: Ask, stop: () -> bool) -> Output needs { std.sys.Process, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let deadline = std.sys.Clock.now() + ask.timeout_ms * MS_NS
+    let child = start(ask)?
+    let got = std.bytes.Bytes.new()
+    let drained: Result<bool, blib_linux_desk.Trouble> = try drain(mut child, mut got, ask, deadline, stop)
+    match drained {
+        .Err(e) => {
+            std.sys.IoChild.abort(move child)
+            fail e.clone()
+        }
+        .Ok(cut) => {
+            if cut {
+                std.sys.IoChild.abort(move child)
+                let keep = std.num.min(got.len(), ask.limit_bytes)
+                return Output { exit: std.sys.Exit.Unknown, bytes: got.view_range(0, keep).to_vec(), cut: true }
+            }
+            let exit = finish(move child, deadline, ask.argv[0])?
+            Output { exit, bytes: got.view_of().to_vec(), cut: false }
+        }
+    }
+}

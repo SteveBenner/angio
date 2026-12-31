@@ -1,0 +1,130 @@
+namespace shunt.mac.keyring
+
+const SERVICE: str = "io.github.SteveBenner.Shunt"
+const NAME_MAX_BYTES: u64 = 128
+const SECRET_MAX_BYTES: u64 = 65_536
+const DONE: i32 = 0
+const NOT_FOUND: i32 = -25300
+const DUPLICATE: i32 = -25299
+const AUTH_FAILED: i32 = -25293
+const NOT_ALLOWED: i32 = -25308
+const CANCELLED: i32 = -128
+
+pub shareable extern service Chain {
+    @target(os: "macos")
+    fn add(attributes: shunt.mac.Obj, result: u64) -> i32 = "SecItemAdd"
+    @target(os: "macos")
+    fn copy_matching(query: shunt.mac.Obj, mut result: u64) -> i32 = "SecItemCopyMatching"
+    @target(os: "macos")
+    fn update(query: shunt.mac.Obj, attributes: shunt.mac.Obj) -> i32 = "SecItemUpdate"
+    @target(os: "macos")
+    fn delete(query: shunt.mac.Obj) -> i32 = "SecItemDelete"
+
+    @target(os: "macos")
+    @c_symbol("kSecClass")
+    fn class_key() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecClassGenericPassword")
+    fn generic_password() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecAttrService")
+    fn service_key() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecAttrAccount")
+    fn account_key() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecValueData")
+    fn value_key() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecReturnData")
+    fn return_key() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecMatchLimit")
+    fn limit_key() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecMatchLimitOne")
+    fn limit_one() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecAttrAccessible")
+    fn accessible_key() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly")
+    fn accessible_here() -> std.ffi.Ptr<u8>
+    @target(os: "macos")
+    @c_symbol("kSecAttrSynchronizable")
+    fn synchronizable_key() -> std.ffi.Ptr<u8>
+}
+
+fn check_name(name: str) fails { shunt.Trouble } {
+    if name.len == 0 || name.len > NAME_MAX_BYTES { fail shunt.Trouble.Refused { why: "a keyring name of 1 to 128 bytes is wanted" } }
+}
+
+fn trouble(status: i32) -> shunt.Trouble {
+    if status == AUTH_FAILED || status == NOT_ALLOWED || status == CANCELLED {
+        shunt.Trouble.Refused { why: "the keychain stays locked" }
+    } else {
+        shunt.Trouble.Broken { why: "the keychain answered with status $status" }
+    }
+}
+
+fn flag(value: bool) -> shunt.mac.Obj needs { shunt.mac.Sys } {
+    shunt.mac.Sys.number_bool(shunt.mac.Sys.number_class(), value)
+}
+
+fn query(name: str) -> shunt.mac.Obj needs { shunt.mac.Sys, Chain } fails { shunt.Trouble } {
+    let out = shunt.mac.Sys.dictionary_new(shunt.mac.Sys.dictionary_class())
+    shunt.mac.Sys.put(out, shunt.mac.constant(Chain.generic_password())?, shunt.mac.constant(Chain.class_key())?)
+    shunt.mac.Sys.put(out, shunt.mac.string(SERVICE)?, shunt.mac.constant(Chain.service_key())?)
+    shunt.mac.Sys.put(out, shunt.mac.string(name)?, shunt.mac.constant(Chain.account_key())?)
+    out
+}
+
+pub fn load(name: str) -> Option<Vec<u8>> needs { shunt.mac.Sys, Chain } fails { shunt.Trouble } {
+    check_name(name)?
+    let pool = shunt.mac.Sys.pool_push()
+    defer shunt.mac.Sys.pool_pop(pool)
+    let ask = query(name)?
+    shunt.mac.Sys.put(ask, flag(true), shunt.mac.constant(Chain.return_key())?)
+    shunt.mac.Sys.put(ask, shunt.mac.constant(Chain.limit_one())?, shunt.mac.constant(Chain.limit_key())?)
+    let found: u64 = 0
+    let status = Chain.copy_matching(ask, mut found)
+    if status == NOT_FOUND { return .None }
+    if status != DONE { fail trouble(status) }
+    let .Some(data) = shunt.mac.obj_of(found) else { fail shunt.Trouble.Broken { why: "the keychain answered with no secret" } }
+    defer shunt.mac.Sys.cf_release(found)
+    .Some(shunt.mac.bytes_of(data, SECRET_MAX_BYTES)?)
+}
+
+pub fn save(name: str, secret: [u8]) needs { shunt.mac.Sys, Chain } fails { shunt.Trouble } {
+    check_name(name)?
+    if secret.len() > SECRET_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: secret.len() } }
+    let pool = shunt.mac.Sys.pool_push()
+    defer shunt.mac.Sys.pool_pop(pool)
+    let which = query(name)?
+    let change = shunt.mac.Sys.dictionary_new(shunt.mac.Sys.dictionary_class())
+    shunt.mac.Sys.put(change, shunt.mac.data(secret)?, shunt.mac.constant(Chain.value_key())?)
+    let status = Chain.update(which, change)
+    if status == NOT_FOUND {
+        let item = query(name)?
+        shunt.mac.Sys.put(item, shunt.mac.data(secret)?, shunt.mac.constant(Chain.value_key())?)
+        shunt.mac.Sys.put(item, shunt.mac.constant(Chain.accessible_here())?, shunt.mac.constant(Chain.accessible_key())?)
+        shunt.mac.Sys.put(item, flag(false), shunt.mac.constant(Chain.synchronizable_key())?)
+        status = Chain.add(item, 0)
+        if status == DUPLICATE { status = Chain.update(which, change) }
+    }
+    if status != DONE { fail trouble(status) }
+}
+
+pub fn forget(name: str) needs { shunt.mac.Sys, Chain } fails { shunt.Trouble } {
+    check_name(name)?
+    let pool = shunt.mac.Sys.pool_push()
+    defer shunt.mac.Sys.pool_pop(pool)
+    let status = Chain.delete(query(name)?)
+    if status != DONE && status != NOT_FOUND { fail trouble(status) }
+}
+
+pub layer shunt.Keyring.Keychain: shunt.Keyring needs { shunt.mac.Sys, shunt.mac.keyring.Chain } {
+    fn load(name: str) -> Option<Vec<u8>> fails { shunt.Trouble } { shunt.mac.keyring.load(name)? }
+    fn save(name: str, secret: [u8]) fails { shunt.Trouble } { shunt.mac.keyring.save(name, secret)? }
+    fn forget(name: str) fails { shunt.Trouble } { shunt.mac.keyring.forget(name)? }
+}

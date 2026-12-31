@@ -1,0 +1,111 @@
+namespace shunt.window
+
+pub fn general_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
+    if s.facts is .Some(facts) {
+        out.push(if s.recording { SettingsAct.Recorder } else { SettingsAct.Change })
+        out.push(.Theme)
+        out.push(.Scale)
+        out.push(.Login)
+        out.push(if facts.can_read_images { SettingsAct.ReadImages } else { SettingsAct.ReaderSetup })
+        out.push(.DeviceName)
+        if facts.paused_until_ms is .Some(_) {
+            out.push(.Resume)
+        } else {
+            out.push(.Pause15)
+            out.push(.Pause60)
+            out.push(.PauseOn)
+        }
+    }
+}
+
+priv fn general_recorder(k: Kit, mut v: ui.View<SettingsMsg>, x: f32, y: f32, w: f32) {
+    let act = SettingsAct.Recorder
+    let at = ctl_rect(k, x, y, w, 28.0)
+    k.placed(mut v, "$act", at, ui.Style {}, { mut v =>
+        ctl_box(k, mut v, 0.0, 0.0, w, 28.0, k.control, k.focus, 1.5, 6.0)
+        ctl_text(k, mut v, "Press the new keys", .Body, k.text_quiet, 10.0, 4.0, w - 20.0, .Left)
+    }) { mut v =>
+        v.on_input_masked(ui.InputMask.keys().with(ui.InputMask.Flag.Text).with(ui.InputMask.Flag.Focus)) { move event =>
+            match event.kind {
+                .Key { key, repeat } => if repeat {
+                    .Take
+                } else if key is .Escape {
+                    .Send(SettingsMsg.RecordCancel)
+                } else if key is .Tab {
+                    .Send(SettingsMsg.RecordCancel)
+                } else {
+                    .Send(SettingsMsg.Recorded { key: settings_shortcut_name(key), mods: event.mods })
+                },
+                .Text { text } => .Send(SettingsMsg.Recorded { key: std.text.upper(text), mods: event.mods }),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+pub fn draw_general(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    ctl_title(k, mut v, "General")
+    let .Some(facts) = s.facts else { return }
+    let set = facts.settings
+    let y = 60.0f32
+    let keys = if set.shortcut.is_empty() { "Super+Shift+V" } else { set.shortcut.clone() }
+    let wrong = if s.refused_keys { "Add Super, Ctrl, or Alt." } else { s.keys_note.clone() }
+    let note = if !wrong.is_empty() {
+        " "
+    } else if set.shortcut.is_empty() {
+        "Not set up yet. Press Change to choose keys."
+    } else {
+        "Opens Shunt from any app."
+    }
+    let next = ctl_row(k, mut v, y, "Shortcut", note, 320.0)
+    if !wrong.is_empty() { ctl_text(k, mut v, wrong, .Meta, k.danger, 0.0, y + 28.0, 492.0, .Left) }
+    if s.recording {
+        general_recorder(k, mut v, 512.0, y + 12.0, 160.0)
+    } else {
+        let left = ctl_button_right(s, k, mut v, .Change, "Change", 672.0, y + 12.0, .Quiet, false, k.canvas)
+        let _ = ctl_caps(k, mut v, keys, left - 12.0, y + 12.0)
+    }
+    y = next
+    next = ctl_row(k, mut v, y, "Theme", "Auto follows the system.", 320.0)
+    let themes: [str; 3] = ["Auto", "Dark", "Light"]
+    let chosen: u64 = if set.theme == "dark" { 1u64 } else if set.theme == "light" { 2u64 } else { 0u64 }
+    let wide = ctl_segments_width(k, mut v, themes[0u64..3u64])
+    ctl_segments(s, k, mut v, .Theme, themes[0u64..3u64], chosen, 672.0 - wide, y + 12.0, wide, k.canvas)
+    y = next
+    next = ctl_row(k, mut v, y, "Interface size", "Everything in Shunt grows or shrinks together.", 320.0)
+    let span = SETTINGS_SCALE_HIGH - SETTINGS_SCALE_LOW
+    let value: f32 = if s.scale_drag is .Some(dragged) { dragged } else { set.scale.to_f32() }
+    let percent = (value * 100.0 + 0.5).to_u64()
+    ctl_slider(s, k, mut v, .Scale, "Interface size", (value - SETTINGS_SCALE_LOW) / span, "$percent%", 672.0, y + 12.0)
+    y = next
+    next = ctl_row(k, mut v, y, "Start at login", "Shunt waits in the background and keeps what you copy.", 560.0)
+    ctl_switch(s, k, mut v, .Login, "Start at login", set.start_at_login, 636.0, y + 16.0, false, k.canvas)
+    y = next
+    let images = if facts.can_read_images {
+        "Screenshots and pictures can then be found by their words."
+    } else {
+        "This needs Tesseract, a free program that is not on this computer yet."
+    }
+    next = ctl_row(k, mut v, y, "Read text in images", images, 500.0)
+    if facts.can_read_images {
+        ctl_switch(s, k, mut v, .ReadImages, "Read text in images", set.read_images, 636.0, y + 16.0, false, k.canvas)
+    } else {
+        let _ = ctl_button_right(s, k, mut v, .ReaderSetup, "Set up", 672.0, y + 12.0, .Quiet, false, k.canvas)
+    }
+    y = next
+    next = ctl_row(k, mut v, y, "Device name", "Your other devices see this name.", 320.0)
+    ctl_focus(s, k, mut v, .DeviceName, 432.0, y + 12.0, 240.0, 28.0, 6.0)
+    ctl_field(s, k, mut v, .DeviceName, s.name_field, "This computer", 432.0, y + 12.0, 240.0)
+    y = ctl_group(k, mut v, next, "Capture")
+    if facts.paused_until_ms is .Some(until) {
+        let words = if until == std.i64.MAX { "Paused until you resume." } else { "Paused until ${calendar_clock(until, s.zone_s)}." }
+        let _ = ctl_row(k, mut v, y, words, "Nothing you copy is saved.", 420.0)
+        let _ = ctl_button_right(s, k, mut v, .Resume, "Resume", 672.0, y + 12.0, .Quiet, false, k.canvas)
+    } else {
+        let _ = ctl_row(k, mut v, y, "Pause", "Stop saving for a while.", 240.0)
+        let left = ctl_button_right(s, k, mut v, .PauseOn, "Until I resume", 672.0, y + 12.0, .Quiet, false, k.canvas)
+        let middle = ctl_button_right(s, k, mut v, .Pause60, "1 hour", left - 8.0, y + 12.0, .Quiet, false, k.canvas)
+        let _ = ctl_button_right(s, k, mut v, .Pause15, "15 minutes", middle - 8.0, y + 12.0, .Quiet, false, k.canvas)
+    }
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 0.0, y + 68.0, 672.0, .Left) }
+}

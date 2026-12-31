@@ -1,0 +1,27 @@
+schema: rplugin/v1
+id: shunt
+name: Shunt
+version: 0.1.0
+rplugin: ">= 1.19.0"
+description: Lets agents read and append to the user's Shunt clipboard history through the shunt command.
+ports:
+  required: []
+  optional: []
+extensions:
+  enabled: [claude-code, codex, hermes]
+  only: [claude-code, codex, hermes]
+corpora:
+  owns: null
+  consumes: []
+contents:
+  skills:
+    - { id: shunt, path: skills/shunt/SKILL.md }
+  agents: []
+  hooks: hooks/shunt.hooks.yml
+native: true
+compatibility:
+  harnesses:
+    claude-code: supported
+    codex: supported
+    hermes: supported
+    cowork: unsupported

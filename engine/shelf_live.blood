@@ -1,0 +1,224 @@
+namespace shunt.engine
+
+const IMAGE_MIMES: [str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+
+fn page_held(shop: Shop, ask: shunt.Ask, reader: shunt.Reader, c: Core) -> shunt.Page needs { shunt.store.Cypher, std.sys.Fs } {
+    if shop.stores.is_empty() {
+        return shunt.Page { rows: [], cursor: "", hidden: 0, serial: ask.serial, trouble: .Some(.Away { what: "the history" }) }
+    }
+    shop.stores[0].page(ask, reader) { c.is_closing() }
+}
+
+pub fn page_of(c: Core, ask: shunt.Ask, reader: shunt.Reader) -> shunt.Page needs { shunt.store.Cypher, std.sys.Fs } {
+    c.shop.with { shop => page_held(shop, ask, reader, c) }
+}
+
+fn shown_held(shop: Shop, id: str) -> shunt.wire.Shown needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    let clip = shop.stores[0].clip(id, .Agent)?
+    let formats: Vec<shunt.wire.FormatLine> = []
+    if clip.kind == .Bundle {
+        let text = shunt.markdown_bundle.render(bundle_held(shop, id, .Agent)?)
+        formats.push(shunt.wire.FormatLine { mime: "text/markdown", bytes: text.len() })
+    } else {
+        for f in clip.formats { formats.push(shunt.wire.FormatLine { mime: f.mime.clone(), bytes: f.bytes }) }
+    }
+    shunt.wire.Shown { row: row_of(shop, clip), formats }
+}
+
+fn payload_held(shop: Shop, id: str, mime: str) -> shunt.Payload needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    let clip = shop.stores[0].clip(id, .Agent)?
+    if clip.kind == .Bundle {
+        if mime != "text/markdown" { fail .Missing { what: "format" } }
+        let text = shunt.markdown_bundle.render(bundle_held(shop, id, .Agent)?)
+        return shunt.Payload { mime: mime.clone(), data: std.bytes.of_str(text) }
+    }
+    shop.stores[0].payload(id, mime, .Agent)?
+}
+
+fn mime_of(data: Vec<u8>) -> str {
+    let head = data.view_of()
+    if head.len() >= 8 && head[0] == 0x89u8 && head[1] == 0x50u8 && head[2] == 0x4eu8 && head[3] == 0x47u8 { return IMAGE_MIMES[0].clone() }
+    if head.len() >= 3 && head[0] == 0xffu8 && head[1] == 0xd8u8 && head[2] == 0xffu8 { return IMAGE_MIMES[1].clone() }
+    if head.len() >= 4 && head[0] == 0x47u8 && head[1] == 0x49u8 && head[2] == 0x46u8 && head[3] == 0x38u8 { return IMAGE_MIMES[2].clone() }
+    if head.len() >= 12 && head[0] == 0x52u8 && head[1] == 0x49u8 && head[8] == 0x57u8 && head[9] == 0x45u8 { return IMAGE_MIMES[3].clone() }
+    if (try std.text.from_utf8_slice(head)) is .Ok(_) { return "text/plain;charset=utf-8" }
+    "application/octet-stream"
+}
+
+fn knows_device(devices: Vec<shunt.DeviceInfo>, to: str) -> Option<str> {
+    for d in devices {
+        if !d.this_one && (d.id == to || d.name == to) { return .Some(d.id.clone()) }
+    }
+    .None
+}
+
+fn title_held(mut shop: Shop, id: str, title: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].change(.Title, id, title, at_ms)?
+}
+
+fn add_entry(c: Core, data: Vec<u8>, title: str, from: str, copy: bool, to: str) -> str needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let target = ""
+    if !to.is_empty() {
+        let .Some(found) = knows_device(Sync.devices(), to) else { fail .Away { what: "device" } }
+        target = found.clone()
+    }
+    let mime = mime_of(data)
+    let copied: Vec<u8> = []
+    if copy { copied = data.clone() }
+    let payloads: Vec<shunt.Payload> = [shunt.Payload { mime: mime.clone(), data: data.clone() }]
+    let capture = shunt.Capture { payloads, app: from.clone(), link: "", secret_hint: false }
+    let id = add_clip(c, capture, .Command, title)?
+    if !title.is_empty() {
+        let at_ms = now_ms()
+        c.shop.with { mut shop => title_held(mut shop, id, title, at_ms)? }
+        judge_one(c, id)?
+        c.changed()
+    }
+    if copy {
+        let out: Vec<shunt.Payload> = [shunt.Payload { mime: mime.clone(), data: move copied }]
+        put_board(c, move out)?
+    }
+    if !target.is_empty() { Sync.send_to([id.clone()], target)? }
+    id
+}
+
+fn add_through(core: std.sync.Shared<Core>, move entry: shunt.wire.Entry) -> str needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let to = entry.to.clone()
+    let title = entry.title.clone()
+    let from = entry.from.clone()
+    let copy = entry.copy
+    let data = entry.data.clone()
+    let done: Result<str, shunt.Trouble> = std.sync.Shared.with(core) { c => try add_entry(c, data, title, from, copy, to) }
+    done?
+}
+
+fn latest_in(c: Core, kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
+    c.shop.with { shop => latest_held(shop, kind)? }
+}
+
+fn latest_through(core: std.sync.Shared<Core>, kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
+    let done: Result<str, shunt.Trouble> = std.sync.Shared.with(core) { c => try latest_in(c, kind) }
+    done?
+}
+
+fn mirror_word(state: shunt.MirrorState) -> str {
+    match state {
+        .Ready => "ready"
+        .CatchingUp => "catching up"
+        .Away => "away"
+        .Full => "full"
+        .ReadOnly => "read only"
+        .Failed => "failed"
+    }
+}
+
+fn relay_word(state: shunt.RelayState) -> str {
+    match state {
+        .Off => "off"
+        .InStep => "in step"
+        .Busy => "busy"
+        .Away => "away"
+        .Refused => "refused"
+        .Full => "full"
+        .NoKey => "no key"
+    }
+}
+
+fn usage_held(shop: Shop) -> shunt.Usage fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].usage()
+}
+
+fn status_of(c: Core) -> shunt.wire.Status fails { shunt.Trouble } {
+    let usage = c.shop.with { shop => usage_held(shop)? }
+    let mirrors: Vec<shunt.wire.MirrorLine> = c.state.with { s =>
+        let lines: Vec<shunt.wire.MirrorLine> = []
+        for m in s.mirrors {
+            lines.push(shunt.wire.MirrorLine { folder: m.place.folder.clone(), state: mirror_word(m.state), waiting_bytes: m.waiting_bytes, note: m.note.clone() })
+        }
+        lines
+    }
+    let relay = c.state.with { s => relay_word(s.relay.state) }
+    shunt.wire.Status {
+        clips: usage.clips,
+        bytes: usage.bytes,
+        pinned: usage.pinned,
+        hidden: usage.hidden,
+        agent_bytes: usage.agent_bytes,
+        oldest_ms: usage.oldest_ms,
+        mirrors,
+        relay,
+    }
+}
+
+fn may_open(shop: Shop, id: str) fails { shunt.Trouble } {
+    if id.is_empty() { return }
+    shop.ready()?
+    let _slot = shop.stores[0].slot_for(id, .Agent)?
+}
+
+fn latest_held(shop: Shop, kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].latest(kind, .Agent)?
+}
+
+pub layer shunt.wire.Shelf.Live(move core: std.sync.Shared<Core>): shunt.wire.Shelf needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    defer drop_core(move core)
+
+    fn page(ask: shunt.Ask) -> shunt.Page {
+        std.sync.Shared.with(core) { c => page_of(c, ask, .Agent) }
+    }
+    fn clip(id: str) -> shunt.wire.Shown fails { shunt.Trouble } {
+        std.sync.Shared.with(core) { c =>
+            let shown = c.shop.with { shop => try shown_held(shop, id) }
+            if shown is .Err(.Hidden) { note(c, "refused", "a hidden clip was asked for") }
+            shown
+        }?
+    }
+    fn payload(id: str, mime: str) -> shunt.Payload fails { shunt.Trouble } {
+        std.sync.Shared.with(core) { c => c.shop.with { shop => try payload_held(shop, id, mime) } }?
+    }
+    fn add(move entry: shunt.wire.Entry) -> str fails { shunt.Trouble } {
+        add_through(core, move entry)?
+    }
+    fn copy(id: str) fails { shunt.Trouble } {
+        std.sync.Shared.with(core) { c =>
+            let copied = try put_clip(c, id, .Agent)
+            if copied is .Err(.Hidden) { note(c, "refused", "a hidden clip was asked for") }
+            copied
+        }?
+    }
+    fn bundle(id: str) -> shunt.wire.Bundle fails { shunt.Trouble } {
+        std.sync.Shared.with(core) { c => c.shop.with { shop => try bundle_held(shop, id, .Agent) } }?
+    }
+    fn latest(kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
+        latest_through(core, kind)?
+    }
+    fn open_window(id: str) fails { shunt.Trouble } {
+        std.sync.Shared.with(core) { c =>
+            let allowed = c.shop.with { shop => try may_open(shop, id) }
+            if allowed is .Ok(_) { c.say(.OpenWindow { id: id.clone() }) }
+            allowed
+        }?
+    }
+    fn devices() -> Vec<shunt.DeviceInfo> fails { shunt.Trouble } {
+        Sync.devices()
+    }
+    fn status() -> shunt.wire.Status fails { shunt.Trouble } {
+        std.sync.Shared.with(core) { c => try status_of(c) }?
+    }
+    fn quit() fails { shunt.Trouble } {
+        std.sync.Shared.with(core) { c => c.say(.Quit) }
+    }
+}
+
+pub layer shunt.door.Browsers.Live(move core: std.sync.Shared<Core>): shunt.door.Browsers needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    defer drop_core(move core)
+
+    fn visit(args: shunt.wire.Args) -> Option<shunt.wire.JobLine> {
+        std.sync.Shared.with(core) { c => c.visited(args) }
+    }
+}

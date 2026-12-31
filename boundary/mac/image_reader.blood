@@ -1,0 +1,217 @@
+namespace shunt.mac.image_reader
+
+const PIXELS_MAX: u64 = 50_000_000
+const SIDE_MAX: i64 = 50_000_000
+const CHARS_MAX: u64 = 200_000
+const TIME_NS: i64 = 20_000_000_000
+const IMAGE_MAX_BYTES: u64 = 67_108_864
+const LINES_MAX: u64 = 20_000
+const LINE_MAX_BYTES: u64 = 800_000
+const LANGUAGES_MAX: u64 = 16
+const LISTED_MAX: u64 = 128
+const LANGUAGE_MAX_BYTES: u64 = 64
+const ACCURATE: i64 = 0
+
+pub shareable extern service Sight {
+    @target(os: "macos")
+    @objc("imageRepWithData:")
+    fn bitmap(class: shunt.mac.Obj, data: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    @target(os: "macos")
+    @objc("pixelsWide")
+    fn pixels_wide(bitmap: shunt.mac.Obj) -> i64
+    @target(os: "macos")
+    @objc("pixelsHigh")
+    fn pixels_high(bitmap: shunt.mac.Obj) -> i64
+    @target(os: "macos")
+    @objc("setRecognitionLevel:")
+    fn set_level(request: shunt.mac.Obj, level: i64)
+    @target(os: "macos")
+    @objc("setUsesLanguageCorrection:")
+    fn set_correction(request: shunt.mac.Obj, on: bool)
+    @target(os: "macos")
+    @objc("supportedRecognitionLanguagesAndReturnError:")
+    fn supported(request: shunt.mac.Obj, mut error: Option<shunt.mac.Obj>) -> Option<shunt.mac.Obj>
+    @target(os: "macos")
+    @objc("setRecognitionLanguages:")
+    fn set_languages(request: shunt.mac.Obj, languages: shunt.mac.Obj)
+    @target(os: "macos")
+    @objc("initWithData:options:")
+    fn handler_for(handler: shunt.mac.Obj, data: shunt.mac.Obj, options: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    @target(os: "macos")
+    @objc("performRequests:error:")
+    fn perform(handler: shunt.mac.Obj, requests: shunt.mac.Obj, mut error: Option<shunt.mac.Obj>) -> bool
+    @target(os: "macos")
+    @objc("results")
+    fn results(request: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    @target(os: "macos")
+    @objc("topCandidates:")
+    fn candidates(observation: shunt.mac.Obj, most: u64) -> shunt.mac.Obj
+    @target(os: "macos")
+    @objc("string")
+    fn string_of(recognized: shunt.mac.Obj) -> shunt.mac.Obj
+    @target(os: "macos")
+    @objc("cancel")
+    fn cancel(request: shunt.mac.Obj)
+    @target(os: "macos")
+    @c_symbol("shunt_mac_cancel")
+    fn cancel_work() -> std.ffi.CFn<fn(u64) -> ()>
+}
+
+pub linear struct State {
+    read: u64
+}
+
+@target(os: "macos")
+@c_fn("shunt_mac_cancel")
+pub fn cancel_late(context: u64) needs { shunt.mac.Sys, Sight } {
+    if shunt.mac.obj_of(context) is .Some(request) {
+        let pool = shunt.mac.Sys.pool_push()
+        Sight.cancel(request)
+        shunt.mac.Sys.release(request)
+        shunt.mac.Sys.pool_pop(pool)
+    }
+}
+
+fn measured(data: shunt.mac.Obj, bytes: u64) needs { shunt.mac.Sys, Sight } fails { shunt.Trouble } {
+    let .Some(picture) = Sight.bitmap(shunt.mac.Sys.bitmap_class(), data) else { fail shunt.Trouble.Broken { why: "not a picture that can be read" } }
+    let wide = Sight.pixels_wide(picture)
+    let high = Sight.pixels_high(picture)
+    if wide <= 0 || high <= 0 { fail shunt.Trouble.Broken { why: "a picture without pixels" } }
+    if wide > SIDE_MAX || high > SIDE_MAX || wide.to_u64() > PIXELS_MAX / high.to_u64() { fail shunt.Trouble.TooLarge { bytes } }
+}
+
+fn base_of(language: str) -> str {
+    for part in language.split("-") { return part.clone() }
+    ""
+}
+
+fn listed(found: Option<shunt.mac.Obj>) -> Vec<str> needs { shunt.mac.Sys } fails { shunt.Trouble } {
+    let out: Vec<str> = []
+    let .Some(array) = found else { return out }
+    let n = std.num.min(shunt.mac.Sys.count(array), LISTED_MAX)
+    for i in 0..n {
+        out.push(shunt.mac.text(shunt.mac.Sys.at(array, i), LANGUAGE_MAX_BYTES)?)
+    }
+    out
+}
+
+fn chosen(wanted: [str], have: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for want in wanted {
+        if out.len() >= LANGUAGES_MAX { break }
+        let found: Option<str> = .None
+        for name in have {
+            if name == want {
+                found = .Some(name.clone())
+                break
+            }
+        }
+        if found is .None {
+            for name in have {
+                if base_of(name) == base_of(want) {
+                    found = .Some(name.clone())
+                    break
+                }
+            }
+        }
+        if found is .Some(name) {
+            if !out.contains(name) { out.push(name.clone()) }
+        }
+    }
+    out
+}
+
+fn speak(request: shunt.mac.Obj) needs { shunt.mac.Sys, Sight } fails { shunt.Trouble } {
+    let error: Option<shunt.mac.Obj> = .None
+    let have = listed(Sight.supported(request, mut error))?
+    let wanted = listed(.Some(shunt.mac.Sys.preferred_languages(shunt.mac.Sys.locale_class())))?
+    let use_languages = chosen(wanted.view_of(), have.view_of())
+    if use_languages.len() == 0 { return }
+    let array = shunt.mac.Sys.array_new(shunt.mac.Sys.array_class())
+    for language in use_languages {
+        shunt.mac.Sys.push(array, shunt.mac.string(language)?)
+    }
+    Sight.set_languages(request, array)
+}
+
+fn lines_of(request: shunt.mac.Obj) -> str needs { shunt.mac.Sys, Sight } fails { shunt.Trouble } {
+    let out = ""
+    let count: u64 = 0
+    let .Some(found) = Sight.results(request) else { return out }
+    let n = std.num.min(shunt.mac.Sys.count(found), LINES_MAX)
+    for i in 0..n {
+        if count >= CHARS_MAX { break }
+        let pool = shunt.mac.Sys.pool_push()
+        defer shunt.mac.Sys.pool_pop(pool)
+        let best = Sight.candidates(shunt.mac.Sys.at(found, i), 1)
+        if shunt.mac.Sys.count(best) == 0 { continue }
+        let line = shunt.mac.text(Sight.string_of(shunt.mac.Sys.at(best, 0)), LINE_MAX_BYTES)?
+        if count > 0 {
+            out.push("\n")
+            count += 1
+        }
+        for ch in line.chars() {
+            if count >= CHARS_MAX { break }
+            out.push(std.text.from_scalar(ch))
+            count += 1
+        }
+    }
+    out.trim().clone()
+}
+
+pub fn read(image_bytes: [u8]) -> str needs { shunt.mac.Sys, Sight, std.sys.Clock } fails { shunt.Trouble } {
+    if image_bytes.len() > IMAGE_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: image_bytes.len() } }
+    let pool = shunt.mac.Sys.pool_push()
+    defer shunt.mac.Sys.pool_pop(pool)
+    let data = shunt.mac.data(image_bytes)?
+    measured(data, image_bytes.len())?
+    let made = shunt.mac.Sys.init(shunt.mac.Sys.alloc(shunt.mac.Sys.text_request_class()))
+    let .Some(fresh) = made else { fail shunt.Trouble.Unsupported { what: "reading text in pictures" } }
+    let request = shunt.mac.Sys.autorelease(fresh)
+    Sight.set_level(request, ACCURATE)
+    Sight.set_correction(request, true)
+    speak(request)?
+    let options = shunt.mac.Sys.dictionary_new(shunt.mac.Sys.dictionary_class())
+    let opened = Sight.handler_for(shunt.mac.Sys.alloc(shunt.mac.Sys.image_handler_class()), data, options)
+    let .Some(held_handler) = opened else { fail shunt.Trouble.Broken { why: "not a picture that can be read" } }
+    let handler = shunt.mac.Sys.autorelease(held_handler)
+    let requests = shunt.mac.Sys.array_new(shunt.mac.Sys.array_class())
+    shunt.mac.Sys.push(requests, request)
+    let began = std.sys.Clock.now()
+    let when = shunt.mac.Sys.dispatch_time(0, TIME_NS)
+    shunt.mac.Sys.dispatch_later(when, shunt.mac.Sys.global_queue(0, 0), shunt.mac.Sys.retain(request), Sight.cancel_work())
+    let error: Option<shunt.mac.Obj> = .None
+    let done = Sight.perform(handler, requests, mut error)
+    if std.sys.Clock.now() - began >= TIME_NS.to_u64() { fail shunt.Trouble.TimedOut { what: "reading the picture" } }
+    if !done { fail shunt.Trouble.Broken { why: "the system could not read the picture" } }
+    lines_of(request)?
+}
+
+fn counted(mut s: State) { s.read += 1 }
+
+fn opened() -> std.sync.Mutex<State> { std.sync.Mutex.new(State { read: 0 }) }
+
+fn closed(move held: std.sync.Mutex<State>) {
+    let State { .. } = std.sync.Mutex.into_inner(move held)
+}
+
+pub layer shunt.ImageReader.Vision: shunt.ImageReader needs { shunt.mac.Sys, shunt.mac.image_reader.Sight, std.sys.Clock } {
+    let held: std.sync.Mutex<State> = opened()
+    defer closed(move held)
+
+    fn present() -> bool { true }
+    fn help() -> shunt.ReaderHelp { shunt.ReaderHelp {} }
+    fn install(_leaving: () -> bool) fails { shunt.Trouble } {}
+
+    fn text(image: [u8], mime: str) -> str fails { shunt.Trouble } {
+        if !mime.starts_with("image/") { fail shunt.Trouble.Unsupported { what: "reading text in $mime" } }
+        let done: Result<str, shunt.Trouble> = held.with { mut s =>
+            counted(mut s)
+            try shunt.mac.image_reader.read(image)
+        }
+        match done {
+            .Ok(found) => found.clone()
+            .Err(e) => fail e.clone()
+        }
+    }
+}

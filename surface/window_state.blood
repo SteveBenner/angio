@@ -1,0 +1,266 @@
+namespace shunt.window
+
+pub const ROW_POINTS: f32 = 44.0
+pub const HELD_ROWS_MAX: u64 = 600
+pub const ASK_AHEAD: u64 = 20
+pub const HOST_KEY: str = "window"
+pub const ROOM_FREE: f32 = 8.0
+const DEVICE_ID_BYTES: u64 = 32
+
+pub enum Errand {
+    Facts
+    Page { ask: shunt.Ask }
+    Look { id: str }
+    Picture { id: str, side: u32 }
+    WouldFree { how: shunt.desk.Prune }
+    WouldDelete { tag: u64, order: shunt.DeleteOrder }
+    PickFolder { title: str }
+    PairingCode
+    RecoveryCode
+    Wish { tag: u64, wish: shunt.desk.Wish }
+}
+
+pub enum Answer {
+    Facts { facts: shunt.desk.Facts }
+    Page { page: shunt.Page }
+    Looked { id: str, look: Result<shunt.desk.Look, shunt.Trouble> }
+    Pictured { id: str, side: u32, picture: Result<shunt.desk.Picture, shunt.Trouble> }
+    WouldFree { how: shunt.desk.Prune, freed: shunt.desk.Freed }
+    WouldDelete { tag: u64, freed: shunt.desk.Freed }
+    Folder { picked: Result<Option<str>, shunt.Trouble> }
+    PairingCode { code: Result<str, shunt.Trouble> }
+    RecoveryCode { code: Result<str, shunt.Trouble> }
+    Wished { tag: u64, said: Result<shunt.desk.Said, shunt.Trouble> }
+}
+
+pub fn run_errand(move errand: Errand) -> Answer needs { shunt.desk.Desk } {
+    match move errand {
+        .Facts => .Facts { facts: shunt.desk.Desk.facts() },
+        .Page { ask } => .Page { page: shunt.desk.Desk.page(ask) },
+        .Look { id } => {
+            let look: Result<shunt.desk.Look, shunt.Trouble> = try shunt.desk.Desk.look(id)
+            .Looked { id: id.clone(), look: move look }
+        }
+        .Picture { id, side } => {
+            let picture: Result<shunt.desk.Picture, shunt.Trouble> = try shunt.desk.Desk.picture(id, side)
+            .Pictured { id: id.clone(), side: side, picture: move picture }
+        }
+        .WouldFree { how } => .WouldFree { how: how, freed: shunt.desk.Desk.would_free(how) },
+        .WouldDelete { tag, order } => .WouldDelete { tag: tag, freed: shunt.desk.Desk.would_delete(order) },
+        .PickFolder { title } => {
+            let picked: Result<Option<str>, shunt.Trouble> = try shunt.desk.Desk.pick_folder(title)
+            .Folder { picked: move picked }
+        }
+        .PairingCode => {
+            let code: Result<str, shunt.Trouble> = try shunt.desk.Desk.pairing_code()
+            .PairingCode { code: move code }
+        }
+        .RecoveryCode => {
+            let code: Result<str, shunt.Trouble> = try shunt.desk.Desk.recovery_code()
+            .RecoveryCode { code: move code }
+        }
+        .Wish { tag, wish } => {
+            let said: Result<shunt.desk.Said, shunt.Trouble> = try shunt.desk.Desk.wish(move wish)
+            .Wished { tag: tag, said: move said }
+        }
+    }
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Waiting { Nothing, Fresh, Again, Forward, Back }
+
+pub struct Listing {
+    pub rows: Vec<shunt.Row>
+    pub first: u64 = 0
+    pub chunk: u64 = 0
+    pub sizes: Vec<u64>
+    pub cursors: Vec<str>
+    pub done: bool = false
+    pub waiting: Waiting = Waiting.Nothing
+    pub serial: u64 = 0
+    pub answered: bool = false
+    pub hidden: u64 = 0
+    pub trouble: Option<shunt.Trouble> = .None
+    pub asked: str = ""
+    pub found_for: str = ""
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Deed { Plain, Copied, CopiedAway, Pasted, Sent, Bundled, Snippet, Title, Deleted }
+
+pub struct Pending {
+    pub tag: u64
+    pub deed: Deed
+    pub name: str
+}
+
+pub struct Menu {
+    pub open: bool = false
+    pub filter: ui.TextField
+    pub chosen: u64 = 0
+    pub confirming: bool = false
+    pub id: str = ""
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum EditKind { Snippet, Title }
+
+pub struct Editor {
+    pub open: bool = false
+    pub kind: EditKind = EditKind.Snippet
+    pub id: Option<str> = .None
+    pub title: ui.TextField
+    pub folder: ui.TextField
+    pub body: str = ""
+    pub caret: u64 = 0
+    pub part: u64 = 0
+    pub changed: bool = false
+    pub asking: bool = false
+    pub body_enter: bool = false
+}
+
+pub struct Marked {
+    pub id: str
+    pub bytes: u64
+}
+
+pub struct Seen {
+    pub id: str
+    pub look: Option<shunt.desk.Look>
+    pub failed: Option<shunt.Trouble>
+}
+
+pub enum PanelMsg {
+    Opened
+    Edit { change: ui.FieldChange }
+    Step { by: i64 }
+    Leap { by: i64 }
+    Ends { last: bool }
+    Act { plain: bool }
+    Nth { n: u64 }
+    Again
+    Tab
+    Escape
+    FilterStep { by: i64 }
+    FilterPick { at: u64 }
+    Mark
+    MarkRow { at: u64 }
+    Pick { at: u64 }
+    CopyRow { at: u64 }
+    Ask { at: u64 }
+    Wheel { dy: f32 }
+    PreviewScroll { by: i64 }
+    Alt { down: bool }
+    Gear
+    NewSnippet
+    TurnOffAgents
+    SearchAll
+    Retry
+    Restore
+    Away
+    Keep
+    MenuStay
+    MenuFilter { change: ui.FieldChange }
+    MenuStep { by: i64 }
+    MenuChoose { at: u64 }
+    MenuEnter
+    MenuClose
+    MenuConfirm { yes: bool }
+    MenuOnlyHere
+    TitleEdit { change: ui.FieldChange }
+    FolderEdit { change: ui.FieldChange }
+    Typed { text: str }
+    Pressed { key: ui.KeyIn, ctrl: bool }
+    Focused { part: u64 }
+    NextPart { by: i64 }
+    Save
+    Cancel
+    Discard { yes: bool }
+    Pasted { text: str }
+    Heard { answer: Answer }
+}
+
+pub struct State {
+    pub now_ns: u64 = 0
+    pub wall_ms: i64 = 0
+    pub zone_s: i64 = 0
+    pub system_dark: bool = true
+    pub room: f32 = ROOM_FREE
+    pub opacity: f32 = 1.0
+    pub facts: Option<shunt.desk.Facts> = .None
+    pub errands: Vec<Errand>
+    pub field: ui.TextField
+    pub filter: u64 = 0
+    pub listing: Listing
+    pub chosen: u64 = 0
+    pub scroll: f32 = 0.0
+    pub marks: Vec<Marked>
+    pub menu: Menu
+    pub editor: Editor
+    pub seen: Vec<Seen>
+    pub look_asked: str = ""
+    pub preview_line: u64 = 0
+    pub scrolled_at: u64 = 0
+    pub alt: bool = false
+    pub note: str = ""
+    pub note_bad: bool = false
+    pub note_until: u64 = 0
+    pub tag: u64 = 0
+    pub searched_at: u64 = 0
+    pub closed: bool = false
+    pub close_at: u64 = 0
+    pub settings_wanted: bool = false
+    pub missed: str = ""
+    pub paste_wanted: bool = false
+    pub pictures: Pictures
+    pub pending: Vec<Pending>
+}
+
+pub fn State.new(system_dark: bool) -> State {
+    State {
+        system_dark: system_dark
+        errands: []
+        field: ui.TextField {}
+        listing: Listing { rows: [], sizes: [], cursors: [""] }
+        marks: []
+        seen: []
+        menu: Menu { filter: ui.TextField {} }
+        editor: Editor { title: ui.TextField {}, folder: ui.TextField {} }
+        pictures: Pictures.new()
+        pending: []
+    }
+}
+
+pub fn State.clock(mut s: State, now_ns: u64, wall_ms: i64) {
+    s.now_ns = now_ns
+    s.wall_ms = wall_ms
+}
+
+pub fn State.dark(s: State) -> bool {
+    if s.facts is .Some(facts) {
+        if facts.settings.theme == "dark" { return true }
+        if facts.settings.theme == "light" { return false }
+    }
+    s.system_dark
+}
+
+pub fn State.scale(s: State) -> f32 {
+    if s.facts is .Some(facts) { return std.f32.min(std.f64.clamp(facts.settings.scale, 0.8, 2.0).to_f32(), s.room) }
+    std.f32.min(1.0, s.room)
+}
+
+pub fn State.kit(s: State) -> Kit { Kit.new(s.dark(), s.scale(), s.opacity) }
+
+pub fn State.take_errands(mut s: State) -> Vec<Errand> {
+    let out = std.mem.replace(mut s.errands, [])
+    out
+}
+
+pub fn State.device_label(s: State, id: str) -> str {
+    if s.facts is .Some(facts) {
+        for device in facts.devices {
+            if device.id == id { return if device.this_one { "" } else { device.name.clone() } }
+        }
+    }
+    if id.len() == DEVICE_ID_BYTES && std.enc.is_lower_hex(id) { "" } else { id.clone() }
+}

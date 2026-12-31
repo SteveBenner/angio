@@ -1,0 +1,67 @@
+namespace shunt
+
+priv const SENSE_NAMES: str = "adafruit|adobe|airtable|algolia|alibaba|anthropic|artifactory|asana|atlassian|confluence|jira|authress|aws|bedrock|azure|beamer|bitbucket|bittrex|meraki|clickhouse|clojars|cloudflare|codecov|cohere|co_api_key|coinbase|confluent|contentful|crates|databricks|datadog|dnkey|digitalocean|discord|docker|doppler|droneci|dropbox|duffel|dynatrace|easypost|etsy|facebook|fastly|figma|finicity|finnhub|flickr|flutterwave|flyio|fly|frameio|freemius|freshbooks|gcp|google|github|gitlab|gitter|gocardless|grafana|harness|hashicorp|heroku|hubspot|huggingface|infracost|intercom|intra42|jfrog|bintray|xray|kraken|kucoin|launchdarkly|linear|linkedin|linked_in|linked-in|lob|looker|mailchimp|mailgun|mapbox|mattermost|maxmind|messagebird|message_bird|message-bird|netlify|newrelic|new_relic|new-relic|notion|npm|nuget|nytimes|newyorktimes|new-york-times|octopus|okta|openai|openshift|perplexity|plaid|planetscale|postman|prefect|privateai|private_ai|private-ai|pulumi|pypi|rapidapi|readme|rubygems|scalingo|sendbird|sendgrid|sendinblue|sentry|settlemint|shippo|shopify|sidekiq|contribsys|slack|snyk|sonar|sourcegraph|squarespace|square|stripe|sumologic|sumo|supabase|tailscale|telegram|telegr|travis|twilio|twitch|twitter|typeform|vault|vercel|yandex|zendesk|1password|"
+
+priv fn sense_services(b: [u8], low: [u8]) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = b[i]
+        if c != '=' && c != ':' {
+            i += 1
+            continue
+        }
+        let at: u64 = i
+        i += 1
+        while i < n && (b[i] == '=' || b[i] == '>' || b[i] == ':') { i += 1 }
+        let from: u64 = i
+        while from < n && from - i < 8 && (b[from] == ' ' || b[from] == '\t' || b[from] == '"' || b[from] == '\'' || b[from] == '`' || b[from] == '\\') { from += 1 }
+        let to: u64 = from
+        let letters: bool = false
+        let digits: bool = false
+        while to < n && to - from < 512 && !sense_blank(b[to]) && b[to] != '"' && b[to] != '\'' && b[to] != '`' && b[to] != ',' && b[to] != ';' && b[to] != '<' && b[to] != ')' {
+            if sense_digit(b[to]) { digits = true }
+            if sense_letter(b[to]) { letters = true }
+            to += 1
+        }
+        if to - from < 16 || !letters || !digits { continue }
+        let line: u64 = at
+        while line > 0 && at - line < 100 && b[line - 1] != '\n' { line -= 1 }
+        let lead: u64 = line
+        while lead < at && sense_blank(b[lead]) { lead += 1 }
+        if lead == at && line > 0 {
+            line -= 1
+            while line > 0 && at - line < 140 && b[line - 1] != '\n' { line -= 1 }
+        }
+        if !sense_named(low[line..at]) || sense_in_path(b, at) { continue }
+        let value: [u8] = b[from..to]
+        if value[0] == '/' || value[0] == '.' || value[0] == '$' || sense_at(value, 0, "http://") || sense_at(value, 0, "https://") { continue }
+        if sense_stands_for(value) || sense_member(value) || std.bytes.find_byte(value, 0, value.len(), '(') < value.len() { continue }
+        return true
+    }
+    false
+}
+
+priv fn sense_in_path(b: [u8], at: u64) -> bool {
+    let from: u64 = at
+    while from > 0 && at - from < 512 && !sense_blank(b[from - 1]) && b[from - 1] != '"' && b[from - 1] != '\'' { from -= 1 }
+    let chunk: [u8] = b[from..at]
+    sense_has(chunk, "://") && std.bytes.find_byte2(chunk, 0, chunk.len(), '?', '#') >= chunk.len()
+}
+
+priv fn sense_named(lead: [u8]) -> bool {
+    let names: [u8] = SENSE_NAMES
+    let i: u64 = 0
+    while i < names.len() {
+        let end: u64 = std.bytes.find_byte(names, i, names.len(), '|')
+        let name: [u8] = names[i..end]
+        let at: u64 = std.bytes.find(lead, 0, lead.len(), name)
+        while at < lead.len() {
+            let after: u64 = at + name.len()
+            if name.len() > 4 || ((at == 0 || !sense_letter(lead[at - 1])) && (after >= lead.len() || !sense_letter(lead[after]))) { return true }
+            at = std.bytes.find(lead, at + 1, lead.len(), name)
+        }
+        i = end + 1
+    }
+    false
+}

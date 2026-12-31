@@ -1,0 +1,493 @@
+namespace shunt.wire
+
+pub const REQUEST_LINE_MAX: u64 = 65_536
+pub const ANSWER_LINE_MAX: u64 = 4_194_304
+pub const ANSWER_LINES_MAX: u64 = 1_024
+pub const LIMIT_MAX: u64 = 500
+pub const TITLE_CHARS_MAX: u64 = 200
+pub const NAME_CHARS_MAX: u64 = 200
+pub const SEARCH_BYTES_MAX: u64 = 8_192
+pub const ID_BYTES_MAX: u64 = 128
+pub const CURSOR_BYTES_MAX: u64 = 1_024
+pub const SOCKET_NAME: str = "shunt.sock"
+pub const SLICE_NS: u64 = 100_000_000
+pub const NEWEST_HIDDEN: str = "The newest clip is hidden from agents. shunt open shows it to the user"
+
+const CHUNK: u64 = 65_536
+
+@derive(std.Eq)
+pub struct Entry {
+    data: Vec<u8>
+    title: str
+    from: str
+    file_name: str
+    copy: bool
+    to: str
+}
+
+pub struct Piece {
+    row: shunt.Row
+    text: str
+}
+
+pub struct Bundle {
+    row: shunt.Row
+    pieces: Vec<Piece>
+    left_out: u64
+}
+
+@derive(std.Json)
+pub struct FormatLine {
+    mime: str
+    bytes: u64
+}
+
+pub struct Shown {
+    row: shunt.Row
+    formats: Vec<FormatLine>
+}
+
+@derive(std.Json)
+pub struct MirrorLine {
+    folder: str
+    state: str
+    waiting_bytes: u64
+    note: str
+}
+
+pub struct Status {
+    clips: u64
+    bytes: u64
+    pinned: u64
+    hidden: u64
+    agent_bytes: u64
+    oldest_ms: i64
+    mirrors: Vec<MirrorLine>
+    relay: str
+}
+
+pub shareable service Shelf {
+    fn page(ask: shunt.Ask) -> shunt.Page
+    fn clip(id: str) -> Shown fails { shunt.Trouble }
+    fn payload(id: str, mime: str) -> shunt.Payload fails { shunt.Trouble }
+    fn add(move entry: Entry) -> str fails { shunt.Trouble }
+    fn copy(id: str) fails { shunt.Trouble }
+    fn bundle(id: str) -> Bundle fails { shunt.Trouble }
+    fn latest(kind: Option<shunt.Kind>) -> str fails { shunt.Trouble }
+    fn open_window(id: str) fails { shunt.Trouble }
+    fn devices() -> Vec<shunt.DeviceInfo> fails { shunt.Trouble }
+    fn status() -> Status fails { shunt.Trouble }
+    fn quit() fails { shunt.Trouble }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Args {
+    limit: u64 = shunt.PAGE_ROWS
+    cursor: str = ""
+    kind: str = ""
+    since_ms: i64 = 0
+    text: str = ""
+    id: str = ""
+    @std.Json(rename: "as")
+    mime: str = ""
+    meta: bool = false
+    title: str = ""
+    from: str = ""
+    file: str = ""
+    copy: bool = false
+    to: str = ""
+    bytes: u64 = 0
+    chats: Vec<ChatLine> = []
+    job: str = ""
+    outcome: str = ""
+    wait: u64 = 0
+}
+
+@derive(std.Json)
+pub struct ChatLine {
+    id: str
+    site: str
+    title: str
+    used: bool = false
+}
+
+@derive(std.Json)
+pub struct JobLine {
+    @std.Json(rename: "type")
+    line: str
+    job: str
+    chat: str
+    act: str
+    text: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Request {
+    contract: u32
+    @std.Json(rename: "do")
+    verb: str
+    args: Args
+}
+
+@derive(std.Json)
+pub struct ClipLine {
+    @std.Json(rename: "type")
+    line: str
+    id: str
+    kind: str
+    title: str
+    preview: str
+    app: str
+    link: str
+    device: str
+    at: str
+    bytes: u64
+    pinned: bool
+    sensitive: bool
+    parts: u32
+    width: u32
+    height: u32
+    by: str = ""
+}
+
+@derive(std.Json)
+pub struct ShownLine {
+    @std.Json(flatten: true)
+    clip: ClipLine
+    formats: Vec<FormatLine>
+}
+
+@derive(std.Json)
+pub struct PageLine {
+    @std.Json(rename: "type")
+    line: str
+    cursor: str
+    hidden: u64
+    newer_hidden: bool = false
+}
+
+@derive(std.Json)
+pub struct ContentLine {
+    @std.Json(rename: "type")
+    line: str
+    mime: str
+    bytes: u64
+}
+
+@derive(std.Json)
+pub struct AddedLine {
+    @std.Json(rename: "type")
+    line: str
+    id: str
+}
+
+@derive(std.Json)
+pub struct DoneLine {
+    @std.Json(rename: "type")
+    line: str
+}
+
+@derive(std.Json)
+pub struct VersionLine {
+    app: str
+    version: str
+    contract: u32
+    running: bool
+}
+
+@derive(std.Json)
+pub struct DeviceLine {
+    @std.Json(rename: "type")
+    line: str
+    name: str
+    platform: str
+    seen: str
+    this_one: bool
+}
+
+@derive(std.Json)
+pub struct EndLine {
+    @std.Json(rename: "type")
+    line: str
+    count: u64
+}
+
+@derive(std.Json)
+pub struct StatusLine {
+    @std.Json(rename: "type")
+    line: str
+    version: str
+    contract: u32
+    clips: u64
+    bytes: u64
+    pinned: u64
+    hidden: u64
+    agent_bytes: u64
+    oldest: str
+    mirrors: Vec<MirrorLine>
+    relay: str
+}
+
+@derive(std.Json)
+pub struct ErrorLine {
+    @std.Json(rename: "type")
+    line: str
+    code: str
+    message: str
+    wait: u64 = 0
+}
+
+@derive(std.Json)
+pub struct LineTag {
+    @std.Json(rename: "type")
+    line: str
+}
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Cut { Closed, Slow, Long, Broke }
+
+pub fn kind_word(kind: shunt.Kind) -> str {
+    match kind {
+        .Text => "text"
+        .Rich => "rich"
+        .Image => "image"
+        .Files => "files"
+        .Link => "link"
+        .Color => "color"
+        .Snippet => "snippet"
+        .Bundle => "bundle"
+        .Other => "other"
+    }
+}
+
+pub fn kind_from(word: str) -> Option<shunt.Kind> {
+    match word {
+        "text" => .Some(.Text)
+        "rich" => .Some(.Rich)
+        "image" => .Some(.Image)
+        "files" => .Some(.Files)
+        "link" => .Some(.Link)
+        "color" => .Some(.Color)
+        "snippet" => .Some(.Snippet)
+        "bundle" => .Some(.Bundle)
+        "other" => .Some(.Other)
+        _ => .None
+    }
+}
+
+pub fn time_text(ms: i64) -> str {
+    let safe = std.num.clamp(ms, 0, 9_000_000_000_000)
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: (safe / 1000) * 1_000_000_000 })
+    let milli = safe % 1000
+    let pad = if milli < 10 { "00" } else if milli < 100 { "0" } else { "" }
+    let head: view str = whole[0..whole.len() - 1]
+    "$head.$pad${milli}Z"
+}
+
+pub fn chars_of(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+pub fn lower(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        push_char(mut out, if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    out
+}
+
+pub fn one_line(text: str, most: u64) -> str {
+    let out = ""
+    let taken: u64 = 0
+    for c in text.chars() {
+        if taken >= most { break }
+        if c < 32 || (c >= 127 && c < 160) || c == 0x2028 || c == 0x2029 {
+            out.push(" ")
+        } else {
+            push_char(mut out, c)
+        }
+        taken += 1
+    }
+    out
+}
+
+pub fn push_char(mut out: str, c: u32) {
+    let buf: [u8; 4] = [0, 0, 0, 0]
+    let n: u64 = if c < 0x80 {
+        buf[0] = c.to_u8()
+        1
+    } else if c < 0x800 {
+        buf[0] = (0xC0 | (c >> 6)).to_u8()
+        buf[1] = (0x80 | (c & 0x3F)).to_u8()
+        2
+    } else if c < 0x10000 {
+        buf[0] = (0xE0 | (c >> 12)).to_u8()
+        buf[1] = (0x80 | ((c >> 6) & 0x3F)).to_u8()
+        buf[2] = (0x80 | (c & 0x3F)).to_u8()
+        3
+    } else {
+        buf[0] = (0xF0 | (c >> 18)).to_u8()
+        buf[1] = (0x80 | ((c >> 12) & 0x3F)).to_u8()
+        buf[2] = (0x80 | ((c >> 6) & 0x3F)).to_u8()
+        buf[3] = (0x80 | (c & 0x3F)).to_u8()
+        4
+    }
+    out.push(std.text.from_utf8_lossy(buf[0..n]))
+}
+
+pub fn clip_line(row: shunt.Row) -> ClipLine {
+    ClipLine {
+        line: "clip",
+        id: row.id.clone(),
+        kind: kind_word(row.kind),
+        title: row.title.clone(),
+        preview: one_line(row.preview, shunt.PREVIEW_CHARS),
+        app: row.app.clone(),
+        link: row.link.clone(),
+        device: row.device.clone(),
+        at: time_text(row.at_ms),
+        bytes: row.bytes,
+        pinned: row.pinned,
+        sensitive: row.sensitive,
+        parts: row.parts,
+        width: row.width,
+        height: row.height,
+        by: if row.by_command { "command" } else { "user" }
+    }
+}
+
+pub fn shown_line(shown: Shown) -> ShownLine {
+    let formats: Vec<FormatLine> = []
+    for f in shown.formats {
+        formats.push(FormatLine { mime: f.mime.clone(), bytes: f.bytes })
+    }
+    ShownLine { clip: clip_line(shown.row), formats }
+}
+
+pub fn absent(word: str) -> bool {
+    match word {
+        "delete" | "remove" | "rm" | "clear" | "edit" | "pin" | "unpin" | "prune" => true
+        "settings" | "config" | "pair" | "pairing" | "unlock" | "agent" | "agents" | "access" => true
+        _ => false
+    }
+}
+
+pub fn exit_of(code: str) -> u8 {
+    match code {
+        "missing" => 1
+        "usage" => 2
+        "not-running" => 3
+        "only-user" => 5
+        "hidden" => 6
+        _ => 4
+    }
+}
+
+pub fn error_line(code: str, message: str) -> ErrorLine {
+    ErrorLine { line: "error", code: code.clone(), message: message.clone() }
+}
+
+pub fn trouble_line(trouble: shunt.Trouble) -> ErrorLine {
+    match trouble {
+        .Missing { .. } => error_line("missing", "nothing found")
+        .Hidden => error_line("hidden", "the clip is hidden from agents, and shunt open shows it in the window")
+        .OnlyUser { .. } => error_line("only-user", "only you can do this, in the Shunt window")
+        .Refused { .. } => error_line("refused", "Shunt refused this")
+        .Broken { .. } => error_line("broken", "Shunt could not read or write what was needed")
+        .TooLarge { .. } => error_line("too-large", "the content is too large")
+        .TimedOut { .. } => error_line("timeout", "this took too long")
+        .Unsupported { .. } => error_line("unsupported", "this computer cannot do that")
+        .Away { .. } => error_line("away", "what this needs is away")
+    }
+}
+
+pub fn socket_folder() -> Option<str> needs { std.sys.Env } {
+    if std.os.target() is .MacOs {
+        let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return .None }
+        if !home.starts_with("/") { return .None }
+        return .Some("$home/.shunt/run")
+    }
+    let .Some(run) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return .None }
+    if !run.starts_with("/") { return .None }
+    .Some("$run/shunt")
+}
+
+pub fn wait_for(fd: std.os.Fd, writing: bool, wait_ns: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let interest = if writing { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+    std.sys.Poll.register(mut poller, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, interest)?
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))? > 0
+}
+
+fn fill(fd: std.os.Fd, mut pending: std.bytes.Bytes, most: u64, idle_ns: u64, until_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Cut } {
+    let quiet_until = std.u64.saturating_add(std.sys.Clock.now(), idle_ns)
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= quiet_until || now >= until_ns { fail .Slow }
+        let left = std.num.min(std.num.min(quiet_until - now, until_ns - now), SLICE_NS)
+        let ready = wait_for(fd, false, left) catch { _ => fail .Broke }
+        if !ready { continue }
+        let got = try std.sys.Net.recv_upto(fd, mut pending, std.num.min(most, CHUNK))
+        match got {
+            .Ok(n) => {
+                if n == 0 { fail .Closed }
+                break
+            }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail .Broke }
+            }
+        }
+    }
+}
+
+pub fn read_line(fd: std.os.Fd, mut pending: std.bytes.Bytes, most: u64, idle_ns: u64, until_ns: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Cut } {
+    loop (scanned: u64 = 0) {
+        let at = std.bytes.find_byte(pending.view_of(), scanned, pending.len(), '\n')
+        if at < pending.len() {
+            if at >= most { fail .Long }
+            let line: Vec<u8> = Vec.with_capacity<u8>(at)
+            for b in pending.view_range(0, at) { line.push(b) }
+            pending.consume(at + 1)
+            break line
+        }
+        if pending.len() >= most { fail .Long }
+        fill(fd, mut pending, most - pending.len() + 1, idle_ns, until_ns)?
+        continue(at)
+    }
+}
+
+pub fn read_exact(fd: std.os.Fd, mut pending: std.bytes.Bytes, count: u64, idle_ns: u64, until_ns: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Cut } {
+    while pending.len() < count {
+        fill(fd, mut pending, count - pending.len(), idle_ns, until_ns)?
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(count)
+    for b in pending.view_range(0, count) { out.push(b) }
+    pending.consume(count)
+    out
+}
+
+pub fn send_all(fd: std.os.Fd, data: std.bytes.Bytes, idle_ns: u64, until_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Cut } {
+    let from: u64 = 0
+    let quiet_until = std.u64.saturating_add(std.sys.Clock.now(), idle_ns)
+    while from < data.len() {
+        if std.sys.Clock.now() >= until_ns { fail .Slow }
+        let sent = try std.sys.Net.send_from(fd, data, from)
+        match sent {
+            .Ok(n) => {
+                from += n
+                quiet_until = std.u64.saturating_add(std.sys.Clock.now(), idle_ns)
+            }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail .Broke }
+                if std.sys.Clock.now() >= quiet_until { fail .Slow }
+                let _ = wait_for(fd, true, SLICE_NS) catch { _ => fail .Broke }
+            }
+        }
+    }
+}

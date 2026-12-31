@@ -1,0 +1,1076 @@
+namespace shunt.engine
+
+const COPY_WAIT_NS: u64 = 20_000_000
+const COPY_FAULT_MS: i64 = 2_000
+const CROWDED_WAIT_NS: u64 = 1_000_000_000
+const SEND_QUIET_MS: i64 = 300
+const SEND_LATEST_MS: i64 = 2_000
+const BACKOFF_MAX_MS: i64 = 60_000
+const INVITES_MS: i64 = 2_000
+const RELAY_LIST_MS: i64 = 300_000
+const NO_BOOT: str = "0"
+const SENT_FRESH_MS: i64 = 600_000
+const ARRIVING_MS: i64 = 2_592_000_000
+const HELD_PAGE_BYTES: u64 = 4_194_304
+const FETCH_SHARE: u64 = 200
+const MINUTE_NS: u64 = 60_000_000_000
+const DRAIN_MAX: u64 = 100_000
+const DROP_MAX: u64 = 4_096
+const LINK_WORDS: str = "The relay does not know this device any more. Join again, or disconnect."
+const AHEAD_WORDS: str = "The clock of another device is more than 10 minutes ahead."
+const LACKING_WORDS: str = "Some clips wait for their content from another device."
+
+@derive(std.Json)
+struct Winner {
+    epoch: u32
+    sender: str
+}
+
+@derive(std.Json)
+struct Arriving {
+    id: str
+    from: str
+    at_ms: i64
+}
+
+@derive(std.Json)
+struct SyncNote {
+    mark: u64 = 0
+    intros: Vec<str> = []
+    winners: Vec<Winner> = []
+    arriving: Vec<Arriving> = []
+    put_at_ms: i64 = 0
+    seeding: bool = false
+    seed_after: str = ""
+    catching_up: bool = false
+}
+
+struct SyncLane {
+    store: str = ""
+    link: Option<LinkEntry> = .None
+    note: SyncNote
+    read_at: u64 = 0
+    refused: bool = false
+    full: bool = false
+    failures: u64 = 0
+    retry_ms: i64 = 0
+    seen_serial: u64 = 0
+    first_change_ms: i64 = 0
+    last_change_ms: i64 = 0
+    invites_ms: i64 = 0
+    listed_ms: i64 = 0
+    look: bool = true
+    cut: bool = false
+    declared: bool = false
+    ready: Vec<shunt.store.BlobWant> = []
+    lacking: Map<str, u64>
+    locked: Set<str>
+    damaged: Set<str>
+    unsendable: Set<str>
+    asked: Vec<str> = []
+    boot: str = NO_BOOT
+    serial: u64 = 0
+    seen_at: Map<str, i64>
+    ahead: bool = false
+    announced: str = ""
+    faces: str = ""
+    joining_left: u64 = 0
+}
+
+struct Named {
+    vault: str
+    device: str
+    newest: u32
+}
+
+fn named_held(shop: Shop) -> Option<Named> {
+    if shop.stores.is_empty() { return .None }
+    .Some(Named { vault: shop.stores[0].keys.vault.clone(), device: shop.device.clone(), newest: shop.stores[0].keys.newest() })
+}
+
+fn named(c: Core) -> Named fails { shunt.Trouble } {
+    let found = c.shop.with { shop => named_held(shop) }
+    let .Some(name) = found else { fail .Away { what: "the history" } }
+    name.clone()
+}
+
+fn waiting_held(shop: Shop) -> u64 {
+    if shop.stores.is_empty() { return 0 }
+    let next = shop.stores[0].next_seq
+    let sent = shop.stores[0].sent_seq
+    if next > sent + 1 { next - 1 - sent } else { 0 }
+}
+
+fn backoff(failures: u64) -> i64 needs { std.sys.Random } {
+    let steps = std.num.min(failures, 6)
+    let base = std.num.min(1_000i64 << steps.to_i64(), BACKOFF_MAX_MS)
+    let jitter: i64 = 0
+    if (try std.sys.Random.bytes(2)) is .Ok(raw) { jitter = raw[0].to_u64().to_i64() * 4 }
+    base + jitter
+}
+
+fn refused_token(e: shunt.Trouble) -> bool {
+    if e is .Refused { why } { why.contains("(401)") } else { false }
+}
+
+fn relay_full(e: shunt.Trouble) -> bool {
+    if e is .Refused { why } { why.contains("(507)") } else { false }
+}
+
+fn failed(c: Core, mut lane: SyncLane, e: shunt.Trouble) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if refused_token(e) {
+        if !lane.refused { note(c, "relay refuses this device", "") }
+        lane.refused = true
+        return
+    }
+    if lane.failures == 0 { note(c, "relay not reached", trouble_name(e)) }
+    lane.full = relay_full(e)
+    lane.failures += 1
+    lane.retry_ms = now_ms() + backoff(lane.failures)
+}
+
+fn worked(mut lane: SyncLane) {
+    lane.failures = 0
+    lane.retry_ms = 0
+    lane.full = false
+}
+
+fn kept_note(shop: Shop, text: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return }
+    shop.stores[0].keep_sync_note(text)?
+}
+
+fn save_note(c: Core, lane: SyncLane) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let text = std.json.encode(lane.note)
+    c.shop.with { shop => kept_note(shop, text)? }
+}
+
+fn note_text(shop: Shop) -> str needs { shunt.store.Cypher, std.sys.Fs } {
+    if shop.stores.is_empty() { return "" }
+    match try shop.stores[0].sync_note() {
+        .Ok(text) => text
+        .Err(_) => ""
+    }
+}
+
+fn note_of(c: Core) -> SyncNote needs { shunt.store.Cypher, std.sys.Fs } {
+    let text = c.shop.with { shop => note_text(shop) }
+    match try std.json.decode<SyncNote>(text) {
+        .Ok(found) => found
+        .Err(_) => SyncNote {}
+    }
+}
+
+fn publish(c: Core, h: Hub, lane: SyncLane, fresh: bool) {
+    h.plan.with { mut p =>
+        if fresh {
+            p.generation += 1
+            p.out = false
+        }
+        p.active = lane.link.is_some() && !lane.refused && !lane.note.catching_up
+        p.base = lane.read_at
+        p.wait_until_ms = lane.retry_ms
+        p.boot = lane.boot.clone()
+        p.serial = lane.serial
+        if lane.link is .Some(entry) {
+            p.address = entry.address.clone()
+            p.token = entry.token.clone()
+            p.folder = link_folder(c)
+        }
+    }
+    if fresh { h.turned.ring() }
+    h.poll.ring()
+}
+
+fn poll_again(h: Hub) {
+    h.plan.with { mut p => p.out = false }
+    h.poll.ring()
+}
+
+fn forget_content(mut lane: SyncLane) {
+    lane.look = true
+    lane.cut = false
+    lane.declared = false
+    lane.ready = []
+    lane.lacking = Map.new()
+    lane.locked = Set.new()
+    lane.damaged = Set.new()
+    lane.unsendable = Set.new()
+    lane.asked = []
+    lane.boot = NO_BOOT
+    lane.serial = 0
+}
+
+fn reload(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+    let found = c.shop.with { shop => named_held(shop) }
+    lane.link = .None
+    lane.note = SyncNote {}
+    lane.refused = false
+    lane.failures = 0
+    lane.retry_ms = 0
+    lane.full = false
+    forget_content(mut lane)
+    lane.announced = ""
+    lane.listed_ms = 0
+    lane.ahead = false
+    if found is .Some(now) {
+        lane.store = "${now.vault} ${now.device}"
+        match try link_load() {
+            .Ok(entry) => {
+                if entry is .Some(held) {
+                    if held.vault == now.vault {
+                        lane.link = .Some(held.clone())
+                        lane.note = note_of(c)
+                    }
+                }
+            }
+            .Err(e) => note(c, "relay entry not read", trouble_name(e))
+        }
+    }
+    lane.read_at = lane.note.mark
+    lane.first_change_ms = 1
+    publish(c, h, lane, true)
+}
+
+fn follow_store(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+    let now = c.shop.with { shop => named_held(shop) }
+    let key = if now is .Some(found) { "${found.vault} ${found.device}" } else { "" }
+    if key != lane.store {
+        if key.is_empty() { lane.store = "" }
+        reload(c, h, mut lane)
+    }
+}
+
+fn config_of(c: Core, lane: SyncLane) -> shunt.LinkConfig fails { shunt.Trouble } {
+    let .Some(entry) = lane.link else { fail .Away { what: "no relay" } }
+    shunt.LinkConfig { address: entry.address.clone(), token: entry.token.clone(), folder: link_folder(c) }
+}
+
+fn posted(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, parcels: Vec<shunt.Parcel>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let sent: Result<shunt.Posted, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        try shunt.Relay.send(parcels.view_of())
+    }
+    sent?.absent.is_empty()
+}
+
+fn absent_there(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, needs: Vec<shunt.Need>, keep: bool) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let got: Result<Vec<str>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        if keep { try shunt.Relay.wanted(needs.view_of()) } else { try shunt.Relay.absent(needs.view_of()) }
+    }
+    got?
+}
+
+fn read_on(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, mark: u64) -> Vec<Vec<u8>> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let got: Result<Vec<Vec<u8>>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        try shunt.Relay.after(mark, 0)
+    }
+    got?
+}
+
+fn put_one(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str, chunk: u64, data: Vec<u8>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let done: Result<(), shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        try shunt.Relay.put_blob(id, chunk.to_u32(), data.view_of())
+    }
+    done?
+}
+
+fn get_one(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str, chunk: u64) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let got: Result<Vec<u8>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        try shunt.Relay.get_blob(id, chunk.to_u32())
+    }
+    got?
+}
+
+fn dropped_blobs(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, ids: Vec<str>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let done: Result<(), shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        try shunt.Relay.delete_blobs(ids.view_of())
+    }
+    done?
+}
+
+fn chunks_here(shop: Shop, id: str) -> u64 needs { std.sys.Fs } {
+    if shop.stores.is_empty() { return 0 }
+    match try shop.stores[0].blob_chunks(id) {
+        .Ok(n) => n
+        .Err(_) => 0
+    }
+}
+
+fn chunk_here(shop: Shop, id: str, at: u64) -> Vec<u8> needs { std.sys.Fs } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { fail .Away { what: "the history" } }
+    shop.stores[0].blob_chunk(id, at)?
+}
+
+fn fill(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, needs: Vec<shunt.Need>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let whole = true
+    let load: Vec<shunt.Chunk> = []
+    let held: u64 = 0
+    let from: u64 = 0
+    while from < needs.len() {
+        let group: Vec<shunt.Need> = []
+        for i in from..std.num.min(needs.len(), from + shunt.LINK_WANTS_MAX) { group.push(needs[i].clone()) }
+        from += group.len()
+        for name in absent_there(config_of(c, lane)?, work, group, false)? {
+            if name.len() < 66 { continue }
+            let id = name[0..64].clone()
+            if lane.unsendable.contains(id) { continue }
+            let .Some(at) = (try std.num.parse_u64(name[65..name.len()].clone())).ok() else { continue }
+            let read: Result<Vec<u8>, shunt.Trouble> = c.shop.with { shop => try chunk_here(shop, id, at) }
+            match read {
+                .Ok(data) => {
+                    if load.len() == shunt.LINK_GROUP_MAX || (load.len() > 0 && held + data.len() > shunt.CHUNK_BYTES) {
+                        put_group(config_of(c, lane)?, work, std.mem.take(mut load))?
+                        held = 0
+                    }
+                    held += data.len()
+                    load.push(shunt.Chunk { id, at, data: data.clone() })
+                }
+                .Err(_) => {
+                    lane.unsendable.insert(id)
+                    whole = false
+                }
+            }
+        }
+    }
+    if load.len() > 0 { put_group(config_of(c, lane)?, work, load)? }
+    whole
+}
+
+fn put_group(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, load: Vec<shunt.Chunk>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    if load.len() == 1 {
+        put_one(config, work, load[0].id, load[0].at, load[0].data)?
+        return
+    }
+    let done: Result<(), shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        try shunt.Relay.store(load.view_of())
+    }
+    done?
+}
+
+fn get_group(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, which: Vec<shunt.Chunk>) -> Vec<shunt.Chunk> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let got: Result<Vec<shunt.Chunk>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
+        try shunt.Relay.fetch(which.view_of())
+    }
+    got?
+}
+
+fn deliver(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, parcels: Vec<shunt.Parcel>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let needs: Vec<shunt.Need> = []
+    let seen: Set<str> = Set.new()
+    let ready: Vec<shunt.Parcel> = []
+    for parcel in parcels {
+        let own: Vec<shunt.Need> = []
+        for need in parcel.needs {
+            let away = need.away || lane.unsendable.contains(need.id)
+            own.push(shunt.Need { id: need.id.clone(), chunks: need.chunks, away })
+            if !away && seen.insert(need.id.clone()) { needs.push(need.clone()) }
+        }
+        ready.push(shunt.Parcel { record: parcel.record.clone(), needs: own })
+    }
+    if !fill(c, mut lane, work, needs)? { return false }
+    posted(config_of(c, lane)?, work, ready)?
+}
+
+fn answer_asked(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    while (try lane.asked.pop()) is .Ok(id) {
+        let chunks = c.shop.with { shop => chunks_here(shop, id) }
+        if chunks == 0 { continue }
+        let filled = try fill(c, mut lane, work, [shunt.Need { id: id.clone(), chunks }])
+        if filled is .Err(e) {
+            lane.asked.push(id.clone())
+            fail e.clone()
+        }
+        return
+    }
+}
+
+struct Deletion {
+    numbers: Vec<u64>
+    done: Set<str>
+}
+
+fn deletion_held(shop: Shop) -> Deletion needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let found = Deletion { numbers: [], done: Set.new() }
+    if shop.stores.is_empty() { return found }
+    let list = shop.stores[0].removed_list()?
+    let wanted: Set<str> = Set.new()
+    for g in list {
+        if shop.stores[0].dead.contains(g.id) { let _added = wanted.insert("${g.device} ${g.seq}") }
+    }
+    if wanted.len() == 0 { return found }
+    let numbers = shop.stores[0].relay_numbers(wanted)?
+    for entry in numbers.entries() {
+        if found.numbers.len() >= DROP_MAX { break }
+        let _added = found.done.insert(entry.0.clone())
+        for n in entry.1 { found.numbers.push(n) }
+    }
+    found
+}
+
+fn deletion_done(shop: Shop, what: Deletion) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return }
+    let kept: Vec<shunt.store.Gone> = []
+    for g in shop.stores[0].removed_list()? {
+        if !what.done.contains("${g.device} ${g.seq}") { kept.push(g.clone()) }
+    }
+    shop.stores[0].keep_removed(kept)?
+}
+
+fn drop_deleted(c: Core, lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let what = c.shop.with { shop => deletion_held(shop)? }
+    if what.numbers.is_empty() { return }
+    let _count = shunt.link_drop(config_of(c, lane)?, work, what.numbers.view_of())?
+    c.shop.with { shop => deletion_done(shop, what)? }
+}
+
+struct Batch {
+    parcels: Vec<shunt.Parcel> = []
+    next: str = ""
+}
+
+fn parcels_held(shop: Shop, records: Vec<Vec<u8>>) -> Vec<shunt.Parcel> needs { shunt.store.Cypher, std.sys.Fs } {
+    let out: Vec<shunt.Parcel> = []
+    for record in records {
+        let needs = shop.stores[0].needs_of(record.view_of())
+        out.push(shunt.Parcel { record: record.clone(), needs })
+    }
+    out
+}
+
+fn outgoing_held(mut shop: Shop) -> Batch needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let batch = Batch {}
+    if shop.stores.is_empty() { return batch }
+    if waiting_held(shop) == 0 { return batch }
+    let records = shop.stores[0].outgoing(shop.stores[0].sent_seq)?
+    if records.is_empty() {
+        shop.stores[0].sent(shop.stores[0].next_seq - 1)?
+        return batch
+    }
+    batch.parcels = parcels_held(shop, records)
+    batch
+}
+
+fn page_to_seed(shop: Shop, after: str) -> Batch needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let batch = Batch {}
+    if shop.stores.is_empty() { return batch }
+    let held = shop.stores[0].held(after, HELD_PAGE_BYTES)?
+    batch.parcels = parcels_held(shop, held.records)
+    batch.next = held.next.clone()
+    batch
+}
+
+fn sent_held(mut shop: Shop, seq: u64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return }
+    shop.stores[0].sent(seq)?
+}
+
+fn send_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> bool needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    if lane.note.seeding {
+        let after = lane.note.seed_after.clone()
+        let page = c.shop.with { shop => page_to_seed(shop, after)? }
+        if page.parcels.len() > 0 && !deliver(c, mut lane, work, page.parcels)? { return true }
+        lane.note.seed_after = page.next.clone()
+        lane.note.seeding = !page.next.is_empty()
+        save_note(c, lane)?
+        return true
+    }
+    let batch = c.shop.with { mut shop => outgoing_held(mut shop)? }
+    drop_deleted(c, lane, work)?
+    if batch.parcels.is_empty() { return false }
+    if !deliver(c, mut lane, work, batch.parcels)? { return true }
+    let last = batch.parcels.len() - 1
+    if shunt.store.wire_head(batch.parcels[last].record.view_of()) is .Some(head) {
+        let seq = head.1
+        c.shop.with { mut shop => sent_held(mut shop, seq)? }
+    }
+    save_note(c, lane)?
+    true
+}
+
+struct Took {
+    taken: u64 = 0
+    unknown: u64 = 0
+    heard: Vec<shunt.Change> = []
+    short: bool = false
+    verdicts: Vec<(str, shunt.Verdict)> = []
+    sent: Vec<Arriving> = []
+    ahead_ms: i64 = 0
+}
+
+fn take_held(mut shop: Shop, records: Vec<Vec<u8>>) -> Took needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    let taken = shop.stores[0].take(records.view_of())?
+    let out = Took { taken: taken.taken, unknown: taken.unknown_epoch, ahead_ms: taken.ahead_ms }
+    for change in taken.heard { out.heard.push(change.clone()) }
+    for sent in taken.sent_here { out.sent.push(Arriving { id: sent.id.clone(), from: sent.from.clone(), at_ms: sent.at_ms }) }
+    for id in taken.added {
+        let .Some(found) = shop.stores[0].slots.lookup(id) else { continue }
+        if !shop.stores[0].content_here(id) { out.short = true }
+        let slot = found.to_u64()
+        if shop.stores[0].heads[slot].standing == 0u8 { continue }
+        if (try shop.stores[0].read_clip(slot)) is .Ok(clip) {
+            out.verdicts.push((id.clone(), shunt.store.effective(clip.verdict, shop.stores[0].marks_at(slot))))
+        }
+    }
+    out
+}
+
+fn numbered(shop: Shop, records: Vec<Vec<u8>>, base: u64) needs { std.sys.Fs } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return }
+    shop.stores[0].note_numbers(records.view_of(), base)?
+}
+
+fn take_batch(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, records: Vec<Vec<u8>>, base: u64) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    if records.is_empty() { return }
+    c.shop.with { shop => numbered(shop, records, base)? }
+    let taken: u64 = 0
+    let advanced = false
+    let pinned = false
+    let held = false
+    let rounds: u64 = 0
+    while rounds < 8 {
+        rounds += 1
+        let newest = named(c)?.newest
+        let took = c.shop.with { mut shop => take_held(mut shop, records)? }
+        taken += took.taken
+        if took.short { lane.look = true }
+        for entry in took.verdicts { c.saw_verdict(entry.0, entry.1) }
+        for sent in took.sent { lane.note.arriving.push(sent.clone()) }
+        if took.ahead_ms > shunt.clock.AHEAD_MS { lane.ahead = true }
+        let heeded = heed(c, mut lane, work, took.heard)?
+        if heeded.pinned { pinned = true }
+        held = heeded.held || took.unknown > 0
+        let grew = named(c)?.newest > newest
+        if grew { advanced = true }
+        if !(grew && held) { break }
+    }
+    lane.read_at = base + records.len()
+    if lane.note.mark == base && !held {
+        lane.note.mark = lane.read_at
+    } else if (advanced || pinned) && lane.note.mark < base {
+        lane.read_at = lane.note.mark
+    }
+    if advanced {
+        lane.locked = Set.new()
+        lane.look = true
+    }
+    if taken > 0 {
+        if lane.lacking.len() > 0 { lane.look = true }
+        c.changed()
+    }
+    save_note(c, lane)?
+}
+
+fn drain(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let rounds: u64 = 0
+    while rounds < DRAIN_MAX && !c.is_closing() {
+        rounds += 1
+        let base = lane.read_at
+        let records = read_on(config_of(c, lane)?, work, base)?
+        if records.is_empty() { break }
+        take_batch(c, h, mut lane, work, records, base)?
+    }
+}
+
+fn hear_news(mut lane: SyncLane, news: shunt.News) {
+    if news.boot != lane.boot {
+        lane.boot = news.boot.clone()
+        lane.look = true
+        lane.asked = []
+    }
+    lane.serial = news.serial
+    for id in news.asked { lane.asked.push(id.clone()) }
+    for id in news.came {
+        if lane.lacking.remove(id) is .Some(bytes) { lane.ready.push(shunt.store.BlobWant { id: id.clone(), bytes }) }
+    }
+}
+
+fn hear(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    while h.heard.try_recv() is .Ok(heard) {
+        if heard.generation != (h.plan.with { p => p.generation }) { continue }
+        if heard.news is .Some(news) { hear_news(mut lane, news) }
+        if heard.trouble is .Some(e) {
+            failed(c, mut lane, e)
+        } else if heard.base == lane.read_at {
+            worked(mut lane)
+            match try take_batch(c, h, mut lane, work, heard.records, heard.base) {
+                .Ok(_) => {}
+                .Err(e) => failed(c, mut lane, e)
+            }
+        }
+        publish(c, h, lane, false)
+        poll_again(h)
+    }
+}
+
+struct Landed {
+    ids: Vec<str> = []
+    from: str = ""
+    newest: str = ""
+    at_ms: i64 = 0
+}
+
+fn landed_held(mut shop: Shop, mut waiting: Vec<Arriving>, put_at_ms: i64, at_ms: i64) -> Landed needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let landed = Landed {}
+    if shop.stores.is_empty() { return landed }
+    let kept: Vec<Arriving> = []
+    for a in waiting {
+        if shop.stores[0].content_here(a.id) {
+            shop.stores[0].change(.Use, a.id, "", at_ms)?
+            landed.ids.push(a.id.clone())
+            landed.from = a.from.clone()
+            if a.at_ms > landed.at_ms && a.at_ms > put_at_ms && at_ms - a.at_ms < SENT_FRESH_MS {
+                landed.at_ms = a.at_ms
+                landed.newest = a.id.clone()
+            }
+        } else if at_ms - a.at_ms < ARRIVING_MS {
+            kept.push(a.clone())
+        }
+    }
+    waiting = kept
+    landed
+}
+
+fn land(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    if lane.note.arriving.is_empty() { return }
+    let put_at = lane.note.put_at_ms
+    let at_ms = now_ms()
+    let waiting: Vec<Arriving> = []
+    for a in lane.note.arriving { waiting.push(a.clone()) }
+    let landed = c.shop.with { mut shop => landed_held(mut shop, mut waiting, put_at, at_ms)? }
+    if landed.ids.is_empty() { return }
+    lane.note.arriving = waiting
+    let copied = false
+    if !landed.newest.is_empty() {
+        lane.note.put_at_ms = landed.at_ms
+        match try put_clip(c, landed.newest, .User) {
+            .Ok(_) => { copied = true }
+            .Err(e) => note(c, "sent clip not copied", trouble_name(e))
+        }
+    }
+    let from = h.shown.with { shown =>
+        let name = "another device"
+        for d in shown {
+            if d.id == landed.from { name = d.name.clone() }
+        }
+        name
+    }
+    c.say(.Received { from, clips: landed.ids.len(), copied })
+    c.changed()
+    save_note(c, lane)?
+}
+
+fn wanted_held(shop: Shop) -> Vec<shunt.store.BlobWant> needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return [] }
+    shop.stores[0].blobs_wanted(shunt.LINK_WANTS_MAX)?
+}
+
+fn chunks_in(bytes: u64) -> u64 { std.num.max((bytes + shunt.CHUNK_BYTES - 1) / shunt.CHUNK_BYTES, 1) }
+
+fn declare(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let found = c.shop.with { shop => wanted_held(shop)? }
+    if found.len() > 0 || lane.declared {
+        let needs: Vec<shunt.Need> = []
+        for want in found { needs.push(shunt.Need { id: want.id.clone(), chunks: chunks_in(want.bytes) }) }
+        let away: Set<str> = Set.new()
+        for name in absent_there(config_of(c, lane)?, work, needs, true)? {
+            if name.len() > 64 { away.insert(name[0..64].clone()) }
+        }
+        lane.ready = []
+        lane.lacking = Map.new()
+        for i in 0..found.len() {
+            let want = found[found.len() - 1 - i]
+            if away.contains(want.id) || lane.locked.contains(want.id) {
+                lane.lacking.insert(want.id.clone(), want.bytes)
+            } else {
+                lane.ready.push(want.clone())
+            }
+        }
+        lane.declared = found.len() > 0
+        lane.cut = found.len() == shunt.LINK_WANTS_MAX && lane.ready.len() > 0
+    }
+    lane.look = false
+}
+
+enum Landing {
+    Whole
+    Locked
+    Damaged
+    Unneeded
+}
+
+fn chunk_taken(mut shop: Shop, id: str, at: u64, of: u64, data: Vec<u8>) -> Landing needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return .Unneeded }
+    if shop.stores[0].chunk_locked(data.view_of()) { return .Locked }
+    match try shop.stores[0].take_chunk(id, at, of, data.view_of()) {
+        .Ok(_) => .Whole
+        .Err(e) => {
+            if e is .Refused { .. } { return .Damaged }
+            if e is .Missing { .. } { return .Unneeded }
+            fail e.clone()
+        }
+    }
+}
+
+fn fetch_blob(c: Core, lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, want: shunt.store.BlobWant) -> Landing needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let chunks = chunks_in(want.bytes)
+    for at in 0..chunks {
+        let data = get_one(config_of(c, lane)?, work, want.id, at)?
+        let landing = c.shop.with { mut shop => chunk_taken(mut shop, want.id, at, chunks, data)? }
+        if !(landing is .Whole) { return landing }
+    }
+    .Whole
+}
+
+fn asked_lately(work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    work.with_mutex({ s =>
+        let count: u64 = 0
+        for stamp in s.stamps {
+            if now - stamp < MINUTE_NS { count += 1 }
+        }
+        count
+    })
+}
+
+fn fetch_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    if !content_due(lane) || asked_lately(work) >= FETCH_SHARE { return }
+    answer_asked(c, mut lane, work)?
+    if lane.look { declare(c, mut lane, work)? }
+    let group: Vec<shunt.store.BlobWant> = []
+    let held: u64 = 0
+    while group.len() < shunt.LINK_GROUP_MAX && lane.ready.len() > 0 {
+        let next = lane.ready[lane.ready.len() - 1].bytes
+        if group.len() > 0 && held + next > shunt.CHUNK_BYTES { break }
+        let .Ok(want) = try lane.ready.pop() else { break }
+        held += next
+        group.push(want)
+    }
+    if group.is_empty() { return }
+    let done = if group.len() == 1 { try fetch_alone(c, mut lane, work, group[0]) } else { try fetch_many(c, mut lane, work, group) }
+    if done is .Err(e) {
+        lane.look = true
+        fail e.clone()
+    }
+    if lane.ready.is_empty() && lane.cut { lane.look = true }
+}
+
+fn fetch_alone(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, want: shunt.store.BlobWant) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    match try fetch_blob(c, lane, work, want) {
+        .Ok(landing) => settled(c, mut lane, work, want, landing)?
+        .Err(e) => {
+            if !(e is .Missing { .. }) { fail e.clone() }
+            lane.look = true
+        }
+    }
+}
+
+fn fetch_many(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, group: Vec<shunt.store.BlobWant>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let which: Vec<shunt.Chunk> = []
+    for want in group { which.push(shunt.Chunk { id: want.id.clone(), at: 0 }) }
+    let got = get_group(config_of(c, lane)?, work, which)?
+    for i in 0..group.len() {
+        let want = group[group.len() - 1 - i]
+        if group.len() - 1 - i >= got.len() { lane.ready.push(want.clone()) }
+    }
+    for i in 0..got.len() {
+        if got[i].data.is_empty() {
+            lane.look = true
+            continue
+        }
+        let landing = c.shop.with { mut shop => chunk_taken(mut shop, got[i].id, 0, 1, got[i].data)? }
+        settled(c, mut lane, work, group[i], landing)?
+    }
+}
+
+fn settled(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, want: shunt.store.BlobWant, landing: Landing) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    match landing {
+        .Whole => c.changed()
+        .Unneeded => {}
+        .Locked => {
+            lane.locked.insert(want.id.clone())
+            lane.lacking.insert(want.id.clone(), want.bytes)
+        }
+        .Damaged => {
+            if lane.damaged.insert(want.id.clone()) {
+                note(c, "damaged content at the relay", "")
+                dropped_blobs(config_of(c, lane)?, work, [want.id.clone()])?
+                lane.look = true
+            } else {
+                lane.lacking.insert(want.id.clone(), want.bytes)
+            }
+        }
+    }
+}
+
+fn content_due(lane: SyncLane) -> bool {
+    lane.look || !lane.ready.is_empty() || !lane.asked.is_empty()
+}
+
+struct Announced {
+    store: str
+    said: Announce
+}
+
+fn announced_held(shop: Shop) -> Vec<Announced> {
+    let out: Vec<Announced> = []
+    if shop.stores.is_empty() { return out }
+    for record in shop.stores[0].device_records() {
+        if (try std.json.decode<Announce>(record.2)) is .Ok(said) { out.push(Announced { store: record.0.clone(), said: said.clone() }) }
+    }
+    out
+}
+
+fn own_announce(c: Core, lane: SyncLane, left: bool) -> str needs { shunt.Keyring } fails { shunt.Trouble } {
+    let .Some(entry) = lane.link else { fail .Away { what: "no relay" } }
+    let own = vault_now()?
+    std.json.encode(Announce { relay: entry.id.clone(), name: shown_name(c), platform: c.setup.platform.clone(), public: own.public.clone(), left })
+}
+
+fn shown_name(c: Core) -> str {
+    let name = c.settings().device_name
+    if !name.is_empty() { return name.clone() }
+    if c.setup.platform == "mac" || c.setup.platform == "macos" { "Mac" } else { "Linux computer" }
+}
+
+fn announce(c: Core, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let name = shown_name(c)
+    if lane.announced == name { return }
+    let device = named(c)?.device
+    let text = own_announce(c, lane, false)?
+    let said = c.shop.with { shop => announced_held(shop) }
+    let same = false
+    for a in said {
+        if a.store == device && std.json.encode(a.said) == text { same = true }
+    }
+    if !same { told(c, .Device, "", text)? }
+    lane.announced = name
+}
+
+fn faces_of(c: Core, lane: SyncLane) -> Vec<shunt.DeviceInfo> needs { std.sys.Clock } {
+    let out: Vec<shunt.DeviceInfo> = []
+    let .Some(entry) = lane.link else { return out }
+    let found = c.shop.with { shop => named_held(shop) }
+    let .Some(now) = found else { return out }
+    let said = c.shop.with { shop => announced_held(shop) }
+    out.push(shunt.DeviceInfo { id: now.device.clone(), name: shown_name(c), platform: c.setup.platform.clone(), seen_ms: now_ms(), this_one: true })
+    for pin in entry.pinned {
+        if pin.removed || pin.id == entry.id { continue }
+        if entry.pending is .Some(pending) { if pending.removed == pin.id { continue } }
+        let id = pin.id.clone()
+        let name = if pin.name.is_empty() { "New device" } else { pin.name.clone() }
+        let platform = pin.platform.clone()
+        let left = false
+        for a in said {
+            if a.said.relay != pin.id || a.store == now.device { continue }
+            id = a.store.clone()
+            name = a.said.name.clone()
+            platform = a.said.platform.clone()
+            left = a.said.left
+        }
+        if left { continue }
+        out.push(shunt.DeviceInfo { id, name, platform, seen_ms: lane.seen_at.lookup(pin.id) ?? 0, this_one: false })
+    }
+    out
+}
+
+fn show_faces(c: Core, h: Hub, mut lane: SyncLane) needs { std.sys.Clock } {
+    let faces = faces_of(c, lane)
+    let mark = ""
+    for d in faces {
+        let seen = if d.this_one { 0i64 } else { d.seen_ms / 60_000 }
+        mark.push("${d.id}|${d.name}|${d.platform}|$seen\n")
+    }
+    if mark == lane.faces { return }
+    lane.faces = mark
+    h.shown.with { mut shown => shown = faces.clone() }
+    c.stale.store(true, .Release)
+    c.touched()
+}
+
+fn report(c: Core, lane: SyncLane) needs { std.sys.Clock } {
+    let waiting = if lane.link.is_none() { 0u64 } else { c.shop.with { shop => waiting_held(shop) } }
+    let state: shunt.RelayState = .InStep
+    let words = ""
+    let pending = if lane.link is .Some(entry) { entry.pending.is_some() } else { false }
+    if lane.link.is_none() {
+        state = .Off
+    } else if lane.refused {
+        state = .Refused
+        words = LINK_WORDS
+    } else if lane.full {
+        state = .Full
+        words = "The relay is full. Delete clips, or give the relay more room."
+    } else if lane.failures > 0 {
+        state = .Away
+        words = "Shunt tries again by itself."
+    } else if lane.note.mark < lane.read_at {
+        state = .NoKey
+        words = "Some clips wait for a key from another device."
+    } else if waiting > 0 || lane.note.seeding || lane.note.catching_up || lane.joining_left > 0 || pending || content_due(lane) {
+        state = .Busy
+    }
+    if words.is_empty() && lane.ahead { words = AHEAD_WORDS }
+    if words.is_empty() && lane.link.is_some() && lane.lacking.len() > 0 { words = LACKING_WORDS }
+    let at_ms = now_ms()
+    let changed = c.state.with { mut s =>
+        let differs = s.relay.state != state || s.relay.waiting != waiting || s.relay.joining_left != lane.joining_left || s.relay.note != words
+        if differs {
+            let since = if s.relay.state != state { at_ms } else { s.relay.since_ms }
+            s.relay = shunt.RelayReport { state, since_ms: since, waiting, joining_left: lane.joining_left, note: words.clone() }
+        }
+        differs
+    }
+    if changed { c.touched() }
+}
+
+fn list_relay(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let at_ms = now_ms()
+    if at_ms - lane.listed_ms < RELAY_LIST_MS { return }
+    lane.listed_ms = at_ms
+    for device in shunt.link_devices(config_of(c, lane)?, work)? { lane.seen_at.insert(device.id.clone(), device.seen_ms) }
+}
+
+fn answer(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, what: Request) -> Reply needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let reply = Reply {}
+    follow_store(c, h, mut lane)
+    match what {
+        .Pair => { reply.text = invite(c, mut lane, work)? }
+        .Connect { address, code } => connect(c, h, mut lane, work, address, code)?
+        .Join { line } => { reply.text = join(c, h, mut lane, work, line)? }
+        .Leave => leave(c, h, mut lane, work)?
+        .SendTo { ids, device } => send_to_device(c, h, lane, ids, device)?
+        .Drop { id } => { reply.devices = remove_device(c, h, mut lane, work, id)? }
+    }
+    show_faces(c, h, mut lane)
+    report(c, lane)
+    reply
+}
+
+fn send_to_device(c: Core, h: Hub, lane: SyncLane, ids: Vec<str>, device: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    if lane.link.is_none() { fail .Away { what: "no relay" } }
+    let known = h.shown.with { shown =>
+        let found = false
+        for d in shown {
+            if d.id == device && !d.this_one { found = true }
+        }
+        found
+    }
+    if !known { fail .Missing { what: "device" } }
+    for id in ids { told(c, .SendTo, id, device)? }
+}
+
+fn steady(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+    let at_ms = now_ms()
+    if lane.note.catching_up {
+        if at_ms < lane.retry_ms { return }
+        drain(c, h, mut lane, work)?
+        lane.note.catching_up = false
+        save_note(c, lane)?
+        worked(mut lane)
+        publish(c, h, lane, false)
+    }
+    announce(c, mut lane)?
+    if at_ms - lane.invites_ms >= INVITES_MS {
+        lane.invites_ms = at_ms
+        await_answers(c, mut lane, work)?
+        retell_pending(c, lane)?
+    }
+    if at_ms >= lane.retry_ms {
+        let due = lane.note.seeding || (lane.first_change_ms != 0 && (at_ms - lane.last_change_ms >= SEND_QUIET_MS || at_ms - lane.first_change_ms >= SEND_LATEST_MS))
+        if due {
+            let failing = lane.failures > 0
+            let more = send_step(c, mut lane, work)?
+            worked(mut lane)
+            if failing { publish(c, h, lane, false) }
+            if !more { lane.first_change_ms = 0 }
+        }
+        fetch_step(c, mut lane, work)?
+        list_relay(c, mut lane, work)?
+    }
+    land(c, h, mut lane)?
+}
+
+fn notice_change(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { std.sys.Clock } {
+    let serial = c.unmirrored.load(.Acquire)
+    if serial == lane.seen_serial { return }
+    lane.seen_serial = serial
+    let at_ms = now_ms()
+    lane.last_change_ms = at_ms
+    if lane.first_change_ms == 0 || lane.first_change_ms == 1 { lane.first_change_ms = at_ms }
+    if lane.failures > 0 && !lane.full {
+        lane.retry_ms = 0
+        work.with_mutex({ mut s =>
+            s.failures = 0
+            s.rest_until = 0
+        })
+    }
+}
+
+fn lane_rest(c: Core, h: Hub, lane: SyncLane, copying: bool, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> u64 needs { std.sys.Clock } {
+    if h.asks.len() > 0 { return 0 }
+    let wait = if copying { COPY_WAIT_NS } else { LONG_NS }
+    let .Some(entry) = lane.link else { return wait }
+    if lane.refused { return wait }
+    if h.heard.len() > 0 || c.unmirrored.load(.Acquire) != lane.seen_serial { return 0 }
+    let at_ms = now_ms()
+    if at_ms < lane.retry_ms { wait = sooner(wait, wait_ns_until(lane.retry_ms, at_ms)) }
+    if !entry.open.is_empty() || entry.pending.is_some() { wait = sooner(wait, wait_ns_until(lane.invites_ms + INVITES_MS, at_ms)) }
+    if at_ms < lane.retry_ms { return wait }
+    if lane.note.catching_up || lane.note.seeding { return 0 }
+    if lane.first_change_ms != 0 {
+        let due = std.num.min(lane.last_change_ms + SEND_QUIET_MS, lane.first_change_ms + SEND_LATEST_MS)
+        wait = sooner(wait, wait_ns_until(due, at_ms))
+    }
+    if content_due(lane) { return if asked_lately(work) >= FETCH_SHARE { sooner(wait, CROWDED_WAIT_NS) } else { 0 } }
+    sooner(wait, wait_ns_until(lane.listed_ms + RELAY_LIST_MS, at_ms))
+}
+
+fn sync_lane(c: Core, h: Hub, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let lane = SyncLane { note: SyncNote {}, lacking: Map.new(), locked: Set.new(), damaged: Set.new(), unsendable: Set.new(), seen_at: Map.new() }
+    let old: Vec<shunt.store.Store> = Vec.new_linear<shunt.store.Store>()
+    prepare_link_folder(c)
+    h.running.store(true, .Release)
+    while !c.is_closing() && !std.tasks.scope_cancelled() {
+        h.lane.rest(lane_rest(c, h, lane, !old.is_empty(), work))
+        match h.asks.try_recv() {
+            .Ok(ask) => {
+                let reply = match try answer(c, h, mut lane, work, ask.what) {
+                    .Ok(done) => done.clone()
+                    .Err(e) => {
+                        if refused_token(e) { failed(c, mut lane, e) }
+                        Reply { trouble: .Some(e.clone()) }
+                    }
+                }
+                reply.seq = ask.seq
+                let _sent = h.replies.try_send(move reply)
+                publish(c, h, lane, false)
+            }
+            .Err(_) => {}
+        }
+        if c.is_closing() { break }
+        follow_store(c, h, mut lane)
+        match try copy_step(c, mut lane, mut old) {
+            .Ok(_) => {}
+            .Err(e) => {
+                note(c, "old history not copied", trouble_name(e))
+                c.nap(COPY_FAULT_MS)
+            }
+        }
+        if lane.link.is_some() && !lane.refused {
+            notice_change(c, mut lane, work)
+            hear(c, h, mut lane, work)
+            match try steady(c, h, mut lane, work) {
+                .Ok(_) => {}
+                .Err(e) => {
+                    failed(c, mut lane, e)
+                    publish(c, h, lane, false)
+                }
+            }
+        }
+        show_faces(c, h, mut lane)
+        report(c, lane)
+    }
+    h.running.store(false, .Release)
+    for s in move old { s.release() }
+}

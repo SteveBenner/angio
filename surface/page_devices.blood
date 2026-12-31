@@ -1,0 +1,219 @@
+namespace shunt.window
+
+priv const DEVICES_SHOWN: u64 = 6
+
+pub fn join_fields(s: SettingsState, mut out: Vec<SettingsAct>) {
+    if s.join_apart {
+        out.push(.JoinAddress)
+        out.push(.JoinCode)
+    } else {
+        out.push(.JoinLine)
+    }
+}
+
+pub fn draw_join(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, x: f32, y: f32, w: f32) {
+    if s.join_apart {
+        let left = std.f32.ceil(w * 0.45)
+        let right = w - left - 8.0
+        ctl_text(k, mut v, "Relay address", .Meta, k.text_quiet, x, y, left, .Left)
+        ctl_text(k, mut v, "Code", .Meta, k.text_quiet, x + left + 8.0, y, right, .Left)
+        ctl_focus(s, k, mut v, .JoinAddress, x, y + 20.0, left, 28.0, 6.0)
+        ctl_field(s, k, mut v, .JoinAddress, s.join_address_field, "https://relay.example.org", x, y + 20.0, left)
+        ctl_focus(s, k, mut v, .JoinCode, x + left + 8.0, y + 20.0, right, 28.0, 6.0)
+        ctl_field(s, k, mut v, .JoinCode, s.join_code_field, "Pairing code", x + left + 8.0, y + 20.0, right)
+    } else {
+        ctl_text(k, mut v, "Pairing line", .Meta, k.text_quiet, x, y, w, .Left)
+        ctl_focus(s, k, mut v, .JoinLine, x, y + 20.0, w, 28.0, 6.0)
+        ctl_field(s, k, mut v, .JoinLine, s.line_field, "Paste the line from your other device", x, y + 20.0, w)
+    }
+    let words: str = if s.join_apart { "Paste one line instead" } else { "Type address and code apart" }
+    let wide = ctl_button_width(k, mut v, words, .Quiet)
+    ctl_button(s, k, mut v, .JoinApart, words, x, y + 58.0, wide, .Quiet, false, k.canvas)
+}
+
+pub fn devices_joined(s: SettingsState) -> str {
+    if s.code.is_empty() { return "" }
+    let .Some(facts) = s.facts else { return "" }
+    let .Some(name) = facts.joined else { return "" }
+    if name == s.joined_before { "" } else { name.clone() }
+}
+
+pub fn devices_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
+    let .Some(facts) = s.facts else { return }
+    if facts.settings.relay.is_empty() {
+        out.push(.Relay)
+        out.push(.SetupCode)
+        out.push(.Connect)
+        out.push(.Guide)
+        join_fields(s, mut out)
+        out.push(.Join)
+        out.push(.JoinApart)
+        return
+    }
+    if s.ask == .LeaveRelay {
+        out.push(.No)
+        out.push(.Yes)
+    } else {
+        out.push(.LeaveRelay)
+    }
+    if !s.also_ids.is_empty() {
+        out.push(.AlsoKeep)
+        out.push(.AlsoRemove)
+    }
+    for i in 0..std.num.min(facts.devices.len(), DEVICES_SHOWN) {
+        if facts.devices[i].this_one { continue }
+        if s.ask == (SettingsAsk.Remove { at: i }) {
+            out.push(.No)
+            out.push(.Yes)
+        } else {
+            out.push(.Remove { at: i })
+        }
+    }
+    out.push(.AddDevice)
+    if !s.code.is_empty() && s.code_until_ms > s.wall_ms && devices_joined(s).is_empty() { out.push(.CopyLine) }
+}
+
+pub fn page_system(platform: str) -> str {
+    match platform {
+        "linux" => "Linux"
+        "macos" => "macOS"
+        "ios" => "iOS"
+        "windows" => "Windows"
+        _ => platform.clone()
+    }
+}
+
+pub fn page_seen(seen_ms: i64, now_ms: i64, zone_s: i64) -> str {
+    if seen_ms <= 0i64 { return "not seen yet" }
+    let age = now_ms - seen_ms
+    if age < 120_000i64 { return "seen now" }
+    if age < 3_600_000i64 { return "seen ${age / 60_000i64} min ago" }
+    let day = calendar_today(seen_ms, zone_s)
+    let today = calendar_today(now_ms, zone_s)
+    if day == today { return "seen today at ${calendar_clock(seen_ms, zone_s)}" }
+    if day == today - 1i64 { return "seen yesterday" }
+    "seen ${calendar_label(day)}"
+}
+
+priv fn devices_code(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, y: f32) {
+    let joined = devices_joined(s)
+    if !joined.is_empty() {
+        ctl_box(k, mut v, 0.0, y, 672.0, 60.0, k.control, k.control_edge, 1.0, 6.0)
+        ctl_icon(k, mut v, "joined", .Check, 16.0, y + 22.0, 16.0, k.ok)
+        ctl_text(k, mut v, "$joined has joined.", .Name, k.text, 44.0, y + 10.0, 612.0, .Left)
+        ctl_text(k, mut v, "That code is used up. Add a device to make another.", .Meta, k.text_quiet, 44.0, y + 32.0, 612.0, .Left)
+        return
+    }
+    let left_ms = s.code_until_ms - s.wall_ms
+    if left_ms <= 0i64 {
+        ctl_text(k, mut v, "That code has expired.", .Meta, k.warn, 0.0, y, 672.0, .Left)
+        return
+    }
+    let minutes = (left_ms + 59_999i64) / 60_000i64
+    ctl_box(k, mut v, 0.0, y, 672.0, 132.0, k.control, k.control_edge, 1.0, 6.0)
+    let font = k.font(.Code)
+    let big = ui.Font.sized(k.u(20.0), font.face)
+    big.align = .Center
+    let address = ""
+    let code = ""
+    for part in s.code.split(" ") {
+        address = code.clone()
+        code = part.clone()
+    }
+    ctl_text(k, mut v, address, .Meta, k.text_quiet, 0.0, y + 10.0, 672.0, .Center)
+    ctl_place(k, mut v, "code", 0.0, y + 30.0, 672.0, 32.0, ui.Style {}) { mut v =>
+        let _ = v.paint_text(code, ui.PaintText { at: ctl_rect(k, 0.0, 0.0, 672.0, 32.0), color: k.text, font: big })
+    }
+    let words = if minutes == 1i64 { "Paste or type this on the new device within 1 minute. It works once." } else { "Paste or type this on the new device within $minutes minutes. It works once." }
+    ctl_text(k, mut v, words, .Meta, k.text_quiet, 0.0, y + 66.0, 672.0, .Center)
+    let copy: str = if s.copied { "Copied" } else { "Copy" }
+    let wide = ctl_button_width(k, mut v, copy, .Quiet)
+    ctl_button(s, k, mut v, .CopyLine, copy, 336.0 - wide / 2.0, y + 92.0, wide, .Quiet, false, k.control)
+}
+
+pub fn draw_devices(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    ctl_title(k, mut v, "Devices")
+    let .Some(facts) = s.facts else { return }
+    if facts.settings.relay.is_empty() {
+        let y = ctl_lines(k, mut v, "A relay is a small server that you host. Your devices send it sealed records that it cannot read, so they stay in step.", .Body, k.text, 0.0, 60.0, 672.0, 3u64)
+        let top = y + 12.0
+        ctl_text(k, mut v, "Set up a relay", .Strong, k.text, 0.0, top, 672.0, .Left)
+        let connect = ctl_button_width(k, mut v, "Connect", .Primary)
+        let room = 672.0 - connect - 8.0
+        let left = std.f32.ceil(room * 0.6)
+        ctl_text(k, mut v, "Relay address", .Meta, k.text_quiet, 0.0, top + 28.0, left, .Left)
+        ctl_text(k, mut v, "Setup code", .Meta, k.text_quiet, left + 8.0, top + 28.0, room - left - 8.0, .Left)
+        ctl_focus(s, k, mut v, .Relay, 0.0, top + 48.0, left, 28.0, 6.0)
+        ctl_field(s, k, mut v, .Relay, s.relay_field, "https://relay.example.org", 0.0, top + 48.0, left)
+        ctl_focus(s, k, mut v, .SetupCode, left + 8.0, top + 48.0, room - left - 8.0, 28.0, 6.0)
+        ctl_field(s, k, mut v, .SetupCode, s.setup_field, "From the relay", left + 8.0, top + 48.0, room - left - 8.0)
+        ctl_button(s, k, mut v, .Connect, "Connect", 672.0 - connect, top + 46.0, connect, .Primary, s.relay_field.value.is_empty() || s.setup_field.value.is_empty(), k.canvas)
+        let guide = ctl_button_width(k, mut v, "How to set one up", .Quiet)
+        ctl_button(s, k, mut v, .Guide, "How to set one up", 0.0, top + 86.0, guide, .Quiet, false, k.canvas)
+        ctl_fill(k, mut v, 0.0, top + 132.0, 672.0, 1.0, ctl_line(k), 0.0)
+        ctl_text(k, mut v, "Join my other devices", .Strong, k.text, 0.0, top + 150.0, 672.0, .Left)
+        let join = ctl_button_width(k, mut v, "Join", .Primary)
+        draw_join(s, k, mut v, 0.0, top + 178.0, 672.0 - join - 8.0)
+        ctl_button(s, k, mut v, .Join, "Join", 672.0 - join, top + 196.0, join, .Primary, settings_join_line(s).is_empty(), k.canvas)
+        if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 0.0, top + 280.0, 672.0, .Left) }
+        return
+    }
+    let state_words: str = match facts.relay.state {
+        .Off => "Not connected"
+        .InStep => "In step"
+        .Busy => "Catching up"
+        .Away => "The relay is away"
+        .Refused => "Refused"
+        .Full => "The relay is full"
+        .NoKey => "Waiting for a key"
+    }
+    let relay_line = if facts.relay.note.is_empty() { "$state_words. ${facts.settings.relay}" } else { "$state_words. ${facts.relay.note}" }
+    let y = ctl_row(k, mut v, 56.0, "Relay", relay_line, 560.0)
+    if s.ask == .LeaveRelay {
+        let _ = ctl_confirm(s, k, mut v, "Disconnect", 672.0, 68.0, k.canvas)
+    } else {
+        let _ = ctl_button_right(s, k, mut v, .LeaveRelay, "Disconnect", 672.0, 68.0, .Quiet, false, k.canvas)
+    }
+    if !s.also_ids.is_empty() {
+        let names = ""
+        for i in 0..s.also_names.len() {
+            if i > 0u64 { names.push(if i + 1u64 == s.also_names.len() { " and " } else { ", " }) }
+            names.push(s.also_names[i])
+        }
+        let verb: str = if s.also_names.len() == 1u64 { "was" } else { "were" }
+        ctl_box(k, mut v, 0.0, y + 8.0, 672.0, 60.0, k.control, k.warn, 1.0, 6.0)
+        ctl_text(k, mut v, "Remove these too?", .Name, k.text, 16.0, y + 18.0, 440.0, .Left)
+        ctl_text(k, mut v, "$names $verb added by ${s.also_from}.", .Meta, k.text_quiet, 16.0, y + 40.0, 440.0, .Left)
+        let keep = ctl_button_right(s, k, mut v, .AlsoKeep, "Keep", 656.0, y + 24.0, .Quiet, false, k.control)
+        let _ = ctl_button_right(s, k, mut v, .AlsoRemove, "Remove", keep - 8.0, y + 24.0, .Danger, false, k.control)
+        y += 72.0
+    }
+    y = ctl_group(k, mut v, y - 4.0, "Your devices") - 6.0
+    let shown = std.num.min(facts.devices.len(), DEVICES_SHOWN)
+    for i in 0..shown {
+        let device = facts.devices[i].name.clone()
+        let system = page_system(facts.devices[i].platform)
+        let detail = if facts.devices[i].this_one { system.clone() } else { "$system, ${page_seen(facts.devices[i].seen_ms, s.wall_ms, s.zone_s)}" }
+        ctl_icon(k, mut v, "device$i", .Device, 2.0, y + 14.0, 16.0, k.text_quiet)
+        ctl_text(k, mut v, device, .Name, k.text, 32.0, y + 4.0, 260.0, .Left)
+        ctl_text(k, mut v, detail, .Meta, k.text_quiet, 32.0, y + 24.0, 260.0, .Left)
+        if facts.devices[i].this_one {
+            ctl_text(k, mut v, "This device", .Meta, k.text_quiet, 440.0, y + 14.0, 232.0, .Right)
+        } else if s.ask == (SettingsAsk.Remove { at: i }) {
+            let left = ctl_confirm(s, k, mut v, "Remove", 672.0, y + 8.0, k.canvas)
+            ctl_text(k, mut v, "Later clips get a new key.", .Meta, k.text, left - 252.0, y + 14.0, 240.0, .Right)
+        } else {
+            let _ = ctl_button_right(s, k, mut v, .Remove { at: i }, "Remove", 672.0, y + 8.0, .Quiet, false, k.canvas)
+        }
+        ctl_fill(k, mut v, 0.0, y + 43.0, 672.0, 1.0, ctl_line(k), 0.0)
+        y += 44.0
+    }
+    if facts.devices.len() > shown {
+        ctl_text(k, mut v, "And ${facts.devices.len() - shown} more", .Meta, k.text_quiet, 32.0, y + 4.0, 300.0, .Left)
+        y += 24.0
+    }
+    let add = ctl_button_width(k, mut v, "Add a device", .Quiet)
+    ctl_button(s, k, mut v, .AddDevice, "Add a device", 0.0, y + 12.0, add, .Quiet, false, k.canvas)
+    if !s.code.is_empty() { devices_code(s, k, mut v, y + 52.0) }
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, add + 16.0, y + 18.0, 672.0 - add - 16.0, .Left) }
+}

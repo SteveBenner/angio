@@ -1,0 +1,588 @@
+namespace shunt.door
+
+const CONNECTIONS_MAX: u64 = 32
+const BACKLOG: i32 = 256
+const IDLE_NS: u64 = 10_000_000_000
+const REQUEST_NS: u64 = 30_000_000_000
+const ANSWER_NS: u64 = 120_000_000_000
+const CLOSING_NS: u64 = 1_000_000_000
+const WAIT_NS: u64 = 100_000_000
+const QUIET_NS: u64 = 10_000_000_000
+const LIVELY_NS: u64 = 5_000_000_000
+const CHUNK: u64 = 262_144
+const FAULT_PAUSE_NS: u64 = 200_000_000
+const RATE_MAX: u64 = 120
+const RATE_WINDOW_NS: u64 = 60_000_000_000
+const FOLDER_MODE: u32 = 0o700
+const SOCKET_MODE: u32 = 0o600
+
+const BROWSERS_WAITING_MAX: u64 = 8
+const BROWSER_WAIT_MAX_S: u64 = 25
+const BROWSER_NAME_MAX: u64 = 64
+const BROWSER_TICK_NS: u64 = 50_000_000
+
+pub shareable service Browsers {
+    fn visit(args: shunt.wire.Args) -> Option<shunt.wire.JobLine>
+}
+
+pub layer Browsers.None: Browsers {
+    fn visit(_args: shunt.wire.Args) -> Option<shunt.wire.JobLine> { .None }
+}
+
+fn plain_word(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > most { return false }
+    for c in text.chars() {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':') { return false }
+    }
+    true
+}
+
+fn visit_allowed(args: shunt.wire.Args) -> bool {
+    if !plain_word(args.from, BROWSER_NAME_MAX) || args.chats.len() > 8 { return false }
+    for chat in args.chats {
+        if !plain_word(chat.id, shunt.wire.ID_BYTES_MAX) || !(chat.site == "claude" || chat.site == "chatgpt") { return false }
+    }
+    if !args.job.is_empty() && !plain_word(args.job, BROWSER_NAME_MAX) { return false }
+    match args.outcome {
+        "" | "focused" | "behind" | "inserted" | "no-field" | "gone" | "too-long" => true
+        _ => false
+    }
+}
+
+pub fn peer_allowed(peer_uid: u32, own_uid: Option<u32>) -> bool {
+    let .Some(me) = own_uid else { return false }
+    peer_uid == me
+}
+
+fn refused(why: str) -> shunt.Trouble { shunt.Trouble.Refused { why: why.clone() } }
+
+fn broken(why: str) -> shunt.Trouble { shunt.Trouble.Broken { why: why.clone() } }
+
+fn private_folder(folder: str) needs { std.sys.Fs, std.os.Libc } fails { shunt.Trouble } {
+    std.sys.Fs.make_dir_all(folder) catch { _ => fail broken("the door folder cannot be made") }
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_directory() | std.os.o_nofollow()
+    let fd = std.os.open(folder, flags, 0u32) catch { _ => fail refused("the door folder cannot be used") }
+    defer std.os.close_quiet(move fd)
+    let st = fd.fstat() catch { _ => fail broken("the door folder cannot be checked") }
+    if !peer_allowed(std.sys.stat_uid(st), std.os.current_euid()) { fail refused("the door folder belongs to another user") }
+    std.os.fchmod(fd.borrow().raw_fd(), FOLDER_MODE) catch { _ => fail broken("the door folder cannot be made private") }
+}
+
+fn clear_dead(path: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { shunt.Trouble } {
+    let found = try std.sys.Fs.lstat(path)
+    match found {
+        .Ok(st) => {
+            if !(st.kind is .Other) { fail refused("the door path is not a socket") }
+            let dialed = try std.sys.Unix.connect(path)
+            match move dialed {
+                .Ok(fd) => {
+                    std.sys.Net.close_quiet(move fd)
+                    fail refused("the door is already served")
+                }
+                .Err(_) => {
+                    std.sys.Fs.remove(path) catch { _ => fail broken("the dead socket cannot be removed") }
+                }
+            }
+        }
+        .Err(e) => {
+            if !(e.kind is .NotFound) { fail broken("the door path cannot be checked") }
+        }
+    }
+}
+
+fn answer_line(mut out: std.bytes.Bytes, text: str) {
+    out.push_str(text)
+    out.push_byte('\n')
+}
+
+fn fault(mut out: std.bytes.Bytes, line: shunt.wire.ErrorLine) {
+    answer_line(mut out, std.json.encode(line))
+}
+
+fn say_done(mut out: std.bytes.Bytes) {
+    answer_line(mut out, std.json.encode(shunt.wire.DoneLine { line: "done" }))
+}
+
+fn put_content(mut out: std.bytes.Bytes, mime: str, data: [u8]) {
+    let head = shunt.wire.ContentLine { line: "content", mime: mime.clone(), bytes: data.len() }
+    answer_line(mut out, std.json.encode(head))
+    out.push_bytes(data)
+}
+
+fn known_id(id: str, mut out: std.bytes.Bytes) -> Option<str> needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+    if id != "latest" { return .Some(id.clone()) }
+    let found = try shunt.wire.Shelf.latest(.None)
+    if found is .Err(.Hidden) {
+        fault(mut out, shunt.wire.error_line("hidden", shunt.wire.NEWEST_HIDDEN))
+        return .None
+    }
+    .Some(found?)
+}
+
+fn pick_mime(shown: shunt.wire.Shown, wanted: str) -> Option<str> {
+    if !wanted.is_empty() {
+        for f in shown.formats {
+            if f.mime == wanted { return .Some(f.mime.clone()) }
+        }
+        return .None
+    }
+    if shown.row.kind == .Image {
+        for f in shown.formats {
+            if f.mime.starts_with("image/") { return .Some(f.mime.clone()) }
+        }
+    }
+    for liked in ["text/plain;charset=utf-8", "text/plain", "UTF8_STRING", "text/uri-list"] {
+        for f in shown.formats {
+            if f.mime == liked { return .Some(f.mime.clone()) }
+        }
+    }
+    if shown.formats.is_empty() { return .None }
+    .Some(shown.formats[0].mime.clone())
+}
+
+fn list_rows(args: shunt.wire.Args, text: str, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+    let kind: Option<shunt.Kind> = .None
+    if !args.kind.is_empty() {
+        kind = shunt.wire.kind_from(args.kind)
+        if kind is .None {
+            fault(mut out, shunt.wire.error_line("usage", "no such kind"))
+            return
+        }
+    }
+    if args.limit == 0 || args.limit > shunt.wire.LIMIT_MAX || args.cursor.len() > shunt.wire.CURSOR_BYTES_MAX || text.len() > shunt.wire.SEARCH_BYTES_MAX || args.since_ms < 0 {
+        fault(mut out, shunt.wire.error_line("usage", "a value is out of range"))
+        return
+    }
+    let ask = shunt.Ask { text: text.clone(), kind, since_ms: args.since_ms, limit: args.limit, cursor: args.cursor.clone() }
+    let page = shunt.wire.Shelf.page(ask)
+    if page.trouble is .Some(t) { fail t.clone() }
+    let sent: u64 = 0
+    for row in page.rows {
+        if sent >= args.limit { break }
+        answer_line(mut out, std.json.encode(shunt.wire.clip_line(row)))
+        sent += 1
+    }
+    let last = shunt.wire.PageLine { line: "page", cursor: page.cursor.clone(), hidden: page.hidden, newer_hidden: page.newer_hidden }
+    answer_line(mut out, std.json.encode(last))
+}
+
+fn show(args: shunt.wire.Args, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+    let .Some(id) = known_id(args.id, mut out)? else { return }
+    let shown = shunt.wire.Shelf.clip(id)?
+    if args.meta {
+        answer_line(mut out, std.json.encode(shunt.wire.shown_line(shown)))
+        return
+    }
+    let .Some(mime) = pick_mime(shown, args.mime) else { fail .Missing { what: "format" } }
+    let payload = shunt.wire.Shelf.payload(id, mime)?
+    if payload.data.len() > shunt.CLIP_MAX_BYTES { fail .TooLarge { bytes: payload.data.len() } }
+    answer_line(mut out, std.json.encode(shunt.wire.shown_line(shown)))
+    put_content(mut out, payload.mime, payload.data.view_of())
+}
+
+fn bundle(args: shunt.wire.Args, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+    let id = if args.id == "latest" { shunt.wire.Shelf.latest(.Some(.Bundle))? } else { args.id.clone() }
+    let parts = shunt.wire.Shelf.bundle(id)?
+    let text = shunt.markdown_bundle.render(parts)
+    put_content(mut out, "text/markdown", std.bytes.of_str(text))
+}
+
+fn devices(mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+    let found = shunt.wire.Shelf.devices()?
+    let count: u64 = 0
+    for d in found {
+        if count >= shunt.wire.ANSWER_LINES_MAX - 1 { break }
+        let line = shunt.wire.DeviceLine { line: "device", name: d.name.clone(), platform: d.platform.clone(), seen: if d.seen_ms > 0 { shunt.wire.time_text(d.seen_ms) } else { "" }, this_one: d.this_one }
+        answer_line(mut out, std.json.encode(line))
+        count += 1
+    }
+    answer_line(mut out, std.json.encode(shunt.wire.EndLine { line: "end", count }))
+}
+
+fn status(mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+    let s = shunt.wire.Shelf.status()?
+    let mirrors: Vec<shunt.wire.MirrorLine> = []
+    for m in s.mirrors {
+        mirrors.push(shunt.wire.MirrorLine { folder: m.folder.clone(), state: m.state.clone(), waiting_bytes: m.waiting_bytes, note: m.note.clone() })
+    }
+    let line = shunt.wire.StatusLine {
+        line: "status",
+        version: shunt.VERSION.clone(),
+        contract: shunt.CONTRACT,
+        clips: s.clips,
+        bytes: s.bytes,
+        pinned: s.pinned,
+        hidden: s.hidden,
+        agent_bytes: s.agent_bytes,
+        oldest: if s.oldest_ms > 0 { shunt.wire.time_text(s.oldest_ms) } else { "" },
+        mirrors,
+        relay: s.relay.clone(),
+    }
+    answer_line(mut out, std.json.encode(line))
+}
+
+fn open_window(id: str, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+    let opened = try shunt.wire.Shelf.open_window(id)
+    if opened is .Err(e) {
+        if !(e is .Hidden | .Missing { .. }) { fail e.clone() }
+    }
+    say_done(mut out)
+}
+
+fn add(args: shunt.wire.Args, move data: Vec<u8>, mut seen: Vec<u64>, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf, std.sys.Clock } fails { shunt.Trouble } {
+    if data.is_empty() || shunt.wire.chars_of(args.title) > shunt.wire.TITLE_CHARS_MAX || args.from.len() > shunt.wire.NAME_CHARS_MAX || args.to.len() > shunt.wire.NAME_CHARS_MAX || args.file.len() > shunt.wire.NAME_CHARS_MAX * 4 {
+        fault(mut out, shunt.wire.error_line("usage", "nothing to add, or a value is too long"))
+        return
+    }
+    let now = std.sys.Clock.now()
+    seen.retain { at => std.u64.saturating_sub(now, at) < RATE_WINDOW_NS }
+    let wait: u64 = if seen.len() < RATE_MAX {
+        seen.push(now)
+        0
+    } else {
+        (RATE_WINDOW_NS - (now - seen[0])) / 1_000_000_000 + 1
+    }
+    if wait > 0 {
+        let line = shunt.wire.ErrorLine { line: "error", code: "rate", message: "too many clips, wait $wait seconds", wait }
+        fault(mut out, line)
+        return
+    }
+    let entry = shunt.wire.Entry { data: move data, title: args.title.clone(), from: args.from.clone(), file_name: args.file.clone(), copy: args.copy, to: args.to.clone() }
+    let id = shunt.wire.Shelf.add(move entry)?
+    answer_line(mut out, std.json.encode(shunt.wire.AddedLine { line: "added", id }))
+}
+
+fn perform(request: shunt.wire.Request, move data: Vec<u8>, mut seen: Vec<u64>, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf, std.sys.Clock } fails { shunt.Trouble } {
+    let args = request.args
+    if args.id.len() > shunt.wire.ID_BYTES_MAX {
+        fault(mut out, shunt.wire.error_line("usage", "the id is too long"))
+        return
+    }
+    match request.verb {
+        "version" => {
+            let line = shunt.wire.VersionLine { app: "shunt", version: shunt.VERSION.clone(), contract: shunt.CONTRACT, running: true }
+            answer_line(mut out, std.json.encode(line))
+        }
+        "list" => list_rows(args, "", mut out)?
+        "find" => list_rows(args, args.text, mut out)?
+        "show" => show(args, mut out)?
+        "bundle" => bundle(args, mut out)?
+        "add" => add(args, move data, mut seen, mut out)?
+        "copy" => {
+            let .Some(id) = known_id(args.id, mut out)? else { return }
+            shunt.wire.Shelf.copy(id)?
+            say_done(mut out)
+        }
+        "open" => open_window(args.id, mut out)?
+        "devices" => devices(mut out)?
+        "status" => status(mut out)?
+        "quit" => {
+            shunt.wire.Shelf.quit()?
+            say_done(mut out)
+        }
+        verb => {
+            if shunt.wire.absent(verb) {
+                fault(mut out, shunt.wire.error_line("only-user", "only you can do this, in the Shunt window"))
+            } else {
+                fault(mut out, shunt.wire.error_line("usage", "no such request"))
+            }
+        }
+    }
+}
+
+fn own_peer(fd: std.os.Fd) -> bool needs { std.sys.Unix } {
+    let peer = try std.sys.Unix.peer(fd)
+    let .Ok(who) = peer else { return false }
+    peer_allowed(who.uid(), std.os.current_euid())
+}
+
+linear struct Caller {
+    fd: std.os.Fd
+    pending: std.bytes.Bytes
+    out: std.bytes.Bytes
+    sent: u64
+    answering: bool
+    request: Option<shunt.wire.Request>
+    quiet_until: u64
+    until: u64
+    waiting: Option<shunt.wire.Args>
+}
+
+fn begin_answer(mut c: Caller) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    c.answering = true
+    c.pending = std.bytes.Bytes.new()
+    c.quiet_until = std.u64.saturating_add(now, IDLE_NS)
+    c.until = std.u64.saturating_add(now, ANSWER_NS)
+}
+
+fn settle(mut c: Caller, request: shunt.wire.Request, move data: Vec<u8>, mut seen: Vec<u64>) needs { shunt.wire.Shelf, std.sys.Clock } {
+    let done = try perform(request, move data, mut seen, mut c.out)
+    if done is .Err(t) {
+        c.out.clear()
+        fault(mut c.out, shunt.wire.trouble_line(t))
+    }
+    begin_answer(mut c)
+}
+
+fn refuse(mut c: Caller, code: str, message: str) needs { std.sys.Clock } {
+    fault(mut c.out, shunt.wire.error_line(code, message))
+    begin_answer(mut c)
+}
+
+fn give_job(mut c: Caller, job: Option<shunt.wire.JobLine>) needs { std.sys.Clock } {
+    if job is .Some(line) {
+        answer_line(mut c.out, std.json.encode(line))
+    } else {
+        answer_line(mut c.out, std.json.encode(shunt.wire.DoneLine { line: "none" }))
+    }
+    begin_answer(mut c)
+}
+
+fn greet(mut c: Caller, args: shunt.wire.Args, mut parked: u64) needs { Browsers, std.sys.Clock } {
+    if !visit_allowed(args) {
+        refuse(mut c, "usage", "the request cannot be read")
+        return
+    }
+    let wait = std.num.min(args.wait, BROWSER_WAIT_MAX_S)
+    if wait > 0 && parked >= BROWSERS_WAITING_MAX {
+        refuse(mut c, "busy", "too many browsers are waiting")
+        return
+    }
+    let job = Browsers.visit(args)
+    if job is .Some(_) || wait == 0 {
+        give_job(mut c, job)
+        return
+    }
+    parked += 1
+    c.pending = std.bytes.Bytes.new()
+    c.until = std.u64.saturating_add(std.sys.Clock.now(), wait * 1_000_000_000)
+    c.waiting = .Some(args.clone())
+}
+
+fn attend_waiting(mut c: Caller) -> bool needs { Browsers, std.sys.Net, std.sys.Clock } {
+    let got = try std.sys.Net.recv_upto(c.fd, mut c.pending, CHUNK)
+    match got {
+        .Ok(_) => return false
+        .Err(e) => { if !(e.kind is .WouldBlock) { return false } }
+    }
+    let held = std.mem.replace(mut c.waiting, .None)
+    let .Some(args) = move held else { return false }
+    let job = Browsers.visit(args)
+    if job is .Some(_) || std.sys.Clock.now() >= c.until {
+        give_job(mut c, job)
+    } else {
+        c.waiting = .Some(move args)
+    }
+    true
+}
+
+fn digest(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) needs { shunt.wire.Shelf, Browsers, std.sys.Clock } {
+    if c.request is .None {
+        let at = std.bytes.find_byte(c.pending.view_of(), 0, c.pending.len(), '\n')
+        if at >= shunt.wire.REQUEST_LINE_MAX {
+            refuse(mut c, "too-large", "the request line is too long")
+            return
+        }
+        if at >= c.pending.len() { return }
+        let decoded: Result<shunt.wire.Request, std.json.Bad> = try std.json.decode_bytes<shunt.wire.Request>(c.pending.view_range(0, at))
+        c.pending.consume(at + 1)
+        let .Ok(request) = move decoded else {
+            refuse(mut c, "usage", "the request cannot be read")
+            return
+        }
+        if request.contract != shunt.CONTRACT {
+            refuse(mut c, "contract", "this contract number is not served")
+            return
+        }
+        if request.args.bytes > shunt.CLIP_MAX_BYTES {
+            refuse(mut c, "too-large", "the content is too large")
+            return
+        }
+        c.request = .Some(move request)
+    }
+    let held = std.mem.replace(mut c.request, .None)
+    let .Some(request) = move held else { return }
+    let wanted: u64 = if request.verb == "add" { request.args.bytes } else { 0 }
+    if c.pending.len() < wanted {
+        c.request = .Some(move request)
+        return
+    }
+    let data: Vec<u8> = Vec.with_capacity<u8>(wanted)
+    for b in c.pending.view_range(0, wanted) { data.push(b) }
+    if request.verb == "chats" {
+        greet(mut c, request.args, mut parked)
+        return
+    }
+    settle(mut c, request, move data, mut seen)
+}
+
+fn hear(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) -> bool needs { shunt.wire.Shelf, Browsers, std.sys.Net, std.sys.Clock } {
+    let got = try std.sys.Net.recv_upto(c.fd, mut c.pending, CHUNK)
+    match got {
+        .Ok(n) => {
+            if n == 0 { return false }
+            c.quiet_until = std.u64.saturating_add(std.sys.Clock.now(), IDLE_NS)
+            digest(mut c, mut seen, mut parked)
+            true
+        }
+        .Err(e) => e.kind is .WouldBlock
+    }
+}
+
+fn tell(mut c: Caller) -> bool needs { std.sys.Net, std.sys.Clock } {
+    while c.sent < c.out.len() {
+        let sent = try std.sys.Net.send_from(c.fd, c.out, c.sent)
+        match sent {
+            .Ok(n) => {
+                if n == 0 { break }
+                c.sent += n
+                c.quiet_until = std.u64.saturating_add(std.sys.Clock.now(), IDLE_NS)
+            }
+            .Err(e) => return e.kind is .WouldBlock
+        }
+    }
+    c.sent < c.out.len()
+}
+
+fn step(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) -> bool needs { shunt.wire.Shelf, Browsers, std.sys.Net, std.sys.Clock } {
+    if c.waiting is .Some(_) {
+        if !attend_waiting(mut c) { return false }
+        if c.waiting is .Some(_) { return true }
+    }
+    if !c.answering {
+        if !hear(mut c, mut seen, mut parked) { return false }
+        if c.waiting is .Some(_) { return true }
+        if !c.answering {
+            let now = std.sys.Clock.now()
+            if now < c.quiet_until && now < c.until { return true }
+            refuse(mut c, "timeout", "the request came too slowly")
+        }
+    }
+    if !tell(mut c) { return false }
+    let now = std.sys.Clock.now()
+    now < c.quiet_until && now < c.until
+}
+
+fn leave(move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, pending: _, out: _, sent: _, answering: _, request: _, quiet_until: _, until: _, waiting: _ } = c
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn tick_of(callers: Vec<Caller>, lively_until: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let tick = QUIET_NS
+    for c in callers {
+        if c.waiting is .None {
+            tick = std.num.min(tick, WAIT_NS)
+        } else {
+            tick = std.num.min(tick, if now < lively_until { BROWSER_TICK_NS } else { std.num.max(std.u64.saturating_sub(c.until, now), 1_000_000) })
+        }
+    }
+    tick
+}
+
+fn watch(listener: std.os.Fd, callers: Vec<Caller>, room: bool, tick: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    if room {
+        std.sys.Poll.register(mut poller, listener.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    }
+    let slot: u64 = 2
+    for c in callers {
+        let interest = if c.answering { std.sys.Interest.of(.Writable) } else { std.sys.Interest.of(.Readable) }
+        std.sys.Poll.register(mut poller, c.fd.borrow().raw_fd(), std.sys.Token { raw: slot }, interest)?
+        slot += 1
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poller, mut events, .Some(tick))?
+}
+
+fn doze(listener: std.os.Fd, callers: Vec<Caller>, room: bool, tick: u64) needs { std.sys.Poll, std.sys.Clock } {
+    let watched = try watch(listener, callers, room, tick)
+    if watched is .Err(_) { std.sys.Clock.sleep(std.time.nanos(FAULT_PAUSE_NS)) }
+}
+
+fn admit(listener: std.os.Fd, mut callers: Vec<Caller>, mut lively_until: u64) needs { std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    while callers.len() < CONNECTIONS_MAX {
+        let accepted = try std.sys.Unix.accept(listener)
+        match move accepted {
+            .Ok(fd) => {
+                let set = try std.sys.Net.set_nonblocking(fd, true)
+                if !(set is .Ok(_)) || !own_peer(fd) {
+                    std.sys.Net.close_quiet(move fd)
+                } else {
+                    let now = std.sys.Clock.now()
+                    lively_until = std.u64.saturating_add(now, LIVELY_NS)
+                    callers.push_linear(Caller {
+                        fd: move fd,
+                        pending: std.bytes.Bytes.new(),
+                        out: std.bytes.Bytes.new(),
+                        sent: 0,
+                        answering: false,
+                        request: .None,
+                        quiet_until: std.u64.saturating_add(now, IDLE_NS),
+                        until: std.u64.saturating_add(now, REQUEST_NS),
+                        waiting: .None,
+                    })
+                }
+            }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { std.sys.Clock.sleep(std.time.nanos(FAULT_PAUSE_NS)) }
+                break
+            }
+        }
+    }
+}
+
+fn attend(listener: std.os.Fd, stop: () -> bool) needs { shunt.wire.Shelf, Browsers, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let callers = Vec.new_linear<Caller>()
+    let seen: Vec<u64> = []
+    let closing: u64 = 0
+    let lively_until: u64 = 0
+    loop {
+        if closing == 0 && stop() { closing = std.u64.saturating_add(std.sys.Clock.now(), CLOSING_NS) }
+        if closing > 0 && (callers.is_empty() || std.sys.Clock.now() >= closing) { break }
+        doze(listener, callers, closing == 0 && callers.len() < CONNECTIONS_MAX, tick_of(callers, lively_until))
+        if closing == 0 { admit(listener, mut callers, mut lively_until) }
+        let kept = Vec.new_linear<Caller>()
+        let parked: u64 = 0
+        for c in callers { if c.waiting is .Some(_) { parked += 1 } }
+        for c in move callers {
+            let caller = c
+            if step(mut caller, mut seen, mut parked) && !(closing > 0 && !caller.answering) {
+                kept.push_linear(move caller)
+            } else {
+                leave(move caller)
+            }
+        }
+        callers = move kept
+    }
+    for c in move callers {
+        leave(move c)
+    }
+}
+
+pub fn knock(folder: str) needs { std.sys.Unix, std.sys.Net } {
+    if (try std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}")) is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
+}
+
+pub fn serve(folder: str, stop: () -> bool) needs { shunt.wire.Shelf, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { shunt.Trouble } {
+    provide { Browsers.None } {
+        serve_browsers(folder) { stop() }?
+    }
+}
+
+pub fn serve_browsers(folder: str, stop: () -> bool) needs { shunt.wire.Shelf, Browsers, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { shunt.Trouble } {
+    private_folder(folder)?
+    let held = std.sys.Fs.try_lock_path("$folder/door.lock") catch { _ => fail broken("the door lock cannot be opened") }
+    let .Some(lock) = move held else { fail refused("the door is already served") }
+    defer std.sys.Fs.Lock.release(move lock)
+    let path = "$folder/${shunt.wire.SOCKET_NAME}"
+    clear_dead(path)?
+    let listener = std.sys.Unix.listen_with_mode(path, BACKLOG, SOCKET_MODE) catch { _ => fail broken("the socket cannot be opened") }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.set_nonblocking(listener, true) catch { _ => fail broken("the socket cannot be set up") }
+    attend(listener) { stop() }
+    std.sys.Fs.remove(path) catch { _ => fail broken("the socket cannot be removed") }
+}

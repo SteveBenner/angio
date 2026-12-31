@@ -1,0 +1,174 @@
+namespace shunt_relay
+
+pub const VERSION: str = "0.2.0"
+pub const DEFAULT_CAP: u64 = 8_589_934_592
+pub const WORKERS: u64 = 128
+pub const CONNECTIONS: u64 = 256
+pub const BODY_MAX: u64 = POST_BYTES_MAX
+
+struct Options {
+    folder: str
+    port: u16
+    cap: u64
+}
+
+fn usage() -> str {
+    "usage: shunt-relay serve --folder DIR --port N [--cap BYTES|NK|NM|NG]"
+}
+
+fn parse_size(text: str) -> Option<u64> {
+    if text.is_empty() || text.len() > 16 { return .None }
+    let last = text.byte(text.len() - 1)
+    let unit: u64 = if last == 75 { 1024 } else if last == 77 { 1_048_576 } else if last == 71 { 1_073_741_824 } else { 1 }
+    let digits = if unit == 1 { text[0..text.len()].clone() } else { text[0..text.len() - 1].clone() }
+    let n = try { std.num.parse_u64(digits)? } catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if n > 1_000_000_000 { return .None }
+    .Some(n * unit)
+}
+
+fn parse_options() -> Option<Options> needs { std.sys.Env } {
+    let command = std.sys.Env.arg(0) ?? ""
+    if command != "serve" { return .None }
+    let folder = ""
+    let port: Option<u16> = .None
+    let cap: u64 = DEFAULT_CAP
+    let at: u64 = 1
+    while at < 9 {
+        let .Some(name) = std.sys.Env.arg(at) else { break }
+        let .Some(value) = std.sys.Env.arg(at + 1) else { return .None }
+        if name == "--folder" {
+            folder = value.clone()
+        } else if name == "--port" {
+            let n = try { std.num.parse_u64(value)? } catch {
+                std.Malformed { .. } => return .None
+                std.Overflow { .. } => return .None
+            }
+            if n > 65535 { return .None }
+            port = .Some(n.to_u16())
+        } else if name == "--cap" {
+            let .Some(n) = parse_size(value) else { return .None }
+            cap = n
+        } else {
+            return .None
+        }
+        at += 2
+    }
+    if std.sys.Env.arg(at) is .Some(_) || folder.is_empty() { return .None }
+    let .Some(chosen) = port else { return .None }
+    .Some(Options { folder, port: chosen, cap })
+}
+
+fn serve(options: Options) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, RelayCrypto } fails { std.sys.IoError, http.WorkerLimitExceeded, Refusal } {
+    let folder = options.folder.clone()
+    prepare_folder(folder)?
+    let held = std.sys.Fs.try_lock_path("$folder/lock")?
+    let .Some(lock) = move held else {
+        std.sys.Stdio.eprintln("shunt-relay: another relay holds this folder")
+        return 1
+    }
+    defer std.sys.Fs.Lock.release(move lock)
+    inspect_folder(folder)?
+    prepare_parts(folder)?
+    let shelf = std.sync.Shared.new_mutex<Shelf>(Shelf.load(folder, options.cap, std.sys.Clock.wall().ns)?)
+    defer std.sync.Shared.release_mutex<Shelf>(move shelf)
+    let last = shelf.with_mutex({ mut s => s.last })
+    check_state(folder, last)?
+    let gate = std.sync.Shared.new_mutex<Gate>(Gate.load(folder)?)
+    defer std.sync.Shared.release_mutex<Gate>(move gate)
+    clear_temporary(folder)?
+    gate.with_mutex({ mut g => g.last = last })
+    if gate.with_mutex({ mut g => !g.vault.is_empty() }) {
+        save_state(folder, last, gate.with_mutex({ mut g => g.ids("") }))?
+    }
+    announce_setup(folder, gate)?
+    let chimes = new_chimes()
+    defer drop_chimes(move chimes)
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers: WORKERS, offload: http.OffloadOptions { max_in_flight: 512 } })?
+    defer pool.release()
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    provide { http.SseHub.None, http.PipeLane.None, http.Ticker.None } {
+        let (server, handle) = http.BoundServer.bind(http.ServerConfig {
+            port: options.port,
+            config: http.Config { max_body: BODY_MAX, max_head: 8192, max_headers: 40, idle_ms: 60000, read_progress_ms: 10000, write_ms: 30000 },
+            max_conns: CONNECTIONS,
+            drain_ms: 2000,
+        })?
+        defer handle.release()
+        std.sys.Stdio.write_out(std.bytes.of_str("listening on 127.0.0.1:${handle.port()}\n").view_of()) ?? ()
+        let watched = handle.share()
+        defer watched.release()
+        provide { Work(folder, chimes, gate, shelf, watched) } {
+            scope {
+                let runner = fork {
+                    let lane = pool.share()
+                    defer lane.release()
+                    lane.run()
+                }
+                provide { Front(gate), http.WorkerLane.FromPool(pool) } {
+                    run_server(move server, signals)
+                }
+                handle.shutdown()
+                pool.close()
+                runner.join_ok()
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("shunt-relay: stopped")
+    0
+}
+
+fn run_server(move server: http.BoundServer, signals: std.sys.SignalWatcher) needs { RelayCrypto, http.Exchange, http.Ticker, http.SseHub, http.WorkerLane, http.PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Stdio } {
+    try {
+        server.run_on_signals(signals)?
+    } catch {
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("shunt-relay: the server failed: $kind")
+        _ => std.sys.Stdio.eprintln("shunt-relay: two routes collide")
+    }
+}
+
+const HEAP_WARM: u64 = 262_144
+const GLIBC_MMAP_THRESHOLD: i32 = -3
+const MAPPED_FROM: i32 = 131_072
+
+pub shareable extern service RelayHeap {
+    fn mallopt(parameter: i32, value: i32) -> i32 = "mallopt"
+}
+
+fn give_large_blocks_back() -> bool needs { RelayHeap } {
+    let warm = Vec.filled<u8>(HEAP_WARM, 0)
+    warm.len() == HEAP_WARM && RelayHeap.mallopt(GLIBC_MMAP_THRESHOLD, MAPPED_FROM) == 1
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, RelayCrypto, RelayHeap } {
+        if !give_large_blocks_back() {
+            std.sys.Stdio.eprintln("shunt-relay: the memory setting was refused, so memory use can grow large")
+        }
+        match parse_options() {
+            .None => {
+                std.sys.Stdio.eprintln(usage())
+                2
+            },
+            .Some(options) => try {
+                serve(options)?
+            } catch {
+                std.sys.IoError { kind, path } => {
+                    std.sys.Stdio.eprintln("shunt-relay: $kind at $path")
+                    1
+                },
+                http.WorkerLimitExceeded { .. } => {
+                    std.sys.Stdio.eprintln("shunt-relay: the system gives too few threads")
+                    1
+                },
+                Refusal { why, .. } => {
+                    std.sys.Stdio.eprintln("shunt-relay: $why")
+                    1
+                },
+            },
+        }
+    }
+}

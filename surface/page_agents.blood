@@ -1,0 +1,104 @@
+namespace shunt.window
+
+priv const AGENTS_REASONS: u64 = 8
+priv const AGENTS_IGNORED: u64 = 8
+pub const AGENTS_DIALOG_WIDE: f32 = 480.0
+pub const AGENTS_DIALOG_TALL: f32 = 284.0
+
+pub fn agents_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
+    let .Some(facts) = s.facts else { return }
+    out.push(.Agents)
+    out.push(.Ignore)
+    for i in 0..std.num.min(facts.settings.ignored_apps.len(), AGENTS_IGNORED) { out.push(.Unignore { at: i }) }
+}
+
+priv fn agents_reason(rule: str) -> str {
+    if rule.is_empty() || rule == "user" { return "Marked by you" }
+    if rule == "bundle.part" { return "A bundle with a hidden clip in it" }
+    let words = shunt.rule_words(rule)
+    if words.is_empty() { rule.clone() } else { words }
+}
+
+pub fn agents_offer_top(s: SettingsState) -> f32 {
+    let many = if s.facts is .Some(facts) { facts.reasons.len() } else { 0u64 }
+    let lines = if many == 0u64 { 1u64 } else { std.num.min(many, AGENTS_REASONS) }
+    142.0 + 24.0 * lines.to_f32() + 52.0
+}
+
+pub fn draw_agents(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
+    ctl_title(k, mut v, "Agents and privacy")
+    let .Some(facts) = s.facts else { return }
+    let on = facts.settings.agents_see_all
+    let description = if on { "Agents can read every clip, passwords too." } else { "Off. Agents get only clips that are clear." }
+    let y = ctl_row(k, mut v, 56.0, "Agents may see everything", description, 560.0)
+    if on { ctl_fill(k, mut v, 0.0, 107.0, 672.0, 1.0, k.danger, 0.0) }
+    ctl_switch(s, k, mut v, .Agents, "Agents may see everything", on, 636.0, 72.0, false, k.canvas)
+    let marked: u64 = 0
+    for reason in facts.reasons { marked += reason.clips }
+    let hidden = if on { marked } else { facts.usage.hidden }
+    let heading = if on { "Sensitive clips, now open to agents" } else { "Hidden from agents" }
+    y = ctl_group(k, mut v, y - 4.0, heading) - 6.0
+    ctl_text(k, mut v, settings_clips(hidden), .Name, k.text_quiet, 300.0, y - 21.0, 372.0, .Right)
+    if facts.reasons.is_empty() {
+        ctl_text(k, mut v, "No sensitive clips yet.", .Meta, k.text_quiet, 0.0, y + 4.0, 672.0, .Left)
+        y += 24.0
+    }
+    let many = facts.reasons.len()
+    let shown = if many > AGENTS_REASONS { AGENTS_REASONS - 1u64 } else { many }
+    for i in 0..shown {
+        ctl_text(k, mut v, agents_reason(facts.reasons[i].rule), .Body, k.text, 0.0, y + 2.0, 560.0, .Left)
+        ctl_text(k, mut v, settings_number(facts.reasons[i].clips), .Body, k.text_quiet, 560.0, y + 2.0, 112.0, .Right)
+        y += 24.0
+    }
+    if many > shown {
+        ctl_text(k, mut v, "And ${many - shown} more reasons", .Meta, k.text_quiet, 0.0, y + 4.0, 300.0, .Left)
+        y += 24.0
+    }
+    y = ctl_group(k, mut v, y - 4.0, "Ignored apps") - 6.0
+    ctl_text(k, mut v, "Shunt saves nothing that is copied in these apps.", .Meta, k.text_quiet, 0.0, y, 520.0, .Left)
+    ctl_drop(s, k, mut v, .Ignore, "Add an app", 532.0, y - 14.0, 140.0, k.canvas)
+    y += 24.0
+    let apps = std.num.min(facts.settings.ignored_apps.len(), AGENTS_IGNORED)
+    if apps == 0u64 { ctl_text(k, mut v, "None", .Body, k.text_quiet, 0.0, y + 4.0, 300.0, .Left) }
+    for i in 0..apps {
+        let x = if i % 2u64 == 0u64 { 0.0f32 } else { 344.0f32 }
+        let top = y + 52.0 * (i / 2u64).to_f32()
+        ctl_text(k, mut v, facts.settings.ignored_apps[i], .Body, k.text, x, top + 16.0, 240.0, .Left)
+        let _ = ctl_button_right(s, k, mut v, .Unignore { at: i }, "Remove", x + 328.0, top + 12.0, .Quiet, false, k.canvas)
+        ctl_fill(k, mut v, x, top + 51.0, 328.0, 1.0, ctl_line(k), 0.0)
+    }
+    if facts.settings.ignored_apps.len() > apps {
+        ctl_text(k, mut v, "And ${facts.settings.ignored_apps.len() - apps} more", .Meta, k.text_quiet, 0.0, y + 52.0 * 4.0 + 4.0, 300.0, .Left)
+    }
+    if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 0.0, 648.0, 672.0, .Left) }
+}
+
+pub fn draw_agent_dialog(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, wide: f32, tall: f32) {
+    let hidden = if s.facts is .Some(facts) { facts.usage.hidden } else { 0u64 }
+    let scrim = ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, if k.dark { 0.6 } else { 0.35 })) }
+    ctl_place(k, mut v, "scrim", 0.0, 0.0, wide, tall, scrim) { mut v =>
+        view_keys(s, mut v)
+        let box = ui.Style {
+            radius: k.u(12.0)
+            bg: .Some(k.popover)
+            border_w: k.u(1.0)
+            border: .Some(k.control_edge)
+            shadow_blur: k.u(32.0)
+            shadow_dy: k.u(12.0)
+            shadow_alpha: if k.dark { 0.45 } else { 0.18 }
+        }
+        ctl_place(k, mut v, "dialog", (wide - AGENTS_DIALOG_WIDE) / 2.0, (tall - AGENTS_DIALOG_TALL) / 2.0, AGENTS_DIALOG_WIDE, AGENTS_DIALOG_TALL, box) { mut v =>
+            ctl_icon(k, mut v, "warn", .Warn, 24.0, 26.0, 20.0, k.danger)
+            ctl_text(k, mut v, "Agents could read your passwords", .Title, k.text, 52.0, 22.0, 408.0, .Left)
+            let clips = if hidden == 1u64 { "1 sensitive clip, such as a password, a key, or a card number" } else { "${settings_number(hidden)} sensitive clips, such as passwords, keys, and card numbers" }
+            let _ = ctl_lines(k, mut v, "Shunt is hiding $clips. If you go on, every coding agent and every program that uses the shunt command can read them and send them to its provider. Clips from the past are included.", .Body, k.text, 24.0, 62.0, 432.0, 5u64)
+            ctl_button(s, k, mut v, .DialogKeep, "Keep them hidden", 24.0, 160.0, 432.0, .Primary, false, k.popover)
+            let running = s.hold.held() && s.hold_act == .DialogHold
+            let part: f32 = if s.hold_act == .DialogHold { s.hold.part(s.now_ns) } else { 1.0 }
+            let face = HoldFace { look: .Fill, part: part, left_ms: s.hold.left_ms(s.now_ns), running: running, label: "Hold to let agents read everything", ready: true }
+            hold_button(s, k, mut v, .DialogHold, face, 24.0, 200.0, 432.0)
+            let under = if running { hold_seconds(s.hold.left_ms(s.now_ns)) } else { "Hold for 3 seconds" }
+            ctl_text(k, mut v, under, .Meta, k.text_quiet, 24.0, 246.0, 432.0, .Center)
+        }
+    }
+}

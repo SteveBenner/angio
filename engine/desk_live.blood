@@ -1,0 +1,507 @@
+namespace shunt.engine
+
+const LOOK_TEXT_MAX: u64 = 65_536
+const PUT_WAIT_MS: u64 = 2_000
+const SECRET_MS: i64 = 60_000
+const DAY_MS: i64 = 86_400_000
+const PARTS_SHOWN_MAX: u64 = 1_000
+const NAME_MAX: u64 = 128
+
+fn facts_of(c: Core) -> shunt.desk.Facts needs { std.sys.Clock } {
+    let serial = c.serial.load(.Acquire)
+    let at_ms = now_ms()
+    let now_ns = std.sys.Clock.now()
+    c.state.with { s =>
+        let reasons: Vec<shunt.desk.Reason> = []
+        for r in s.reasons { reasons.push(shunt.desk.Reason { rule: r.rule.clone(), clips: r.clips }) }
+        let until: Option<i64> = .None
+        if s.paused_until_ms is .Some(end) { if at_ms < end { until = .Some(end) } }
+        shunt.desk.Facts {
+            usage: s.usage.clone(),
+            settings: s.settings.clone(),
+            devices: s.devices.clone(),
+            mirrors: s.mirrors.clone(),
+            chats: s.visitors.shown(now_ns),
+            reasons,
+            apps_seen: s.apps.clone(),
+            folders: s.folders.clone(),
+            paused_until_ms: until,
+            can_paste: s.can_paste,
+            can_read_images: s.can_read,
+            reader: s.reader.clone(),
+            last_target: s.last_target.clone(),
+            first_start: s.first_start,
+            serial,
+            trouble: s.trouble.clone(),
+            joined: s.joined.clone(),
+            relay: s.relay.clone(),
+        }
+    }
+}
+
+fn look_held(shop: Shop, id: str) -> shunt.desk.Look needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    let slot = shop.stores[0].slot_for(id, .User)?
+    let clip = shop.stores[0].clip(id, .User)?
+    let held = shop.stores[0].marks_at(slot)
+    let marks = shunt.Marks {
+        used: shop.stores[0].stamp_of_used(slot),
+        pinned: shop.stores[0].heads[slot].pinned,
+        title: held.title.clone(),
+        folder: held.folder.clone(),
+        image_text: held.image_text.clone(),
+    }
+    let text: Option<str> = .None
+    let cut = false
+    if clip.kind != .Image && clip.kind != .Bundle {
+        let data = shop.stores[0].plain_text(slot)?
+        if data.len() > 0 {
+            let to = std.num.min(data.len(), LOOK_TEXT_MAX)
+            cut = to < data.len()
+            text = .Some(std.text.from_utf8_lossy(data.view_of()[0..to]))
+        }
+    }
+    let parts: Vec<shunt.Row> = []
+    for part in clip.parts {
+        if parts.len() >= PARTS_SHOWN_MAX { break }
+        if !shop.stores[0].slots.contains(part) { continue }
+        let inner = shop.stores[0].clip(part, .User)?
+        parts.push(row_of(shop, inner))
+    }
+    shunt.desk.Look { clip, marks, text, cut, parts }
+}
+
+fn slots_to_prune(shop: Shop, how: shunt.desk.Prune, at_ms: i64) -> Vec<shunt.prune.Item> {
+    let out: Vec<shunt.prune.Item> = []
+    if shop.stores.is_empty() { return out }
+    let items = shop.stores[0].items()
+    match how {
+        .OlderThan { days } => {
+            let before = at_ms - days.to_u64().to_i64() * DAY_MS
+            for it in items { if !it.kept && it.used_ms < before { out.push(it) } }
+        }
+        .LargerThan { bytes } => {
+            for it in items { if !it.kept && it.bytes > bytes { out.push(it) } }
+        }
+        .Images => {
+            for it in items { if !it.kept && it.kind == .Image { out.push(it) } }
+        }
+        .ToCap { bytes } => {
+            let total: u64 = 0
+            for it in items { total += it.bytes }
+            let open: Vec<shunt.prune.Item> = []
+            for it in items { if !it.kept { open.push(it) } }
+            open.sort_by_key() { it => it.used_ms }
+            for it in open {
+                if total <= bytes { break }
+                total -= it.bytes
+                out.push(it)
+            }
+        }
+    }
+    out
+}
+
+fn sum_of(items: Vec<shunt.prune.Item>) -> shunt.desk.Freed {
+    let bytes: u64 = 0
+    for it in items { bytes += it.bytes }
+    shunt.desk.Freed { clips: items.len(), bytes }
+}
+
+fn would_free_of(c: Core, how: shunt.desk.Prune) -> shunt.desk.Freed needs { std.sys.Clock } {
+    let at_ms = now_ms()
+    c.shop.with { shop => sum_of(slots_to_prune(shop, how, at_ms)) }
+}
+
+fn ordered_held(shop: Shop, order: shunt.DeleteOrder) -> shunt.desk.Freed {
+    let clips: u64 = 0
+    let bytes: u64 = 0
+    if shop.stores.is_empty() { return shunt.desk.Freed { clips, bytes } }
+    let named: Set<str> = Set.new()
+    for id in order.ids { let _ = named.insert(id.clone()) }
+    let spared: Set<str> = Set.new()
+    for id in order.except { let _ = spared.insert(id.clone()) }
+    for it in shop.stores[0].items() {
+        let id = shop.stores[0].ids[it.slot].clone()
+        let hit = named.contains(id)
+        if order.whole_range && !spared.contains(id) && (order.with_kept || !it.kept) {
+            let at = shop.stores[0].heads[it.slot].made_ms
+            if at >= order.from_ms && at <= order.to_ms { hit = true }
+        }
+        if hit {
+            clips += 1
+            bytes += it.bytes
+        }
+    }
+    shunt.desk.Freed { clips, bytes }
+}
+
+fn would_delete_of(c: Core, order: shunt.DeleteOrder) -> shunt.desk.Freed {
+    c.shop.with { shop => ordered_held(shop, order) }
+}
+
+fn delete_held(mut shop: Shop, order: shunt.DeleteOrder, only_here: bool, at_ms: i64) -> shunt.desk.Freed needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    let gone = shop.stores[0].delete(order, only_here, at_ms)?
+    shunt.desk.Freed { clips: gone.clips, bytes: gone.bytes }
+}
+
+fn delete_clips(c: Core, order: shunt.DeleteOrder, only_here: bool) -> shunt.desk.Said needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let at_ms = now_ms()
+    let freed = c.shop.with { mut shop => delete_held(mut shop, order, only_here, at_ms)? }
+    c.changed()
+    .Freed { freed }
+}
+
+fn prune_held(shop: Shop, how: shunt.desk.Prune, at_ms: i64) -> Vec<str> {
+    let ids: Vec<str> = []
+    for it in slots_to_prune(shop, how, at_ms) { ids.push(shop.stores[0].ids[it.slot].clone()) }
+    ids
+}
+
+fn change_held(mut shop: Shop, act: shunt.Act, id: str, text: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].change(act, id, text, at_ms)?
+}
+
+fn change_clip(c: Core, act: shunt.Act, id: str, text: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let at_ms = now_ms()
+    c.shop.with { mut shop => change_held(mut shop, act, id, text, at_ms)? }
+    c.changed()
+}
+
+fn snippet_held(mut shop: Shop, title: str, folder: str, text: str, verdict: shunt.Verdict, replaces: Option<str>, at_ms: i64) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].snippet(title, folder, text, verdict, replaces, at_ms)?
+}
+
+fn make_snippet(c: Core, replaces: Option<str>, title: str, folder: str, text: str) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    if text.is_empty() { fail .Missing { what: "text" } }
+    let matter = shunt.Matter {
+        text: "$text\n$title\n$folder",
+        app: "",
+        link: "",
+        names: [],
+        secret_hint: false,
+        kind: .Snippet,
+        image_text: .None,
+        whole: true,
+    }
+    let verdict = shunt.judge(matter) { false }
+    let at_ms = now_ms()
+    let id = c.shop.with { mut shop => snippet_held(mut shop, title, folder, text, verdict, replaces, at_ms)? }
+    c.saw_verdict(id, verdict)
+    judge_again(c, id)
+    c.changed()
+    id
+}
+
+fn bundle_new(mut shop: Shop, ids: Vec<str>, at_ms: i64) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].bundle(ids, "Bundle of ${ids.len()} clips", at_ms)?
+}
+
+fn make_bundle(c: Core, ids: Vec<str>) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let at_ms = now_ms()
+    let id = c.shop.with { mut shop => bundle_new(mut shop, ids, at_ms)? }
+    judge_one(c, id)?
+    c.changed()
+    id
+}
+
+fn settings_held(mut shop: Shop, next: shunt.Settings, evict: bool) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].save_settings(next)?
+    if evict { let _over = shop.stores[0].hold_cap(std.u32.MAX)? }
+}
+
+fn keep_settings(c: Core, next: shunt.Settings, evict: bool) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    c.shop.with { mut shop => settings_held(mut shop, next, evict)? }
+    c.state.with { mut s => s.settings = next.clone() }
+    c.changed()
+}
+
+fn mirror_ready(shop: Shop, place: shunt.MirrorPlace) needs { std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].setup_mirror(place)?
+}
+
+fn add_mirror(c: Core, folder: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if folder.is_empty() { fail .Missing { what: "folder" } }
+    let next = c.settings()
+    if next.mirrors.len() >= shunt.MIRRORS_MAX { fail .Refused { why: "at most three mirrors" } }
+    for m in next.mirrors { if m.folder == folder { fail .Refused { why: "this folder is a mirror already" } } }
+    let data = try { std.sys.Random.bytes(8)? } catch {
+        std.os.Errno { .. } => fail .Broken { why: "no random bytes from the system" }
+    }
+    let place = shunt.MirrorPlace { id: std.enc.hex_str(data.view_of()), folder: folder.clone() }
+    c.shop.with { shop => mirror_ready(shop, place)? }
+    next.mirrors.push(place)
+    keep_settings(c, next, false)?
+}
+
+fn drop_mirror(c: Core, id: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let next = c.settings()
+    let kept: Vec<shunt.MirrorPlace> = []
+    for m in next.mirrors { if m.id != id { kept.push(m.clone()) } }
+    if kept.len() == next.mirrors.len() { fail .Missing { what: "mirror" } }
+    next.mirrors = kept
+    keep_settings(c, next, false)?
+    c.state.with { mut s =>
+        let held: Vec<shunt.MirrorReport> = []
+        for r in s.mirrors { if r.place.id != id { held.push(r.clone()) } }
+        s.mirrors = held
+    }
+}
+
+fn unread_images(shop: Shop) -> Vec<str> {
+    let ids: Vec<str> = []
+    if shop.stores.is_empty() { return ids }
+    for slot in 0..shop.stores[0].heads.len() {
+        let h = shop.stores[0].heads[slot]
+        if h.gone || shunt.store.kind_of(h.kind) != .Image { continue }
+        if shop.stores[0].marks_at(slot).image_text is .None { ids.push(shop.stores[0].ids[slot].clone()) }
+    }
+    ids
+}
+
+fn set_target(c: Core, target: str) {
+    c.state.with { mut s => s.last_target = target.clone() }
+    c.touched()
+}
+
+fn wait_for_board(digest: str) needs { shunt.Board, std.sys.Clock } fails { shunt.Trouble } {
+    let until = now_ms() + PUT_WAIT_MS.to_i64()
+    loop {
+        let seen = try shunt.Board.read_now()
+        if seen is .Ok(capture) { if digest_of(capture.payloads) == digest { return } }
+        if now_ms() >= until { fail .TimedOut { what: "the clipboard" } }
+        pause_ms(10)
+    }
+}
+
+fn holds_text(payloads: [shunt.Payload]) -> bool {
+    for one in payloads { if one.mime.starts_with("text/plain") { return true } }
+    false
+}
+
+fn paste_payloads(c: Core, move payloads: Vec<shunt.Payload>) needs { shunt.Board, shunt.Hands, std.sys.Clock } fails { shunt.Trouble } {
+    let digest = digest_of(payloads)
+    let text = holds_text(payloads.view_of())
+    put_board(c, move payloads)?
+    wait_for_board(digest)?
+    let pasted = try shunt.Hands.paste(text)
+    if pasted is .Err(_) { fail .Refused { why: "The clip was only copied. Press ${shunt.window.paste_keys(c.setup.platform)}" } }
+}
+
+fn paste_clip(c: Core, id: str, plain: bool) needs { shunt.Board, shunt.Hands, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let payloads = c.shop.with { shop => payloads_held(shop, id, .User, plain)? }
+    paste_payloads(c, move payloads)?
+    count_use(c, id)?
+    set_target(c, "paste")
+}
+
+fn set_paused(c: Core, until: Option<i64>) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    c.state.with { mut s => s.paused_until_ms = until }
+    c.touched()
+    let next = c.settings()
+    next.paused_until_ms = until
+    keep_settings(c, next, false)?
+}
+
+fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt.Board, shunt.Hands, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    match w {
+        .Paste { id, plain } => paste_clip(c, id, plain)?
+        .Copy { id } => copy_clip(c, id, .User)?
+        .Pin { id, on } => change_clip(c, if on { .Pin } else { .Unpin }, id, "")?
+        .Title { id, text } => {
+            change_clip(c, .Title, id, text)?
+            judge_one(c, id)?
+        }
+        .Mark { id, sensitive } => {
+            change_clip(c, .Judge, id, if sensitive { "sensitive" } else { "clear" })?
+            c.saw_verdict(id, shunt.Verdict { standing: if sensitive { .Sensitive } else { .Clear }, rule: "user", rules_version: shunt.RULES_VERSION, by_user: true })
+        }
+        .DeleteClips { ids, only_here } => return delete_clips(c, shunt.DeleteOrder { ids: ids.clone() }, only_here)?
+        .SendTo { ids, device } => {
+            Sync.send_to(ids.clone(), device)?
+            set_target(c, "device:$device")
+        }
+        .ToChat { ids, chat } => send_to_chat(c, ids, chat)?
+        .Bundle { ids } => {
+            let id = make_bundle(c, ids)?
+            set_target(c, "bundle")
+            return .Clip { id }
+        }
+        .Snippet { id, title, folder, text } => return .Clip { id: make_snippet(c, id.clone(), title, folder, text)? }
+        .Pause { minutes } => {
+            let until = if minutes is .Some(m) { now_ms() + m.to_u64().to_i64() * 60_000 } else { std.i64.MAX }
+            set_paused(c, .Some(until))?
+        }
+        .Resume => set_paused(c, .None)?
+        .Cap { bytes } => {
+            let next = c.settings()
+            next.cap_bytes = bytes
+            keep_settings(c, next, true)?
+        }
+        .PruneNow { how } => {
+            let at_ms = now_ms()
+            let ids = c.shop.with { shop => prune_held(shop, how, at_ms) }
+            if ids.is_empty() { return .Freed { freed: shunt.desk.Freed { clips: 0, bytes: 0 } } }
+            return delete_clips(c, shunt.DeleteOrder { ids }, true)?
+        }
+        .DeleteRange { order, only_here } => return delete_clips(c, order.clone(), only_here)?
+        .AddMirror { folder } => add_mirror(c, folder)?
+        .DropMirror { id } => drop_mirror(c, id)?
+        .IgnoreApp { app, on } => {
+            if app.is_empty() { fail .Missing { what: "app" } }
+            let next = c.settings()
+            let kept: Vec<str> = []
+            for held in next.ignored_apps { if held != app { kept.push(held.clone()) } }
+            if on { kept.push(app.clone()) }
+            next.ignored_apps = kept
+            keep_settings(c, next, false)?
+        }
+        .AgentsSeeAll { on } => {
+            let next = c.settings()
+            next.agents_see_all = on
+            keep_settings(c, next, false)?
+            note(c, "agent access", if on { "everything" } else { "clear clips only" })
+        }
+        .Shortcut { keys } => {
+            if keys.len() > NAME_MAX { fail .Refused { why: "a shortcut has at most 128 characters" } }
+            let next = c.settings()
+            next.shortcut = keys.clone()
+            keep_settings(c, next, false)?
+        }
+        .Theme { name } => {
+            if name.is_empty() || name.len() > NAME_MAX { fail .Refused { why: "not the name of a theme" } }
+            let next = c.settings()
+            next.theme = name.clone()
+            keep_settings(c, next, false)?
+        }
+        .Scale { value } => {
+            if !(value >= 0.5 && value <= 3.0) { fail .Refused { why: "the size is 50 to 300 percent" } }
+            let next = c.settings()
+            next.scale = value
+            keep_settings(c, next, false)?
+        }
+        .StartAtLogin { on } => {
+            shunt.Hands.start_at_login(on)?
+            let next = c.settings()
+            next.start_at_login = on
+            keep_settings(c, next, false)?
+        }
+        .ReadImages { on } => {
+            let next = c.settings()
+            next.read_images = on
+            keep_settings(c, next, false)?
+            if on {
+                for id in (c.shop.with { shop => unread_images(shop) }) { let _queued = c.images.send(id.clone()) }
+            }
+        }
+        .ReaderAsked => {
+            let next = c.settings()
+            next.reader_asked = true
+            keep_settings(c, next, false)?
+        }
+        .LookForReader => look_for_reader(c)
+        .InstallReader => {
+            let start = c.state.with { mut s =>
+                let due = !s.can_read && s.reader.can_install && s.reader.step != .Installing
+                if due {
+                    s.reader.step = .Installing
+                    s.reader.why = ""
+                }
+                due
+            }
+            if start {
+                c.touched()
+                look_for_reader(c)
+            }
+        }
+        .DeviceName { name } => {
+            if name.is_empty() || name.len() > NAME_MAX { fail .Refused { why: "a device name is 1 to 128 characters" } }
+            let next = c.settings()
+            next.device_name = name.clone()
+            keep_settings(c, next, false)?
+        }
+        .ConnectRelay { address, code } => Sync.connect(address, code)?
+        .Join { line } => {
+            let joined = Sync.join(line)?
+            c.state.with { mut s => s.joined = .Some(joined.clone()) }
+            c.changed()
+        }
+        .Restore { folder, code } => vault_restore(c, folder, code)?
+        .AskPaste => c.say(.AskPaste)
+        .OpenGuide => c.say(.OpenGuide)
+        .SaveRecovery { folder } => save_code(c, folder)?
+        .CopySecret { text } => {
+            if text.is_empty() { fail .Missing { what: "text" } }
+            let payloads: Vec<shunt.Payload> = [shunt.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) }]
+            let digest = digest_of(payloads)
+            let until = now_ms() + SECRET_MS
+            c.state.with { mut s => s.secret = .Some((digest.clone(), until)) }
+            put_board(c, move payloads)?
+        }
+        .LeaveRelay => Sync.leave()?
+        .DropDevice { id } => {
+            let also = Sync.drop_device(id)?
+            c.changed()
+            return .Removed { also }
+        }
+        .StartedOnce => mark_started(c)?
+    }
+    .Done
+}
+
+fn wished(core: std.sync.Shared<Core>, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt.Board, shunt.Hands, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let done: Result<shunt.desk.Said, shunt.Trouble> = std.sync.Shared.with(core) { c => try wish_done(c, w) }
+    done?
+}
+
+fn looked(core: std.sync.Shared<Core>, id: str) -> shunt.desk.Look needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let done: Result<shunt.desk.Look, shunt.Trouble> = std.sync.Shared.with(core) { c => c.shop.with { shop => try look_held(shop, id) } }
+    done?
+}
+
+fn pictured(core: std.sync.Shared<Core>, id: str, side: u32) -> shunt.desk.Picture needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let done: Result<shunt.desk.Picture, shunt.Trouble> = std.sync.Shared.with(core) { c => try picture_of(c, id, side) }
+    done?
+}
+
+pub layer shunt.desk.Desk.Live(move core: std.sync.Shared<Core>): shunt.desk.Desk needs { Sync, shunt.Board, shunt.Hands, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    defer drop_core(move core)
+
+    fn facts() -> shunt.desk.Facts {
+        std.sync.Shared.with(core) { c => facts_of(c) }
+    }
+    fn page(ask: shunt.Ask) -> shunt.Page {
+        std.sync.Shared.with(core) { c => page_of(c, ask, .User) }
+    }
+    fn look(id: str) -> shunt.desk.Look fails { shunt.Trouble } {
+        looked(core, id)?
+    }
+    fn picture(id: str, side: u32) -> shunt.desk.Picture fails { shunt.Trouble } {
+        pictured(core, id, side)?
+    }
+    fn would_free(how: shunt.desk.Prune) -> shunt.desk.Freed {
+        std.sync.Shared.with(core) { c => would_free_of(c, how) }
+    }
+    fn would_delete(order: shunt.DeleteOrder) -> shunt.desk.Freed {
+        std.sync.Shared.with(core) { c => would_delete_of(c, order) }
+    }
+    fn pick_folder(title: str) -> Option<str> fails { shunt.Trouble } {
+        shunt.Hands.pick_folder(title)?
+    }
+    fn pairing_code() -> str fails { shunt.Trouble } {
+        Sync.pairing_code()?
+    }
+    fn recovery_code() -> str fails { shunt.Trouble } {
+        recovery_code_now()?
+    }
+    fn wish(move w: shunt.desk.Wish) -> shunt.desk.Said fails { shunt.Trouble } {
+        let held = w
+        wished(core, held)?
+    }
+}

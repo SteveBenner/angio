@@ -1,0 +1,114 @@
+namespace shunt.notice
+
+const APP_NAME: str = "Shunt"
+const APP_ID: str = "io.github.SteveBenner.Shunt"
+const SERVICE: str = "org.freedesktop.Notifications"
+const SERVICE_PATH: str = "/org/freedesktop/Notifications"
+const WAIT_NS: u64 = 3_000_000_000
+const KINDS_MAX: u64 = 16
+const TITLE_MAX_BYTES: u64 = 200
+const BODY_MAX_BYTES: u64 = 1_000
+const EXPIRE_DEFAULT: i32 = -1
+
+pub shareable service Notices {
+    fn show(kind: str, title: str, body: str) -> u32 fails { shunt.Trouble }
+}
+
+pub linear struct Board {
+    address: str
+    bus: Option<blib_linux_desk.dbus.Bus>
+    ids: Map<str, u32>
+}
+
+pub fn Board.new(env: std.sys.EnvMap) -> Board {
+    Board { address: shunt.linux.bus_address(env), bus: .None, ids: Map.new() }
+}
+
+fn shut(move bus: blib_linux_desk.dbus.Bus) needs { std.sys.Net } { bus.close() }
+
+fn clipped(value: str, most: u64) -> str {
+    let out = ""
+    for ch in value.chars() {
+        if out.len + 4 > most { break }
+        out.push(std.text.from_scalar(ch))
+    }
+    out
+}
+
+fn escaped(value: str) -> str { value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+fn text(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.text(value) }
+
+fn send(mut bus: blib_linux_desk.dbus.Bus, replaces: u32, title: str, body: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let _ = bus.pending()?
+    let hints = blib_linux_desk.dbus.dict([blib_linux_desk.dbus.entry("desktop-entry", text(APP_ID))])
+    let message = blib_linux_desk.dbus.method(destination: SERVICE, path: SERVICE_PATH, interface: SERVICE, member: "Notify")
+        .with(text(APP_NAME))
+        .with(blib_linux_desk.dbus.Value.Uint32(replaces))
+        .with(text(APP_ID))
+        .with(text(clipped(title, TITLE_MAX_BYTES)))
+        .with(text(escaped(clipped(body, BODY_MAX_BYTES))))
+        .with(blib_linux_desk.dbus.Value.Array { of: "s", items: [] })
+        .with(hints)
+        .with(blib_linux_desk.dbus.Value.Int32(EXPIRE_DEFAULT))
+    let reply = bus.invoke(message, WAIT_NS)?
+    reply.arg(0).as_number().to_u32()
+}
+
+fn connected(move held: Option<blib_linux_desk.dbus.Bus>, address: str) -> blib_linux_desk.dbus.Bus needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    match move held {
+        .Some(bus) => move bus
+        .None => {
+            let dialed = try blib_linux_desk.dbus.connect(address, WAIT_NS)
+            match move dialed {
+                .Ok(bus) => move bus
+                .Err(e) => fail shunt.linux.from_desk(e)
+            }
+        }
+    }
+}
+
+pub fn Board.show(mut b: Board, kind: str, title: str, body: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let held = std.mem.replace(mut b.bus, .None)
+    let bus = connected(move held, b.address)?
+    let replaces = b.ids.get(kind) ?? 0u32
+    let sent: Result<u32, blib_linux_desk.Trouble> = try send(mut bus, replaces, title, body)
+    match sent {
+        .Ok(id) => {
+            let empty = std.mem.replace(mut b.bus, .Some(move bus))
+            if move empty is .Some(old) { shut(move old) }
+            if b.ids.len() >= KINDS_MAX && replaces == 0 { b.ids.clear() }
+            b.ids.insert(kind.clone(), id)
+            id
+        }
+        .Err(e) => {
+            shut(move bus)
+            fail shunt.linux.from_desk(e)
+        }
+    }
+}
+
+pub fn Board.end(move b: Board) needs { std.sys.Net } {
+    let Board { bus, .. } = move b
+    if move bus is .Some(open) { shut(move open) }
+}
+
+fn opened(env: std.sys.EnvMap) -> std.sync.Mutex<Board> { std.sync.Mutex.new(Board.new(env)) }
+
+fn closed(move held: std.sync.Mutex<Board>) needs { std.sys.Net } {
+    let board = std.sync.Mutex.into_inner(move held)
+    board.end()
+}
+
+pub layer Notices.Desktop(move env: std.sys.EnvMap): Notices needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let held: std.sync.Mutex<Board> = opened(env)
+    defer closed(move held)
+
+    fn show(kind: str, title: str, body: str) -> u32 fails { shunt.Trouble } {
+        let done: Result<u32, shunt.Trouble> = held.with { mut b => try b.show(kind, title, body) }
+        match done {
+            .Ok(id) => id
+            .Err(e) => fail e.clone()
+        }
+    }
+}

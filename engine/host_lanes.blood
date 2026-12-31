@@ -1,0 +1,161 @@
+namespace shunt.host
+
+const GUIDE_NAME: str = "relay.md"
+const NAME_MAX: u64 = 128
+
+fn is_page(job: Job) -> Option<Win> {
+    if job is .Errand { win, errand } { if errand is .Page { .. } { return .Some(win) } }
+    .None
+}
+
+fn newest_only(move jobs: Vec<Job>) -> Vec<Job> {
+    let last_panel: u64 = 0
+    let last_settings: u64 = 0
+    for at in 0..jobs.len() {
+        match is_page(jobs[at]) {
+            .Some(.Panel) => last_panel = at
+            .Some(.Settings) => last_settings = at
+            .None => {}
+        }
+    }
+    let out: Vec<Job> = []
+    let at: u64 = 0
+    for job in move jobs {
+        let kept = match is_page(job) {
+            .Some(.Panel) => at == last_panel
+            .Some(.Settings) => at == last_settings
+            .None => true
+        }
+        if kept { out.push(move job) }
+        at += 1
+    }
+    out
+}
+
+fn guide_paths(program: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if (try program.rfind("/")) is .Ok(cut) {
+        let folder = program[0..cut].clone()
+        out.push("$folder/../share/doc/shunt/$GUIDE_NAME")
+        out.push("$folder/../Resources/$GUIDE_NAME")
+    }
+    out
+}
+
+fn open_guide() needs { Front, std.sys.Fs, std.sys.Process } fails { shunt.Trouble } {
+    let program = std.sys.Process.self_path() catch { _ => fail shunt.Trouble.Broken { why: "the program's own path is unknown" } }
+    for path in guide_paths(program) {
+        if (try std.sys.Fs.stat(path)) is .Ok(_) {
+            Front.open_file(path)?
+            return
+        }
+    }
+    fail shunt.Trouble.Missing { what: "the guide. It is relay/README.md in the source of Shunt" }
+}
+
+fn after_consent(core: std.sync.Shared<shunt.engine.Core>) needs { shunt.Hands } {
+    let can = shunt.Hands.can_paste()
+    std.sync.Shared.with(core) { c =>
+        c.state.with { mut s => s.can_paste = can }
+        c.touched()
+    }
+}
+
+fn show_notice(kind: str, title: str, body: str) -> bool needs { shunt.notice.Notices } {
+    let shown: Result<u32, shunt.Trouble> = try shunt.notice.Notices.show(kind, title, body)
+    shown is .Ok(_)
+}
+
+fn answered(move errand: shunt.window.Errand) -> shunt.window.Answer needs { Front, shunt.desk.Desk } {
+    if errand is .Wish { tag, wish: .Shortcut { keys } } {
+        if Front.holder(keys) is .Some(name) { return .Wished { tag, said: .Err(.Refused { why: "This key combination is already mapped to $name" }) } }
+    }
+    shunt.window.run_errand(move errand)
+}
+
+fn do_job(mail: Mail, core: std.sync.Shared<shunt.engine.Core>, move job: Job) needs { Front, shunt.desk.Desk, shunt.Hands, shunt.hands.Consent, shunt.notice.Notices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    match move job {
+        .Errand { win, errand } => mail.put(.Answer { win, answer: answered(move errand) })
+        .Quiet { wish } => {
+            let done: Result<shunt.desk.Said, shunt.Trouble> = try shunt.desk.Desk.wish(move wish)
+            if done is .Err(e) { std.sync.Shared.with(core) { c => shunt.engine.note(c, "not done", shunt.engine.trouble_name(e)) } }
+        }
+        .Consent => {
+            let asked: Result<(), shunt.Trouble> = try shunt.hands.Consent.ask_to_paste()
+            std.sync.Shared.with(core) { c => shunt.engine.note(c, "asked to paste", if asked is .Err(e) { shunt.engine.trouble_name(e) } else { "allowed" }) }
+            after_consent(core)
+        }
+        .Notice { kind, title, body } => {
+            if !show_notice(kind, title, body) { std.sync.Shared.with(core) { c => shunt.engine.note(c, "notice not shown", kind) } }
+        }
+        .Name => {
+            let name = Front.own_name()
+            if !name.is_empty() && name.len() <= NAME_MAX { let _ = mail.hand(.Quiet { wish: .DeviceName { name } }) }
+        }
+        .Guide => {
+            let opened: Result<(), shunt.Trouble> = try open_guide()
+            if opened is .Err(e) { let _ = show_notice("guide", "Shunt", shunt.window.settings_trouble_words(e)) }
+        }
+    }
+}
+
+fn job_lane(mail: Mail, core: std.sync.Shared<shunt.engine.Core>, jobs: std.sync.Channel<Job>) needs { Front, shunt.desk.Desk, shunt.Hands, shunt.hands.Consent, shunt.notice.Notices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    loop {
+        let first = try jobs.recv()
+        let .Ok(job) = move first else { return }
+        let waiting: Vec<Job> = [move job]
+        let _ = jobs.drain(mut waiting)
+        for one in move newest_only(move waiting) {
+            if mail.is_closing() { return }
+            let _ = mail.working.fetch_add(1, .AcqRel)
+            do_job(mail, core, move one)
+            let _ = mail.working.fetch_sub(1, .AcqRel)
+        }
+    }
+}
+
+fn pulse_lane(mail: Mail, core: std.sync.Shared<shunt.engine.Core>) needs { std.sys.Clock, std.sys.Net } {
+    let seen: u64 = 0
+    while !mail.is_closing() {
+        if shunt.engine.next_word(core) is .Some(word) {
+            mail.put(.Word { word })
+            continue
+        }
+        let serial = std.sync.Shared.with(core) { c => c.serial.load(.Acquire) }
+        if serial == seen {
+            std.sync.Shared.with(core) { c => c.bells.pulse.rest(shunt.engine.LONG_NS) }
+            continue
+        }
+        let pulse = std.sync.Shared.with(core) { c => pulse_of(c) }
+        seen = pulse.serial
+        mail.put(.Pulse { pulse: move pulse })
+    }
+}
+
+fn heard(mail: Mail, signal: Signal) -> bool needs { std.sys.Net } {
+    if mail.is_closing() { return false }
+    if signal != .Nothing { mail.put(.Heard { signal: signal.clone() }) }
+    true
+}
+
+fn front_done(mail: Mail) { let _ = mail.fronts.fetch_sub(1, .AcqRel) }
+
+fn tray_lane(mail: Mail) needs { Front, std.sys.Net } {
+    Front.keep_tray({ signal => heard(mail, signal) })
+    front_done(mail)
+}
+
+fn keys_lane(mail: Mail) needs { Front, std.sys.Net } {
+    Front.keep_keys({ signal => heard(mail, signal) })
+    front_done(mail)
+}
+
+fn ear_lane(mail: Mail) needs { Front, std.sys.Net } {
+    Front.keep_ear({ signal => heard(mail, signal) })
+    front_done(mail)
+}
+
+fn look_lane(mail: Mail) needs { Front, std.sys.Net } {
+    Front.keep_look({ signal => heard(mail, signal) })
+    front_done(mail)
+}

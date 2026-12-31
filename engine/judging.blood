@@ -1,0 +1,179 @@
+namespace shunt.engine
+
+const SLICE_MS: i64 = 100
+const WALK_SLOTS: u64 = 4_096
+const REST_MS: u64 = 10
+const EMPTY_MS: i64 = 1_000
+const HINT_RULE: str = "source.hint"
+
+struct Due {
+    matter: Option<shunt.Matter>
+    verdict: Option<shunt.Verdict>
+}
+
+fn matter_of(shop: Shop, id: str) -> Due needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    shop.ready()?
+    let slot = shop.stores[0].slot_for(id, .User)?
+    let raw = shop.stores[0].read_clip(slot)?
+    let marks = shop.stores[0].marks_at(slot)
+    let hint = raw.verdict.rule == HINT_RULE
+    if marks.verdict is .Some(held) {
+        if held.rule == HINT_RULE { hint = true }
+        if held.by_user && !shunt.merge.changed_since_judged(marks) {
+            return Due { matter: .None, verdict: .Some(held.clone()) }
+        }
+    }
+    let payloads: Vec<shunt.Payload> = []
+    let whole = true
+    for f in raw.formats {
+        if f.mime.starts_with("image/") {
+            payloads.push(shunt.Payload { mime: f.mime.clone(), data: [] })
+            continue
+        }
+        match try shop.stores[0].format_bytes(f) {
+            .Ok(data) => payloads.push(shunt.Payload { mime: f.mime.clone(), data })
+            .Err(_) => { whole = false }
+        }
+    }
+    let text = text_of_payloads(payloads)
+    if marks.title is .Some(title) {
+        text.push("\n")
+        text.push(title)
+    } else if !raw.title.is_empty() {
+        text.push("\n")
+        text.push(raw.title)
+    }
+    if marks.folder is .Some(folder) {
+        text.push("\n")
+        text.push(folder)
+    }
+    let kind = raw.kind
+    if kind != .Snippet && kind != .Bundle && kind != .Image { kind = kind_of_payloads(payloads) }
+    let matter = shunt.Matter {
+        text,
+        app: raw.source.app.clone(),
+        link: raw.source.link.clone(),
+        names: [],
+        secret_hint: hint,
+        kind,
+        image_text: marks.image_text.clone(),
+        whole,
+    }
+    Due { matter: .Some(matter), verdict: .None }
+}
+
+fn judge_held(mut shop: Shop, id: str, verdict: shunt.Verdict, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    shop.ready()?
+    shop.stores[0].judge(id, verdict, at_ms)?
+}
+
+pub fn judge_one(c: Core, id: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let due = c.shop.with { shop => matter_of(shop, id)? }
+    if due.verdict is .Some(held) {
+        c.saw_verdict(id, held)
+        return
+    }
+    let .Some(matter) = due.matter.clone() else { return }
+    let verdict = shunt.judge(matter) { false }
+    let at_ms = now_ms()
+    c.shop.with { mut shop => judge_held(mut shop, id, verdict, at_ms)? }
+    c.saw_verdict(id, verdict)
+    c.changed()
+}
+
+pub fn judge_again(c: Core, id: str) {
+    let _queued = c.judges.send(id.clone())
+}
+
+struct Walk {
+    next: u64
+    started: bool = false
+}
+
+struct Found {
+    judge: Vec<str>
+    read: Vec<str>
+    done: bool
+}
+
+fn walk_step(shop: Shop, mut walk: Walk, mut known: Vec<(str, shunt.Verdict)>, images: bool) -> Found needs { shunt.store.Cypher, std.sys.Fs } {
+    let found = Found { judge: [], read: [], done: false }
+    if shop.stores.is_empty() { return found }
+    if !walk.started {
+        walk.next = shop.stores[0].heads.len()
+        walk.started = true
+    }
+    if walk.next > shop.stores[0].heads.len() { walk.next = shop.stores[0].heads.len() }
+    let looked: u64 = 0
+    let opened: u64 = 0
+    while walk.next > 0 && looked < WALK_SLOTS && found.judge.len() < 16 && opened < 32 {
+        walk.next -= 1
+        looked += 1
+        let slot = walk.next
+        if shop.stores[0].heads[slot].gone { continue }
+        let marks = shop.stores[0].marks_at(slot)
+        let id = shop.stores[0].ids[slot].clone()
+        let kind = shunt.store.kind_of(shop.stores[0].heads[slot].kind)
+        let stale = shop.stores[0].heads[slot].rules != shunt.RULES_VERSION || shunt.merge.changed_since_judged(marks)
+        let unread_bundle = kind == .Bundle && shop.stores[0].heads[slot].standing == 2u8 && marks.verdict is .None
+        if stale || unread_bundle {
+            found.judge.push(id.clone())
+        }
+        if images && kind == .Image && marks.image_text is .None { found.read.push(id.clone()) }
+        if shop.stores[0].heads[slot].standing != 0u8 {
+            opened += 1
+            if (try shop.stores[0].read_clip(slot)) is .Ok(clip) {
+                known.push((id, shunt.store.effective(clip.verdict, marks)))
+            }
+        }
+    }
+    found.done = walk.next == 0
+    found
+}
+
+fn walked(c: Core, mut walk: Walk) -> bool needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let images = c.state.with { s => s.can_read && s.settings.read_images }
+    let known: Vec<(str, shunt.Verdict)> = []
+    let found = c.shop.with { shop => walk_step(shop, mut walk, mut known, images) }
+    for entry in known { c.saw_verdict(entry.0, entry.1) }
+    for id in found.read { let _queued = c.images.send(id.clone()) }
+    for id in found.judge { let _judged = try judge_one(c, id) }
+    if !known.is_empty() { c.touched() }
+    found.done
+}
+
+fn next_judged(c: Core, wait: bool) -> Option<str> {
+    if wait {
+        if (try c.judges.recv()) is .Ok(id) { return .Some(id) }
+    } else {
+        if c.judges.try_recv() is .Ok(id) { return .Some(id) }
+    }
+    .None
+}
+
+pub fn judging_lane(c: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let walk = Walk { next: 0 }
+    let done = false
+    while !c.is_closing() {
+        match next_judged(c, done) {
+            .Some(id) => {
+                match try judge_one(c, id) {
+                    .Ok(_) => {}
+                    .Err(e) => { if !(e is .Missing { .. }) { note(c, "clip not judged", trouble_name(e)) } }
+                }
+                continue
+            }
+            .None => {}
+        }
+        if done { continue }
+        if (c.shop.with { shop => shop.stores.is_empty() }) {
+            c.nap(EMPTY_MS)
+            continue
+        }
+        let until = now_ms() + SLICE_MS
+        while !done && !c.is_closing() && now_ms() < until {
+            done = walked(c, mut walk)
+        }
+        pause_ms(REST_MS)
+    }
+}

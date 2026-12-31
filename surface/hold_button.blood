@@ -1,0 +1,104 @@
+namespace shunt.window
+
+pub const HOLD_SLACK: f32 = 12.0
+priv const HOLD_STEPS: f32 = 6.0
+priv const HOLD_LAST_MS: u64 = 600
+
+pub const HOLD_POINTER: u64 = 0
+pub const HOLD_ENTER: u64 = 1
+pub const HOLD_SPACE: u64 = 2
+
+@derive(std.Eq, Copy, std.Show)
+pub enum HoldLook { Drain, Fill }
+
+pub struct HoldFace {
+    pub look: HoldLook
+    pub part: f32
+    pub left_ms: u64
+    pub running: bool
+    pub label: str
+    pub ready: bool
+}
+
+pub fn hold_shown(part: f32, reduced: bool) -> f32 {
+    if !reduced { return part }
+    std.f32.ceil(part * HOLD_STEPS - 0.0001) / HOLD_STEPS
+}
+
+pub fn hold_strength(left_ms: u64, running: bool) -> f32 {
+    if !running || left_ms >= HOLD_LAST_MS { return 0.22 }
+    0.22 + 0.18 * (HOLD_LAST_MS - left_ms).to_f32() / HOLD_LAST_MS.to_f32()
+}
+
+pub fn hold_colors(k: Kit, look: HoldLook, strength: f32) -> (ui.Color, ui.Color, ui.Color, ui.Color) {
+    let ground = k.control
+    let amount: f32 = if look == .Drain { strength } else { 0.40 }
+    let fill = ui.Color.over_srgb(ground, k.danger, amount)
+    (fill, ground, k.readable(k.danger, fill), k.readable(k.danger, ground))
+}
+
+pub fn hold_outside(x: f32, y: f32, w: f32, h: f32) -> f32 {
+    std.f32.max(std.f32.max(0.0 - x, x - w), std.f32.max(0.0 - y, y - h))
+}
+
+pub fn hold_seconds(left_ms: u64) -> str {
+    let tenths = (left_ms + 99u64) / 100u64
+    "${tenths / 10u64}.${tenths % 10u64} seconds left"
+}
+
+pub fn hold_button(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, face: HoldFace, x: f32, y: f32, w: f32) {
+    ctl_focus(s, k, mut v, act, x, y, w, 44.0, 6.0)
+    let at = ctl_rect(k, x, y, w, 44.0)
+    let part = hold_shown(face.part, s.reduced)
+    let (fill, ground, on_fill, on_ground) = hold_colors(k, face.look, hold_strength(face.left_ms, face.running))
+    let drain = face.look == .Drain
+    let amount: f32 = if drain { part } else { 1.0 - part }
+    let leads: f32 = if drain { -1.0 } else { 1.0 }
+    let moving = !s.reduced && amount > 0.0 && amount < 1.0
+    let faded = !face.ready && face.running == false
+    let shown_fill = if faded { ui.Color.over_srgb(ground, fill, 0.6) } else { fill }
+    let ink_fill = if faded { k.readable(k.text_quiet, shown_fill) } else { on_fill }
+    let ink_ground = if faded { k.readable(k.text_quiet, ground) } else { on_ground }
+    let slack = k.u(HOLD_SLACK)
+    let grabbed = face.running && s.hold_source == HOLD_POINTER
+    let spoken = if face.running { "${(face.left_ms + 999u64) / 1000u64}" } else { face.label.clone() }
+    k.placed(mut v, "say $act", ctl_rect(k, x, y, 1.0, 1.0), ui.Style {}, { mut _ => }) { mut v =>
+        v.describe_label(spoken)
+        v.describe_live_polite()
+    }
+    k.placed(mut v, "$act", at, ui.Style {}, { mut v =>
+        let inside = ui.Rect.new(0.0, 0.0, at.w, at.h)
+        level_draw(k, mut v, inside, amount, moving, shown_fill, ground, k.u(6.0), leads)
+        level_label(k, mut v, inside, amount, face.label, ink_fill, ink_ground, moving, leads)
+        if !drain {
+            k.place(mut v, "edge", inside, ui.Style { radius: k.u(6.0), border_w: k.u(1.0), border: .Some(if faded { k.control_edge } else { k.danger }) }) { mut _ => }
+        }
+    }) { mut v =>
+        v.describe_label("${face.label}. Hold for 3 seconds")
+        v.on_input_masked(ui.InputMask.pointer().union(ui.InputMask.keys()).union(ui.InputMask.focus_change())) { move event =>
+            match event.kind {
+                .Down => .Send(SettingsMsg.HoldDown { act: act, source: HOLD_POINTER }),
+                .Move => if grabbed && hold_outside(event.x, event.y, event.rect.w, event.rect.h) > slack {
+                    .Send(SettingsMsg.HoldOut)
+                } else {
+                    .Take
+                },
+                .Up { .. } => .Send(SettingsMsg.HoldUp { source: HOLD_POINTER }),
+                .Cancel | .Leave => .Send(SettingsMsg.HoldUp { source: HOLD_POINTER }),
+                .Key { key, repeat } => match key {
+                    .Enter => if repeat { .Take } else { .Send(SettingsMsg.HoldDown { act: act, source: HOLD_ENTER }) },
+                    .Space => if repeat { .Take } else { .Send(SettingsMsg.HoldDown { act: act, source: HOLD_SPACE }) },
+                    .Escape => if repeat { .Take } else { .Send(SettingsMsg.Escape) },
+                    _ => .Pass,
+                },
+                .KeyUp { key } => match key {
+                    .Enter => .Send(SettingsMsg.HoldUp { source: HOLD_ENTER }),
+                    .Space => .Send(SettingsMsg.HoldUp { source: HOLD_SPACE }),
+                    _ => .Pass,
+                },
+                .Blur => .Send(SettingsMsg.HoldBlur),
+                _ => .Pass,
+            }
+        }
+    }
+}

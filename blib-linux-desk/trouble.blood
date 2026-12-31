@@ -1,0 +1,10 @@
+namespace blib_linux_desk
+
+@derive(std.Eq, std.Show)
+pub enum Trouble {
+    Missing { what: str }
+    Refused { why: str }
+    Broken { why: str }
+    TimedOut { what: str }
+    Away { what: str }
+}

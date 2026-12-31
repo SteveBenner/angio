@@ -1,0 +1,57 @@
+namespace shunt.markdown_bundle
+
+fn longest_backticks(text: str) -> u64 {
+    let best: u64 = 0
+    let run: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '`' {
+            run += 1
+            best = std.num.max(best, run)
+        } else {
+            run = 0
+        }
+    }
+    best
+}
+
+fn fence_for(text: str) -> str {
+    let fence = "```"
+    let inside = longest_backticks(text)
+    while fence.len() <= inside { fence.push("`") }
+    fence
+}
+
+fn flat(text: str) -> str { shunt.wire.one_line(text, 2_048) }
+
+fn push_fact(mut out: str, name: str, value: str) {
+    if value.is_empty() { return }
+    out.push("- $name: ${flat(value)}\n")
+}
+
+pub fn render(bundle: shunt.wire.Bundle) -> str {
+    let head = if bundle.row.title.is_empty() { "Bundle" } else { flat(bundle.row.title) }
+    let out = "# $head\n"
+    let number: u64 = 0
+    for piece in bundle.pieces {
+        number += 1
+        let name = if piece.row.title.is_empty() { shunt.wire.kind_word(piece.row.kind) } else { flat(piece.row.title) }
+        out.push("\n## $number. $name\n\n")
+        push_fact(mut out, "App", piece.row.app)
+        push_fact(mut out, "Link", piece.row.link)
+        push_fact(mut out, "Device", piece.row.device)
+        push_fact(mut out, "Time", shunt.wire.time_text(piece.row.at_ms))
+        if piece.row.kind == .Image {
+            out.push("\nImage ${piece.row.id}, ${piece.row.width}x${piece.row.height}, ${piece.row.bytes} bytes\n")
+        } else {
+            let fence = fence_for(piece.text)
+            out.push("\n$fence\n")
+            out.push(piece.text)
+            if !piece.text.ends_with("\n") { out.push("\n") }
+            out.push("$fence\n")
+        }
+    }
+    if bundle.left_out > 0 {
+        out.push("\nHidden parts left out: ${bundle.left_out}\n")
+    }
+    out
+}

@@ -1,0 +1,584 @@
+namespace shunt
+
+pub const PAIR_LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+pub const PAIR_DIGITS: str = "23456789"
+pub const PAIR_SYMBOLS: u64 = 26
+pub const PAIR_SECRET_BYTES: u64 = 16
+pub const PAIR_MESSAGE_BYTES: u64 = 16_384
+pub const PAIR_EPOCHS_MAX: u64 = 256
+pub const PAIR_PEERS_MAX: u64 = 64
+pub const EPOCH_MESSAGE_BYTES: u64 = 104
+pub const PAIR_PINNED_MAX: u64 = 1024
+pub const PAIR_REMOVED_MAX: u64 = 256
+
+pub shareable extern service PairingCrypto {
+    fn keyed(mut hash: [u8], key: [u8], message: [u8]) = "crypto_blake2b_keyed"
+    fn lock(@ptr mut cipher: [u8], @ptr mut mac: [u8], @ptr key: [u8], @ptr nonce: [u8], ad: [u8], plain: [u8]) = "crypto_aead_lock"
+    fn unlock(@ptr mut plain: [u8], @ptr mac: [u8], @ptr key: [u8], @ptr nonce: [u8], ad: [u8], cipher: [u8]) -> i32 = "crypto_aead_unlock"
+    fn public_key(@ptr mut public: [u8], @ptr secret: [u8]) = "crypto_x25519_public_key"
+    fn exchange(@ptr mut shared: [u8], @ptr secret: [u8], @ptr public: [u8]) = "crypto_x25519"
+    fn wipe(mut data: [u8]) = "crypto_wipe"
+}
+
+pub struct PairKeys {
+    pub slot: str
+    pub answer_slot: str
+    pub key: Vec<u8>
+}
+
+@derive(std.Json)
+pub struct PairPeer {
+    pub id: str
+    pub public: str
+}
+
+@derive(std.Json)
+pub struct PairInvite {
+    pub relay: str
+    pub vault: str
+    pub token: str
+    pub device: str
+    pub inviter: str
+    pub inviter_device: str
+    pub first_epoch: u64
+    pub keys: Vec<str>
+    pub devices: Vec<PairPeer>
+    pub removed: Vec<str>
+}
+
+@derive(std.Json)
+pub struct PairAnswer {
+    pub device: str
+    pub name: str
+    pub platform: str
+    pub public: str
+}
+
+pub struct PairLine {
+    pub address: str
+    pub code: str
+}
+
+pub struct DeviceKeys {
+    pub secret: Vec<u8>
+    pub public: Vec<u8>
+}
+
+pub struct Pinned {
+    pub id: str
+    pub public: Vec<u8>
+    pub removed: bool = false
+}
+
+@derive(std.Json)
+pub struct Introduction {
+    pub sender: str
+    pub recipient: str
+    pub device: str
+    pub public: str
+    pub sealed: str
+}
+
+@derive(std.Json)
+pub struct EpochChange {
+    pub sender: str
+    pub recipient: str
+    pub epoch: u64
+    pub removed: Vec<str>
+    pub sealed: str
+}
+
+pub fn pair_symbol(at: u64) -> u8 {
+    if at < PAIR_LETTERS.len() { PAIR_LETTERS.byte(at) } else { PAIR_DIGITS.byte(at - PAIR_LETTERS.len()) }
+}
+
+priv fn pair_value(c: u8) -> Option<u8> {
+    for i in 0..32 {
+        if pair_symbol(i) == c { return .Some(i.to_u8()) }
+    }
+    .None
+}
+
+priv fn pair_times_alpha(x: u8) -> u8 {
+    let y: u64 = x.to_u64() * 2
+    let reduced = if y >= 32 { y ^ 37 } else { y }
+    reduced.to_u8()
+}
+
+priv fn pair_times(a: u8, b: u8) -> u8 {
+    let out: u8 = 0
+    let shifted = a
+    for bit in 0..5 {
+        if (b.to_u64() >> bit) & 1 == 1 { out = out ^ shifted }
+        shifted = pair_times_alpha(shifted)
+    }
+    out
+}
+
+priv fn pair_check(values: [u8]) -> u8 {
+    let sum: u8 = 0
+    let weight: u8 = 2
+    for v in values {
+        sum = sum ^ pair_times(v, weight)
+        weight = pair_times_alpha(weight)
+    }
+    sum
+}
+
+pub fn pair_code_from(secret: [u8]) -> str fails { Trouble } {
+    if secret.len() != PAIR_SECRET_BYTES { fail .Refused { why: "a pairing secret has 16 bytes" } }
+    let values: Vec<u8> = []
+    let held: u64 = 0
+    let bits: u64 = 0
+    for b in secret {
+        held = ((held << 8) | b.to_u64()) & 8191
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            values.push(((held >> bits) & 31).to_u8())
+        }
+    }
+    values.push(((held << (5 - bits)) & 31).to_u8())
+    let check = pair_check(values.view_of())
+    values.push(check)
+    let text = std.bytes.Bytes.new()
+    for i in 0..values.len() {
+        if i > 0 && i % 4 == 0 { text.push_str("-") }
+        text.push_byte(pair_symbol(values[i].to_u64()))
+    }
+    try { text.to_str()? } catch {
+        std.Malformed { .. } => fail .Broken { why: "the code could not be written" }
+    }
+}
+
+pub fn pair_code_new() -> str needs { std.sys.Random } fails { Trouble } {
+    let secret = pair_random(PAIR_SECRET_BYTES)?
+    pair_code_from(secret.view_of())?
+}
+
+pub fn pair_code_read(text: str) -> Vec<u8> fails { Trouble } {
+    if text.len() > 128 { fail .Refused { why: "the code is too long" } }
+    let values: Vec<u8> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 45 || c == 32 { continue }
+        match pair_value(std.text.ascii_upper(c)) {
+            .Some(v) => values.push(v),
+            .None => fail .Refused { why: "the code holds a character that no code has" },
+        }
+    }
+    if values.len() != PAIR_SYMBOLS + 1 { fail .Refused { why: "the code has 27 characters" } }
+    if pair_check(values[0..PAIR_SYMBOLS]) != values[PAIR_SYMBOLS] {
+        fail .Refused { why: "the code has a typing mistake" }
+    }
+    let out: Vec<u8> = []
+    let held: u64 = 0
+    let bits: u64 = 0
+    for i in 0..PAIR_SYMBOLS {
+        held = ((held << 5) | values[i].to_u64()) & 8191
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            out.push(((held >> bits) & 255).to_u8())
+        }
+    }
+    if held & ((1 << bits) - 1) != 0 { fail .Refused { why: "the code has a typing mistake" } }
+    out
+}
+
+pub fn pair_line(address: str, code: str) -> str {
+    "$address $code"
+}
+
+pub fn pair_line_split(text: str) -> PairLine fails { Trouble } {
+    let line = text.trim().clone()
+    if line.len() > 700 { fail .Refused { why: "the pairing line is too long" } }
+    if !line.contains("://") { return PairLine { address: "", code: line.clone() } }
+    let at = line.find(" ") ?? line.len()
+    if at == line.len() { fail .Refused { why: "the pairing line holds no code" } }
+    let address = line[0..at].clone()
+    let code = line[at + 1..line.len()].trim().clone()
+    if code.is_empty() || code.contains("://") { fail .Refused { why: "the pairing line holds no code" } }
+    PairLine { address, code }
+}
+
+priv fn pair_random(n: u64) -> Vec<u8> needs { std.sys.Random } fails { Trouble } {
+    try { std.sys.Random.bytes(n)? } catch {
+        std.os.Errno { .. } => fail .Broken { why: "no random bytes from the system" }
+    }
+}
+
+priv fn pair_derive(key: [u8], label: str, length: u64) -> Vec<u8> needs { PairingCrypto } {
+    let out = Vec.filled<u8>(length, 0)
+    let message = std.bytes.of_str(label)
+    PairingCrypto.keyed(mut out, key, message.view_of())
+    out
+}
+
+pub fn pair_forget(mut secret: Vec<u8>) needs { PairingCrypto } {
+    PairingCrypto.wipe(mut secret)
+}
+
+pub fn pair_keys(secret: [u8]) -> PairKeys needs { PairingCrypto } fails { Trouble } {
+    if secret.len() != PAIR_SECRET_BYTES { fail .Refused { why: "a pairing secret has 16 bytes" } }
+    let slot = pair_derive(secret, "shunt.pair.slot.v1", 16)
+    let answer = pair_derive(secret, "shunt.pair.answer.v1", 16)
+    let key = pair_derive(secret, "shunt.pair.key.v1", 32)
+    PairKeys { slot: std.enc.hex_str(slot.view_of()), answer_slot: std.enc.hex_str(answer.view_of()), key }
+}
+
+priv fn pair_lock(key: [u8], nonce: [u8], ad: [u8], plain: [u8]) -> Vec<u8> needs { PairingCrypto } fails { Trouble } {
+    if key.len() != 32 || nonce.len() != 24 || plain.len() == 0 { fail .Refused { why: "nothing to seal" } }
+    let cipher = Vec.filled<u8>(plain.len(), 0)
+    let mac = Vec.filled<u8>(16, 0)
+    PairingCrypto.lock(mut cipher, mut mac, key, nonce, ad, plain)
+    let out: Vec<u8> = []
+    out.push_bytes(nonce)
+    out.push_bytes(mac.view_of())
+    out.push_bytes(cipher.view_of())
+    out
+}
+
+priv fn pair_unlock(key: [u8], sealed: [u8], ad: [u8]) -> Vec<u8> needs { PairingCrypto } fails { Trouble } {
+    if key.len() != 32 || sealed.len() <= 40 { fail .Refused { why: "the sealed message is cut short" } }
+    let cipher = sealed[40..sealed.len()]
+    let plain = Vec.filled<u8>(cipher.len(), 0)
+    let status = PairingCrypto.unlock(mut plain, sealed[24..40], key, sealed[0..24], ad, cipher)
+    if status != 0 { fail .Refused { why: "the sealed message does not open with this code or key" } }
+    plain
+}
+
+priv fn pair_wrap(keys: PairKeys, ad: str, text: str) -> Vec<u8> needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    let nonce = pair_random(24)?
+    let bound = std.bytes.of_str(ad)
+    let plain = std.bytes.of_str(text)
+    let out = pair_lock(keys.key.view_of(), nonce.view_of(), bound.view_of(), plain.view_of())?
+    pair_forget(mut plain)
+    if out.len() > PAIR_MESSAGE_BYTES { fail .TooLarge { bytes: out.len() } }
+    out
+}
+
+priv fn pair_unwrap(keys: PairKeys, ad: str, sealed: [u8]) -> Vec<u8> needs { PairingCrypto } fails { Trouble } {
+    if sealed.len() > PAIR_MESSAGE_BYTES { fail .Refused { why: "the pairing message is too long" } }
+    let bound = std.bytes.of_str(ad)
+    pair_unlock(keys.key.view_of(), sealed, bound.view_of())?
+}
+
+pub fn pair_seal(invite: PairInvite, keys: PairKeys) -> Vec<u8> needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    if invite.keys.len() == 0 || invite.keys.len() > PAIR_EPOCHS_MAX || invite.devices.len() > PAIR_PEERS_MAX || invite.removed.len() > PAIR_REMOVED_MAX {
+        fail .Refused { why: "the pairing message holds too many keys or devices, or none" }
+    }
+    pair_wrap(keys, "shunt.pair.v1|${keys.slot}", std.json.encode(invite))?
+}
+
+pub fn pair_open(sealed: [u8], keys: PairKeys) -> PairInvite needs { PairingCrypto } fails { Trouble } {
+    let plain = pair_unwrap(keys, "shunt.pair.v1|${keys.slot}", sealed)?
+    let invite = try {
+        std.json.decode_bytes<PairInvite>(plain.view_of())?
+    } catch {
+        std.json.Bad { .. } => fail .Broken { why: "the pairing message is not readable" }
+    }
+    pair_forget(mut plain)
+    if invite.keys.len() == 0 || invite.keys.len() > PAIR_EPOCHS_MAX || invite.devices.len() > PAIR_PEERS_MAX || invite.removed.len() > PAIR_REMOVED_MAX {
+        fail .Broken { why: "the pairing message is not readable" }
+    }
+    invite
+}
+
+priv fn pair_answer_good(answer: PairAnswer) -> bool {
+    answer.device.len() == 16 && std.enc.is_lower_hex(answer.device)
+        && answer.public.len() == 64 && std.enc.is_lower_hex(answer.public)
+        && !answer.name.is_empty() && answer.name.len() <= 128
+        && !answer.platform.is_empty() && answer.platform.len() <= 32
+}
+
+pub fn pair_answer_seal(answer: PairAnswer, keys: PairKeys) -> Vec<u8> needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    if !pair_answer_good(answer) { fail .Refused { why: "the device id, name, platform, or key is not usable" } }
+    pair_wrap(keys, "shunt.pair.answer.v1|${keys.answer_slot}", std.json.encode(answer))?
+}
+
+pub fn pair_answer_open(sealed: [u8], keys: PairKeys) -> PairAnswer needs { PairingCrypto } fails { Trouble } {
+    let plain = pair_unwrap(keys, "shunt.pair.answer.v1|${keys.answer_slot}", sealed)?
+    let answer = try {
+        std.json.decode_bytes<PairAnswer>(plain.view_of())?
+    } catch {
+        std.json.Bad { .. } => fail .Broken { why: "the answer of the new device is not readable" }
+    }
+    if !pair_answer_good(answer) { fail .Broken { why: "the answer of the new device is not readable" } }
+    answer
+}
+
+pub fn device_keys() -> DeviceKeys needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    let secret = pair_random(32)?
+    let public = Vec.filled<u8>(32, 0)
+    PairingCrypto.public_key(mut public, secret.view_of())
+    DeviceKeys { secret, public }
+}
+
+priv fn pair_shared(own_secret: [u8], their_public: [u8]) -> Vec<u8> needs { PairingCrypto } fails { Trouble } {
+    let shared = Vec.filled<u8>(32, 0)
+    PairingCrypto.exchange(mut shared, own_secret, their_public)
+    let zero = Vec.filled<u8>(32, 0)
+    if std.crypto.ct_eq(shared.view_of(), zero.view_of()) { fail .Refused { why: "the device key is not usable" } }
+    shared
+}
+
+priv fn pair_message_key(fresh_shared: [u8], static_shared: [u8], fresh_public: [u8], sender_public: [u8], recipient_public: [u8], bound: [u8]) -> Vec<u8> needs { PairingCrypto } {
+    let both: Vec<u8> = []
+    both.push_bytes(fresh_shared)
+    both.push_bytes(static_shared)
+    let message = std.bytes.of_str("shunt.sealed.v1")
+    message.push_bytes(fresh_public)
+    message.push_bytes(sender_public)
+    message.push_bytes(recipient_public)
+    message.push_bytes(bound)
+    let key = Vec.filled<u8>(32, 0)
+    PairingCrypto.keyed(mut key, both.view_of(), message.view_of())
+    pair_forget(mut both)
+    key
+}
+
+priv fn pair_send(plain: [u8], bound: str, sender: DeviceKeys, recipient_public: [u8]) -> str needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    if plain.len() != 32 || recipient_public.len() != 32 || sender.secret.len() != 32 || sender.public.len() != 32 {
+        fail .Refused { why: "a key has 32 bytes" }
+    }
+    let fresh = device_keys()?
+    let nonce = pair_random(24)?
+    let fresh_shared = pair_shared(fresh.secret.view_of(), recipient_public)?
+    let static_shared = pair_shared(sender.secret.view_of(), recipient_public)?
+    let ad = std.bytes.of_str(bound)
+    let key = pair_message_key(fresh_shared.view_of(), static_shared.view_of(), fresh.public.view_of(), sender.public.view_of(), recipient_public, ad.view_of())
+    let sealed = pair_lock(key.view_of(), nonce.view_of(), ad.view_of(), plain)?
+    pair_forget(mut key)
+    pair_forget(mut fresh_shared)
+    pair_forget(mut static_shared)
+    pair_forget(mut fresh.secret)
+    let out: Vec<u8> = []
+    out.push_bytes(fresh.public.view_of())
+    out.push_bytes(sealed.view_of())
+    std.enc.hex_str(out.view_of())
+}
+
+priv fn pair_receive(text: str, bound: str, own: DeviceKeys, sender_public: [u8]) -> Vec<u8> needs { PairingCrypto } fails { Trouble } {
+    if text.len() != EPOCH_MESSAGE_BYTES * 2 || own.secret.len() != 32 || own.public.len() != 32 || sender_public.len() != 32 {
+        fail .Refused { why: "the sealed key has a wrong length" }
+    }
+    let sealed = pair_hex(text)?
+    let fresh_shared = pair_shared(own.secret.view_of(), sealed[0..32])?
+    let static_shared = pair_shared(own.secret.view_of(), sender_public)?
+    let ad = std.bytes.of_str(bound)
+    let key = pair_message_key(fresh_shared.view_of(), static_shared.view_of(), sealed[0..32], sender_public, own.public.view_of(), ad.view_of())
+    let plain = pair_unlock(key.view_of(), sealed[32..104], ad.view_of())?
+    pair_forget(mut key)
+    pair_forget(mut fresh_shared)
+    pair_forget(mut static_shared)
+    plain
+}
+
+priv fn pair_hex(text: str) -> Vec<u8> fails { Trouble } {
+    try { std.enc.hex_decode_vec(text)? } catch {
+        std.Malformed { .. } => fail .Refused { why: "a sealed message or key is not hexadecimal" }
+    }
+}
+
+priv fn pair_is_hex(text: str, length: u64) -> bool {
+    text.len() == length && std.enc.is_lower_hex(text)
+}
+
+priv fn pair_public(text: str) -> Vec<u8> fails { Trouble } {
+    if !pair_is_hex(text, 64) { fail .Refused { why: "a device key is not usable" } }
+    pair_hex(text)?
+}
+
+priv fn pair_names(vault: str, sender: str, recipient: str) fails { Trouble } {
+    if !pair_is_hex(vault, 32) || !pair_is_hex(sender, 16) || !pair_is_hex(recipient, 16) {
+        fail .Refused { why: "a vault or device id is not usable" }
+    }
+}
+
+priv fn pair_find(pinned: [Pinned], id: str) -> Option<u64> {
+    for i in 0..pinned.len() {
+        if pinned[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pair_live(pinned: [Pinned]) -> u64 {
+    let live: u64 = 0
+    for peer in pinned {
+        if !peer.removed { live += 1 }
+    }
+    live
+}
+
+priv fn pair_sender(pinned: [Pinned], sender: str) -> Vec<u8> fails { Trouble } {
+    let .Some(at) = pair_find(pinned, sender) else { fail .Missing { what: "the message comes from a device that is not known" } }
+    if pinned[at].removed { fail .Refused { why: "the message comes from a removed device" } }
+    pinned[at].public.clone()
+}
+
+priv fn pair_pin(mut pinned: Vec<Pinned>, id: str, public: [u8]) -> bool fails { Trouble } {
+    if !pair_is_hex(id, 16) || public.len() != 32 { fail .Refused { why: "a device id or key is not usable" } }
+    if pair_find(pinned.view_of(), id) is .Some(at) {
+        if pinned[at].removed { fail .Refused { why: "the device was removed" } }
+        if !std.crypto.ct_eq(pinned[at].public.view_of(), public) { fail .Refused { why: "the device is known with another key" } }
+        return false
+    }
+    if pair_live(pinned.view_of()) >= PAIR_PEERS_MAX || pinned.len() >= PAIR_PINNED_MAX {
+        fail .Refused { why: "too many devices are known" }
+    }
+    pinned.push(Pinned { id: id.clone(), public: public.to_vec() })
+    true
+}
+
+pub fn pinned_from_invite(invite: PairInvite, own: DeviceKeys) -> Vec<Pinned> fails { Trouble } {
+    if invite.devices.len() > PAIR_PEERS_MAX { fail .Refused { why: "too many devices are known" } }
+    let pinned: Vec<Pinned> = []
+    for peer in invite.devices {
+        let public = pair_public(peer.public)?
+        let _ = pair_pin(mut pinned, peer.id, public.view_of())?
+    }
+    if pair_find(pinned.view_of(), invite.inviter_device) is .None {
+        fail .Refused { why: "the invitation does not hold the key of the inviting device" }
+    }
+    let _ = pair_pin(mut pinned, invite.device, own.public.view_of())?
+    for id in invite.removed {
+        if !pair_is_hex(id, 16) || pair_find(pinned.view_of(), id) is .Some(_) {
+            fail .Refused { why: "the list of removed devices is not usable" }
+        }
+    }
+    pair_remove(mut pinned, invite.removed.view_of())
+    pinned
+}
+
+pub fn pair_removed(pinned: [Pinned]) -> Vec<str> {
+    let out: Vec<str> = []
+    let skip = 0u64
+    for peer in pinned {
+        if peer.removed { skip += 1 }
+    }
+    skip = if skip > PAIR_REMOVED_MAX { skip - PAIR_REMOVED_MAX } else { 0 }
+    for peer in pinned {
+        if !peer.removed { continue }
+        if skip > 0 { skip -= 1 } else { out.push(peer.id.clone()) }
+    }
+    out
+}
+
+pub fn pair_peers(pinned: [Pinned]) -> Vec<PairPeer> {
+    let out: Vec<PairPeer> = []
+    for peer in pinned {
+        if !peer.removed { out.push(PairPeer { id: peer.id.clone(), public: std.enc.hex_str(peer.public.view_of()) }) }
+    }
+    out
+}
+
+priv fn pair_introduction_bound(vault: str, intro: Introduction) -> str {
+    "shunt.introduce.v1|$vault|${intro.sender}|${intro.device}|${intro.public}|${intro.recipient}"
+}
+
+pub fn introduce_seal(vault: str, sender: str, own: DeviceKeys, recipient: str, recipient_public: [u8], device: str, public: [u8]) -> Introduction needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    pair_names(vault, sender, recipient)?
+    if !pair_is_hex(device, 16) || device == sender || device == recipient || public.len() != 32 {
+        fail .Refused { why: "this device cannot be introduced" }
+    }
+    let intro = Introduction { sender: sender.clone(), recipient: recipient.clone(), device: device.clone(), public: std.enc.hex_str(public), sealed: "" }
+    intro.sealed = pair_send(public, pair_introduction_bound(vault, intro), own, recipient_public)?
+    intro
+}
+
+pub fn introduce_accept(intro: Introduction, vault: str, own_id: str, own: DeviceKeys, mut pinned: Vec<Pinned>) -> bool needs { PairingCrypto } fails { Trouble } {
+    if intro.recipient != own_id { fail .Refused { why: "the introduction is for another device" } }
+    pair_names(vault, intro.sender, intro.recipient)?
+    if !pair_is_hex(intro.device, 16) || intro.device == intro.sender || intro.device == own_id {
+        fail .Refused { why: "this device cannot be introduced" }
+    }
+    let introducer = pair_sender(pinned.view_of(), intro.sender)?
+    let public = pair_public(intro.public)?
+    let bound = pair_introduction_bound(vault, intro)
+    let proven = pair_receive(intro.sealed, bound, own, introducer.view_of())?
+    if !std.crypto.ct_eq(proven.view_of(), public.view_of()) { fail .Refused { why: "the introduced key does not match its seal" } }
+    pair_pin(mut pinned, intro.device, public.view_of())?
+}
+
+pub fn introduce_paired(answer: PairAnswer, vault: str, own_id: str, own: DeviceKeys, mut pinned: Vec<Pinned>) -> Vec<Introduction> needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    let public = pair_public(answer.public)?
+    let _ = pair_pin(mut pinned, answer.device, public.view_of())?
+    let out: Vec<Introduction> = []
+    for peer in pinned {
+        if peer.removed || peer.id == own_id || peer.id == answer.device { continue }
+        out.push(introduce_seal(vault, own_id, own, peer.id, peer.public.view_of(), answer.device, public.view_of())?)
+    }
+    out
+}
+
+priv fn pair_removed_good(removed: [str], sender: str, recipient: str) fails { Trouble } {
+    if removed.len() > PAIR_PEERS_MAX { fail .Refused { why: "too many devices are removed at once" } }
+    for id in removed {
+        if !pair_is_hex(id, 16) || id == sender || id == recipient {
+            fail .Refused { why: "the list of removed devices is not usable" }
+        }
+    }
+}
+
+priv fn pair_epoch_bound(vault: str, sender: str, recipient: str, epoch: u64, removed: [str]) -> str {
+    let out = "shunt.epoch.v3|$vault|$sender|$recipient|$epoch|"
+    for id in removed {
+        out.push(id)
+        out.push(",")
+    }
+    out
+}
+
+pub fn epoch_seal(new_key: [u8], epoch: u64, vault: str, sender: str, own: DeviceKeys, recipient: str, recipient_public: [u8], removed: [str]) -> EpochChange needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    pair_names(vault, sender, recipient)?
+    pair_removed_good(removed, sender, recipient)?
+    let sealed = pair_send(new_key, pair_epoch_bound(vault, sender, recipient, epoch, removed), own, recipient_public)?
+    let gone: Vec<str> = []
+    for id in removed {
+        gone.push(id.clone())
+    }
+    EpochChange { sender: sender.clone(), recipient: recipient.clone(), epoch, removed: gone, sealed }
+}
+
+pub fn epoch_accept(change: EpochChange, vault: str, own_id: str, own: DeviceKeys, current: u64, mut pinned: Vec<Pinned>) -> Vec<u8> needs { PairingCrypto } fails { Trouble } {
+    if change.recipient != own_id { fail .Refused { why: "the key change is for another device" } }
+    pair_names(vault, change.sender, change.recipient)?
+    let sender_public = pair_sender(pinned.view_of(), change.sender)?
+    if current == std.u64.MAX || change.epoch != current + 1 {
+        fail .Refused { why: "the key change does not follow the present key" }
+    }
+    pair_removed_good(change.removed.view_of(), change.sender, change.recipient)?
+    let bound = pair_epoch_bound(vault, change.sender, change.recipient, change.epoch, change.removed.view_of())
+    let new_key = pair_receive(change.sealed, bound, own, sender_public.view_of())?
+    pair_remove(mut pinned, change.removed.view_of())
+    new_key
+}
+
+priv fn pair_remove(mut pinned: Vec<Pinned>, removed: [str]) {
+    for gone in removed {
+        match pair_find(pinned.view_of(), gone) {
+            .Some(at) => pinned[at].removed = true,
+            .None => if pinned.len() < PAIR_PINNED_MAX { pinned.push(Pinned { id: gone.clone(), public: [], removed: true }) },
+        }
+    }
+}
+
+priv fn pair_listed(list: [str], id: str) -> bool {
+    for item in list {
+        if item == id { return true }
+    }
+    false
+}
+
+pub fn epoch_rotate(new_key: [u8], vault: str, own_id: str, own: DeviceKeys, current: u64, removed: [str], mut pinned: Vec<Pinned>) -> Vec<EpochChange> needs { PairingCrypto, std.sys.Random } fails { Trouble } {
+    if current == std.u64.MAX { fail .Refused { why: "there is no next key number" } }
+    pair_removed_good(removed, own_id, own_id)?
+    let out: Vec<EpochChange> = []
+    for peer in pinned {
+        if peer.removed || peer.id == own_id || pair_listed(removed, peer.id) { continue }
+        out.push(epoch_seal(new_key, current + 1, vault, own_id, own, peer.id, peer.public.view_of(), removed)?)
+    }
+    pair_remove(mut pinned, removed)
+    out
+}

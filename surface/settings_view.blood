@@ -1,0 +1,143 @@
+namespace shunt.window
+
+priv const VIEW_NAMES: [str; 7] = ["General", "History", "Snippets", "Devices", "Mirrors", "Agents and privacy", "About"]
+
+priv fn view_glyph(at: u64) -> Glyph {
+    match at {
+        0u64 => .Sliders,
+        1u64 => .Clipboard,
+        2u64 => .Snippet,
+        3u64 => .Device,
+        4u64 => .Folder,
+        5u64 => .Shield,
+        _ => .Text,
+    }
+}
+
+priv fn view_rail(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, tall: f32) {
+    ctl_fill(k, mut v, 0.0, 0.0, 240.0, tall, k.rail, 0.0)
+    let current = settings_page_index(s.page)
+    for i in 0..7u64 {
+        let act = SettingsAct.Nav { at: i }
+        let chosen = current == i
+        let y = 12.0 + 36.0 * i.to_f32()
+        ctl_focus(s, k, mut v, act, 4.0, y, 232.0, 36.0, 6.0)
+        ctl_place(k, mut v, "nav$i", 4.0, y, 232.0, 36.0, ui.Style {}) { mut v =>
+            let hovered = ctl_hit(mut v, act)
+            if chosen {
+                ctl_fill(k, mut v, 0.0, 0.0, 232.0, 36.0, ctl_selected(k, k.rail), 6.0)
+            } else if hovered {
+                ctl_fill(k, mut v, 0.0, 0.0, 232.0, 36.0, ctl_hover(k, k.rail), 6.0)
+            }
+            ctl_icon(k, mut v, "glyph", view_glyph(i), 8.0, 10.0, 16.0, if chosen { k.text } else { k.text_quiet })
+            let face: Face = if chosen { .Name } else { .Body }
+            ctl_text(k, mut v, VIEW_NAMES[i], face, k.text, 36.0, 8.0, 184.0, .Left)
+            v.describe_label(VIEW_NAMES[i])
+        }
+    }
+    if s.agents_on() {
+        ctl_icon(k, mut v, "open", .Warn, 16.0, tall - 30.0, 14.0, k.danger)
+        ctl_text(k, mut v, "Agents can read every clip", .Meta, k.danger, 40.0, tall - 31.0, 196.0, .Left)
+    }
+}
+
+pub fn view_keys(s: SettingsState, mut v: ui.View<SettingsMsg>) {
+    if s.recording { return }
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    let main = ui.Mods { cmd: true }
+    v.key(.Tab, none, SettingsMsg.Step { back: false })
+    v.key(.Tab, shift, SettingsMsg.Step { back: true })
+    v.key(.Enter, none, SettingsMsg.Activate)
+    v.key(.Space, none, SettingsMsg.Activate)
+    v.key(.Left, none, SettingsMsg.Arrow { dx: -1i64, dy: 0i64 })
+    v.key(.Right, none, SettingsMsg.Arrow { dx: 1i64, dy: 0i64 })
+    v.key(.Up, none, SettingsMsg.Arrow { dx: 0i64, dy: -1i64 })
+    v.key(.Down, none, SettingsMsg.Arrow { dx: 0i64, dy: 1i64 })
+    v.key(.Escape, none, SettingsMsg.Escape)
+    v.key(ui.KeyIn.Char { ch: 119u32 }, main, SettingsMsg.Close)
+    if s.first { return }
+    for i in 0..7u64 {
+        v.key(ui.KeyIn.Char { ch: 49u32 + i.to_u32() }, main, SettingsMsg.Go { at: i })
+    }
+}
+
+pub fn view_sink(k: Kit, mut v: ui.View<SettingsMsg>) {
+    let at = ui.Rect.new(0.0, 0.0, 1.0, 1.0)
+    k.placed(mut v, "sink", at, ui.Style {}, { mut _ => }) { mut v =>
+        v.on_input_masked(ui.InputMask.focus_change()) { move _ => .Pass }
+    }
+}
+
+pub fn view_catcher(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, wide: f32, tall: f32) {
+    ctl_place(k, mut v, "outside", 0.0, 0.0, wide, tall, ui.Style { overlay: true }) { mut v =>
+        view_keys(s, mut v)
+        v.on_click(SettingsMsg.Escape)
+    }
+}
+
+priv fn view_popups(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, column: f32, wide: f32, tall: f32) {
+    if s.popup == .Closed { return }
+    view_catcher(s, k, mut v, wide, tall)
+    match s.popup {
+        .Closed => {}
+        .Cap => {
+            let chosen = if s.facts is .Some(facts) { settings_cap_index(facts.settings.cap_bytes) } else { DEFAULT_CAP_INDEX }
+            let banner: f32 = if s.facts is .Some(facts) && settings_percent(facts.usage.bytes, facts.settings.cap_bytes) >= 90u64 { 20.0 } else { 0.0 }
+            ctl_menu(s, k, mut v, "caps", SETTINGS_CAP_NAMES[0u64..9u64], chosen, { i => SettingsAct.CapItem { at: i } }, column + 532.0, 128.0 + banner, 140.0)
+        }
+        .Ignore => {
+            let offer = settings_offer(s)
+            let top = agents_offer_top(s)
+            if offer.is_empty() {
+                ctl_popover(k, mut v, "offer", column + 432.0, top, 240.0, 40.0) { mut v =>
+                    ctl_text(k, mut v, "No other apps yet", .Meta, k.text_quiet, 12.0, 12.0, 216.0, .Left)
+                }
+            } else {
+                let labels: [str; 9] = ["", "", "", "", "", "", "", "", ""]
+                for i in 0..offer.len() { labels[i] = offer[i].clone() }
+                let height = 28.0 * offer.len().to_f32() + 8.0
+                ctl_menu(s, k, mut v, "offer", labels[0u64..offer.len()], 99u64, { i => SettingsAct.IgnoreItem { at: i } }, column + 432.0, std.f32.min(tall - height - 8.0, top), 240.0)
+            }
+        }
+        .Calendar { to, cursor } => {
+            let chosen = if to { s.to_day } else { s.from_day }
+            let x: f32 = if to { column + 204.0 } else { column + 38.0 }
+            let banner: f32 = if s.facts is .Some(facts) && settings_percent(facts.usage.bytes, facts.settings.cap_bytes) >= 90u64 { 20.0 } else { 0.0 }
+            calendar_draw(s, k, mut v, x, std.f32.min(tall - CALENDAR_TALL - 8.0, 376.0 + banner), cursor, chosen)
+        }
+    }
+}
+
+pub fn draw_settings(s: SettingsState, mut v: ui.View<SettingsMsg>) {
+    let k = s.kit()
+    let wide = v.width() / k.scale
+    let tall = v.height() / k.scale
+    let root = v.open_stack("settings", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill })
+    defer v.end(move root)
+    view_keys(s, mut v)
+    view_sink(k, mut v)
+    ctl_fill(k, mut v, 240.0, 0.0, std.f32.max(0.0, wide - 240.0), tall, k.canvas, 0.0)
+    view_rail(s, k, mut v, tall)
+    let column = 240.0 + std.f32.max(24.0, (wide - 240.0 - 672.0) / 2.0)
+    ctl_place(k, mut v, "page", column, 0.0, 672.0, tall, ui.Style {}) { mut v =>
+        v.on_input_masked(ui.InputMask.of(ui.InputMask.Flag.Wheel)) { move event =>
+            match event.kind {
+                .Wheel { dy, .. } => .Send(SettingsMsg.Wheel { dy: dy }),
+                _ => .Pass,
+            }
+        }
+        match s.page {
+            .General => draw_general(s, k, mut v),
+            .History => draw_history(s, k, mut v),
+            .Snippets => draw_snippets(s, k, mut v),
+            .Devices => draw_devices(s, k, mut v),
+            .Mirrors => draw_mirrors(s, k, mut v),
+            .Agents => draw_agents(s, k, mut v),
+            .About => draw_about(s, k, mut v),
+        }
+    }
+    view_popups(s, k, mut v, column, wide, tall)
+    if s.dialog { draw_agent_dialog(s, k, mut v, wide, tall) }
+    if s.reader { draw_reader_dialog(s, k, mut v, wide, tall) }
+}

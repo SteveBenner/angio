@@ -1,0 +1,104 @@
+namespace shunt
+
+priv fn sense_word_key(b: [u8], from: u64, to: u64) -> u64 {
+    let key: u64 = 0
+    for k in 0..8 {
+        let i: u64 = from + k
+        key = (key << 8) | (if i < to { sense_fold_case(b[i]).to_u64() } else { 0 })
+    }
+    key
+}
+
+priv fn sense_word_table(mut table: Vec<u64>) {
+    let words: [u8] = SENSE_BIP39
+    let i: u64 = 0
+    while i < words.len() {
+        let end: u64 = std.bytes.find_byte(words, i, words.len(), ' ')
+        if end > i { table.push(sense_word_key(words, i, end)) }
+        i = end + 1
+    }
+}
+
+priv fn sense_word_index(table: Vec<u64>, key: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = table.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if table[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < table.len() && table[lo] == key { lo } else { table.len() }
+}
+
+priv fn sense_checksum(ids: Vec<u64>, count: u64) -> bool {
+    let total: u64 = count * 11
+    let check: u64 = total / 33
+    let packed: Vec<u8> = []
+    let acc: u64 = 0
+    let bits: u64 = 0
+    for k in 0..count {
+        acc = ((acc << 11) | ids[ids.len() - count + k]) & 1_048_575
+        bits += 11
+        while bits >= 8 {
+            bits -= 8
+            packed.push(((acc >> bits) & 255).to_u8())
+        }
+    }
+    if bits > 0 { packed.push(((acc << (8 - bits)) & 255).to_u8()) }
+    let entropy: u64 = (total - check) / 8
+    let digest = std.crypto.sha256(packed[0..entropy])
+    let want: u8 = digest[0] >> (8 - check).to_u8()
+    let have: u8 = packed[entropy] >> (8 - check).to_u8()
+    want == have
+}
+
+priv fn sense_run_checks(run: Vec<u64>, mut table: Vec<u64>) -> bool {
+    if run.len() < 12 { return false }
+    if table.is_empty() { sense_word_table(mut table) }
+    let back: Vec<u64> = []
+    let i: u64 = run.len()
+    while i > 0 && back.len() < 24 {
+        let at: u64 = sense_word_index(table, run[i - 1])
+        if at >= table.len() { break }
+        back.push(at)
+        i -= 1
+    }
+    if back.len() < 12 { return false }
+    back.reverse()
+    let count: u64 = 12
+    while count <= back.len() {
+        if sense_checksum(back, count) { return true }
+        count += 3
+    }
+    false
+}
+
+priv fn sense_phrase(b: [u8], mut best: SenseBest, mut table: Vec<u64>) {
+    let n: u64 = b.len()
+    let run: Vec<u64> = []
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = b[i]
+        if sense_letter(c) {
+            let from: u64 = i
+            while i < n && sense_letter(b[i]) { i += 1 }
+            let len: u64 = i - from
+            if len >= 3 && len <= 8 && (i >= n || !(sense_digit(b[i]) || b[i] == '_')) {
+                run.push(sense_word_key(b, from, i))
+                if run.len() > 48 {
+                    let keep: Vec<u64> = []
+                    for k in run.len() - 24..run.len() { keep.push(run[k]) }
+                    run = keep
+                }
+                if sense_run_checks(run, mut table) {
+                    sense_hit(mut best, RANK_NUMBER, "number.recovery-phrase")
+                    return
+                }
+            } else {
+                run.clear()
+            }
+        } else {
+            if !(sense_blank(c) || c == ',' || c == '"' || c == '\'' || sense_digit(c) || ((c == '.' || c == ')' || c == ':') && i > 0 && sense_digit(b[i - 1]))) { run.clear() }
+            i += 1
+        }
+    }
+}

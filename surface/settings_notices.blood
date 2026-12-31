@@ -1,0 +1,64 @@
+namespace shunt.window
+
+pub fn settings_number(n: u64) -> str {
+    let digits = "$n"
+    let count = digits.len()
+    let out = ""
+    for i in 0..count {
+        if i > 0u64 && (count - i) % 3u64 == 0u64 { out.push(",") }
+        out.push(digits[i..i + 1u64])
+    }
+    out
+}
+
+pub fn settings_size(bytes: u64) -> str {
+    if bytes < 1_024u64 { return "$bytes B" }
+    let unit: u64 = if bytes < 1_048_576u64 { 1_024u64 } else if bytes < 1_073_741_824u64 { 1_048_576u64 } else { 1_073_741_824u64 }
+    let name = if unit == 1_024u64 { "KB" } else if unit == 1_048_576u64 { "MB" } else { "GB" }
+    let tenths = (bytes * 10u64 + unit / 2u64) / unit
+    if tenths >= 100u64 { return "${settings_number((tenths + 5u64) / 10u64)} $name" }
+    if tenths % 10u64 == 0u64 { return "${tenths / 10u64} $name" }
+    "${tenths / 10u64}.${tenths % 10u64} $name"
+}
+
+pub fn settings_clips(n: u64) -> str {
+    if n == 1u64 { return "1 clip" }
+    "${settings_number(n)} clips"
+}
+
+pub fn paste_keys(platform: str) -> str { if platform == "macos" { "Cmd+V" } else { "Ctrl+V" } }
+
+pub fn notice_received(device: str, clips: u64, copied: bool, platform: str) -> str {
+    let from = if device.is_empty() { "Another device" } else { device.clone() }
+    let out = "$from sent ${if clips == 1u64 { "a clip" } else { settings_clips(clips) }}."
+    if copied { out.push(if clips == 1u64 { " Press ${paste_keys(platform)} to paste it." } else { " Press ${paste_keys(platform)} to paste the newest." }) }
+    out
+}
+
+pub fn notice_too_large(bytes: u64, limit: u64) -> str {
+    "This clip is ${settings_size(bytes)}. Shunt keeps clips up to ${settings_size(limit)}."
+}
+
+pub fn notice_almost_full(percent: u64) -> str {
+    "History is $percent percent full. Prune, or let the oldest clips go."
+}
+
+pub fn settings_percent(used: u64, cap: Option<u64>) -> u64 {
+    let .Some(most) = cap else { return 0u64 }
+    if most == 0u64 { return 100u64 }
+    std.num.min(100u64, (used.to_f64() * 100.0 / most.to_f64()).to_u64())
+}
+
+pub fn settings_trouble_words(why: shunt.Trouble) -> str {
+    match why {
+        .Missing { what } => "Missing: $what.",
+        .Refused { why: reason } => "Refused: $reason.",
+        .Broken { why: reason } => "Failed: $reason.",
+        .TooLarge { bytes } => "Too large: ${settings_size(bytes)}.",
+        .TimedOut { what } => "No answer: $what.",
+        .Unsupported { what } => "Not supported here: $what.",
+        .Away { what } => "Away: $what.",
+        .OnlyUser { what } => "Only you can do this: $what.",
+        .Hidden => "This clip is hidden.",
+    }
+}

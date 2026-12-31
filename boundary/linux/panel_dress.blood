@@ -1,0 +1,128 @@
+namespace shunt.x11.panel
+
+const CLASS: str = "shunt"
+const CARDINAL_ATOM: u32 = 6
+const ROOT_EVENTS: u32 = 0x180000
+const CHILDREN_MAX: u64 = 4_096
+const TITLE_WORDS: u32 = 64
+
+fn text_of(mut c: shunt.x11.Conn, window: u32, name: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    match c.property(window, name, 0, TITLE_WORDS)? {
+        .Some(found) => std.text.from_utf8_lossy(found.data.view_of())
+        .None => ""
+    }
+}
+
+fn owned(mut c: shunt.x11.Conn, window: u32, title: str, pid: u32, pid_atom: u32, name_atom: u32) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let .Some(owner) = c.property(window, pid_atom, 0, 1)? else { return false }
+    if shunt.x11.get32(owner.data.view_of(), 0) != pid { return false }
+    let shown = text_of(mut c, window, name_atom)?
+    if shown.is_empty() { shown = text_of(mut c, window, shunt.x11.WM_NAME_ATOM)? }
+    shown == title
+}
+
+fn words(data: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at: u64 = 0
+    while at + 4 <= data.len() && out.len() < CHILDREN_MAX {
+        out.push(shunt.x11.get32(data, at))
+        at += 4
+    }
+    out
+}
+
+fn all_windows(mut c: shunt.x11.Conn) -> Vec<u32> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let list = c.atom("_NET_CLIENT_LIST")?
+    let out: Vec<u32> = []
+    if c.property(c.root, list, 0, CHILDREN_MAX.to_u32())? is .Some(found) { out = words(found.data.view_of()) }
+    let body: Vec<u8> = []
+    shunt.x11.put32(mut body, c.root)
+    let seq = c.request(15, 0, body.view_of())?
+    let reply = c.reply(seq)?
+    if reply.len() > shunt.x11.PACKET_BYTES {
+        for window in words(reply.view_of()[shunt.x11.PACKET_BYTES..reply.len()]) { out.push(window) }
+    }
+    out
+}
+
+fn find(mut c: shunt.x11.Conn, title: str, pid: u32) -> Option<u32> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let pid_atom = c.atom("_NET_WM_PID")?
+    let name_atom = c.atom("_NET_WM_NAME")?
+    for window in all_windows(mut c)? {
+        let mine: Result<bool, shunt.Trouble> = try owned(mut c, window, title, pid, pid_atom, name_atom)
+        if mine is .Ok(true) { return .Some(window) }
+    }
+    .None
+}
+
+fn dress_window(mut c: shunt.x11.Conn, window: u32, bare: bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let class = std.bytes.Bytes.new()
+    for _ in 0..2 {
+        class.push_str(CLASS)
+        class.push_byte(0)
+    }
+    c.change_property(window, 0, shunt.x11.WM_CLASS_ATOM, shunt.x11.STRING_ATOM, 8, class.view_of())?
+    if bare {
+        let motif = c.atom("_MOTIF_WM_HINTS")?
+        let hints: Vec<u8> = []
+        shunt.x11.put32(mut hints, 2)
+        for _ in 0..4 { shunt.x11.put32(mut hints, 0) }
+        c.change_property(window, 0, motif, motif, 32, hints.view_of())?
+        let user_time = c.atom("_NET_WM_USER_TIME")?
+        let quiet: Vec<u8> = []
+        shunt.x11.put32(mut quiet, 0)
+        c.change_property(window, 0, user_time, CARDINAL_ATOM, 32, quiet.view_of())?
+    }
+    c.sync()?
+}
+
+fn activate(mut c: shunt.x11.Conn, window: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let helper = c.new_window()?
+    let time = c.server_time(helper)?
+    let active = c.atom("_NET_ACTIVE_WINDOW")?
+    tell_root(mut c, window, active, 2, time)?
+}
+
+fn tell_root(mut c: shunt.x11.Conn, window: u32, kind: u32, first: u32, second: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let body: Vec<u8> = []
+    shunt.x11.put32(mut body, c.root)
+    shunt.x11.put32(mut body, ROOT_EVENTS)
+    body.push(33)
+    body.push(32)
+    shunt.x11.put16(mut body, 0)
+    shunt.x11.put32(mut body, window)
+    shunt.x11.put32(mut body, kind)
+    shunt.x11.put32(mut body, first)
+    shunt.x11.put32(mut body, second)
+    for _ in 0..3 { shunt.x11.put32(mut body, 0) }
+    let _ = c.request(25, 0, body.view_of())?
+    c.sync()?
+}
+
+fn with_window(env: std.sys.EnvMap, title: str, pid: u32, deed: (mut shunt.x11.Conn, u32) -> Result<(), shunt.Trouble>) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let c = shunt.x11.open(env.get("DISPLAY") ?? "", env.get("XAUTHORITY") ?? "")?
+    let found: Result<Option<u32>, shunt.Trouble> = try find(mut c, title, pid)
+    let done: Result<bool, shunt.Trouble> = match found {
+        .Err(e) => .Err(e.clone())
+        .Ok(.None) => .Ok(false)
+        .Ok(.Some(window)) => match deed(mut c, window) {
+            .Ok(_) => .Ok(true)
+            .Err(e) => .Err(e.clone())
+        }
+    }
+    c.close()
+    match done {
+        .Ok(yes) => yes
+        .Err(e) => fail e.clone()
+    }
+}
+
+pub fn dress(env: std.sys.EnvMap, title: str, pid: u32, bare: bool) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let done: Result<bool, shunt.Trouble> = try with_window(env, title, pid, { mut c, window => try dress_window(mut c, window, bare) })
+    done is .Ok(true)
+}
+
+pub fn take_keyboard(env: std.sys.EnvMap, title: str, pid: u32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let done: Result<bool, shunt.Trouble> = try with_window(env, title, pid, { mut c, window => try activate(mut c, window) })
+    done is .Ok(true)
+}

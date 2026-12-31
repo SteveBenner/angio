@@ -1,0 +1,42 @@
+namespace shunt.mac.login
+
+const REASON_MAX_BYTES: u64 = 4_096
+const REQUIRES_APPROVAL: i64 = 2
+
+pub shareable extern service Service {
+    @target(os: "macos")
+    @objc("mainAppService")
+    fn main_app(class: shunt.mac.Obj) -> shunt.mac.Obj
+    @target(os: "macos")
+    @objc("registerAndReturnError:")
+    fn register(service: shunt.mac.Obj, mut error: Option<shunt.mac.Obj>) -> bool
+    @target(os: "macos")
+    @objc("unregisterAndReturnError:")
+    fn unregister(service: shunt.mac.Obj, mut error: Option<shunt.mac.Obj>) -> bool
+    @target(os: "macos")
+    @objc("status")
+    fn status(service: shunt.mac.Obj) -> i64
+    @target(os: "macos")
+    @objc("localizedDescription")
+    fn description(error: shunt.mac.Obj) -> shunt.mac.Obj
+}
+
+pub fn set(_env: std.sys.EnvMap, _program: str, on: bool) needs { shunt.mac.Sys, Service } fails { shunt.Trouble } {
+    switch(on)?
+}
+
+pub fn switch(on: bool) needs { shunt.mac.Sys, Service } fails { shunt.Trouble } {
+    let pool = shunt.mac.Sys.pool_push()
+    defer shunt.mac.Sys.pool_pop(pool)
+    if !shunt.mac.bundled() { fail shunt.Trouble.Unsupported { what: "starting at login outside Shunt.app" } }
+    let app = Service.main_app(shunt.mac.Sys.app_service_class())
+    let error: Option<shunt.mac.Obj> = .None
+    let done = if on { Service.register(app, mut error) } else { Service.unregister(app, mut error) }
+    if on && Service.status(app) == REQUIRES_APPROVAL { fail shunt.Trouble.Refused { why: "allow Shunt in System Settings, General, Login Items" } }
+    if done { return }
+    let reason = match error {
+        .Some(found) => shunt.mac.text(Service.description(found), REASON_MAX_BYTES)?
+        .None => "no reason given"
+    }
+    fail shunt.Trouble.Refused { why: "start at login was not changed: $reason" }
+}

@@ -1,0 +1,116 @@
+namespace shunt.x11.panel
+
+const KEY_PRESS: u8 = 2
+const FIRST_CODE: u8 = 8
+const CODES: u64 = 248
+const SHIFT_BIT: u32 = 0x1
+const CTRL_BIT: u32 = 0x4
+const ALT_BIT: u32 = 0x8
+const LOGO_BIT: u32 = 0x40
+
+pub linear struct Ear {
+    conn: shunt.x11.Conn
+    width: u64
+    table: Vec<u32>
+}
+
+fn hold_keyboard(mut c: shunt.x11.Conn, title: str, pid: u32) -> (u64, Vec<u32>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let .Some(window) = find(mut c, title, pid)? else { fail shunt.Trouble.Missing { what: "the window that asks for keys" } }
+    let ask: Vec<u8> = [FIRST_CODE, CODES.to_u8(), 0, 0]
+    let asked = c.request(101, 0, ask.view_of())?
+    let answer = c.reply(asked)?
+    let width = answer[1].to_u64()
+    if width == 0 { fail shunt.x11.broken("a keyboard without keys") }
+    let table = words(answer.view_of()[shunt.x11.PACKET_BYTES..answer.len()])
+    let allowed = c.atom("_XWAYLAND_MAY_GRAB_KEYBOARD")?
+    tell_root(mut c, window, allowed, 1, 0)?
+    let hold: Vec<u8> = []
+    shunt.x11.put32(mut hold, window)
+    shunt.x11.put32(mut hold, 0)
+    for value in [1u8, 1u8, 0u8, 0u8] { hold.push(value) }
+    let held = c.request(31, 0, hold.view_of())?
+    let status = c.reply(held)?[1]
+    if status != 0 { fail shunt.Trouble.Refused { why: "the keyboard is held by another window, status $status" } }
+    (width, table)
+}
+
+pub fn listen(env: std.sys.EnvMap, title: str, pid: u32) -> Ear needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let c = shunt.x11.open(env.get("DISPLAY") ?? "", env.get("XAUTHORITY") ?? "")?
+    let held: Result<(u64, Vec<u32>), shunt.Trouble> = try hold_keyboard(mut c, title, pid)
+    match move held {
+        .Ok((width, table)) => Ear { conn: move c, width, table: move table }
+        .Err(e) => {
+            c.close()
+            fail e.clone()
+        }
+    }
+}
+
+fn named_symbol(code: u32) -> str {
+    match code {
+        0xff08u32 => "Backspace"
+        0xff09u32 | 0xfe20u32 => "Tab"
+        0xff0du32 | 0xff8du32 => "Enter"
+        0xff13u32 => "Pause"
+        0xff1bu32 => "Escape"
+        0xff50u32 => "Home"
+        0xff51u32 => "Left"
+        0xff52u32 => "Up"
+        0xff53u32 => "Right"
+        0xff54u32 => "Down"
+        0xff55u32 => "Page Up"
+        0xff56u32 => "Page Down"
+        0xff57u32 => "End"
+        0xff61u32 => "Print"
+        0xff63u32 => "Insert"
+        0xff67u32 => "Menu"
+        0xffffu32 => "Delete"
+        _ => ""
+    }
+}
+
+fn symbol_name(code: u32) -> str {
+    if code == 0x20 { return "Space" }
+    if code == 0x2b { return "Plus" }
+    if code > 0x20 && code < 0x7f { return std.text.upper(std.text.from_scalar(code)) }
+    if code >= 0xffbe && code <= 0xffd5 { return "F${code - 0xffbe + 1}" }
+    named_symbol(code)
+}
+
+fn Ear.symbol(e: Ear, code: u8, state: u32) -> str {
+    if code < FIRST_CODE { return "" }
+    let row = (code - FIRST_CODE).to_u64() * e.width
+    let group = ((state >> 13) & 3).to_u64() * 2
+    for column in [group, 0u64] {
+        if column < e.width && row + column < e.table.len() {
+            let name = symbol_name(e.table[row + column])
+            if name.len > 0 { return name }
+        }
+    }
+    ""
+}
+
+pub fn Ear.turn(mut e: Ear) -> Vec<shunt.shortcut.Keys> needs { std.sys.Net } fails { shunt.Trouble } {
+    e.conn.collect()?
+    let out: Vec<shunt.shortcut.Keys> = []
+    loop {
+        let .Some(packet) = e.conn.next_event() else { break }
+        if packet.len() < shunt.x11.PACKET_BYTES || (packet[0] & 0x7f) != KEY_PRESS { continue }
+        let state = shunt.x11.get16(packet.view_of(), 28)
+        let key = e.symbol(packet[1], state)
+        if key.len == 0 { continue }
+        out.push(shunt.shortcut.Keys { ctrl: state & CTRL_BIT != 0, alt: state & ALT_BIT != 0, shift: state & SHIFT_BIT != 0, logo: state & LOGO_BIT != 0, key })
+    }
+    out
+}
+
+pub fn Ear.wake_fd(e: Ear) -> i32 { e.conn.raw() }
+
+pub fn Ear.end(move e: Ear) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let Ear { conn, .. } = move e
+    let c = move conn
+    let when: Vec<u8> = [0, 0, 0, 0]
+    let freed: Result<u32, shunt.Trouble> = try c.request(32, 0, when.view_of())
+    if freed is .Ok(_) { let _settled: Result<(), shunt.Trouble> = try c.sync() }
+    c.close()
+}

@@ -1,0 +1,422 @@
+namespace shunt
+
+priv const SENSE_TYPES: str = " string str &str bool boolean int integer number float double bytes text char secretstr object any unknown never void option vec array uuid password token secret "
+
+@derive(std.Copy)
+priv enum SenseClass { Word, Short, Pin, Token, Loose }
+
+@derive(std.Copy)
+priv struct SenseSep {
+    value: u64
+    colon: bool
+    spaced: bool
+}
+
+priv fn sense_namec(c: u8) -> bool { sense_wordc(c) || c == '.' }
+
+priv fn sense_assignments(b: [u8], mut best: SenseBest) {
+    let low = sense_lowered(b)
+    sense_keywords(b, low, mut best)
+    if best.rank > RANK_ASSIGN && sense_services(b, low) { sense_hit(mut best, RANK_ASSIGN, "assign.service") }
+}
+
+priv fn sense_keywords(b: [u8], low: [u8], mut best: SenseBest) {
+    sense_keyword(b, low, "password", "", "assign.password", .Word, mut best)
+    sense_keyword(b, low, "passwd", "", "assign.password", .Word, mut best)
+    sense_keyword(b, low, "pwd", "", "assign.password", .Word, mut best)
+    sense_keyword(b, low, "passphrase", "", "assign.password", .Word, mut best)
+    sense_keyword(b, low, "secret", "", "assign.secret", .Word, mut best)
+    sense_whole_word(b, low, "pass", .Short, mut best)
+    sense_whole_word(b, low, "pw", .Short, mut best)
+    sense_whole_word(b, low, "pin", .Pin, mut best)
+    for name in ["psk", "passcode", "kennwort", "passwort", "mot de passe", "mot_de_passe", "contraseña", "senha", "wachtwoord", "hasło"] { sense_whole_word(b, low, name, .Word, mut best) }
+    if std.bytes.find_non_ascii(b, 0, b.len()) < b.len() {
+        for name in ["contraseÑa", "hasŁo", "пароль", "Пароль", "ПАРОЛЬ", "密码", "密碼", "パスワード"] { sense_keyword(b, low, name, "", "assign.password", .Word, mut best) }
+    }
+    if best.rank > RANK_ASSIGN { sense_netrc(b, low, mut best) }
+    sense_keyword(b, low, "token", "", "assign.token", .Token, mut best)
+    sense_keyword(b, low, "api", "key", "assign.key", .Token, mut best)
+    sense_keyword(b, low, "access", "key", "assign.key", .Token, mut best)
+    sense_keyword(b, low, "private", "key", "assign.key", .Token, mut best)
+    sense_keyword(b, low, "credential", "", "assign.credential", .Token, mut best)
+    sense_keyword(b, low, "key", "", "assign.key", .Loose, mut best)
+    sense_keyword(b, low, "auth", "", "assign.credential", .Loose, mut best)
+    sense_keyword(b, low, "creds", "", "assign.credential", .Loose, mut best)
+}
+
+priv fn sense_keyword(b: [u8], low: [u8], first: str, then: str, rule: str, class: SenseClass, mut best: SenseBest) {
+    if best.rank <= RANK_ASSIGN { return }
+    let at: u64 = sense_next(low, 0, first)
+    while at < low.len() {
+        let end: u64 = at + first.len()
+        let fits: bool = then.is_empty()
+        if !fits {
+            let k: u64 = end
+            while k < low.len() && k - end < 3 && (low[k] == ' ' || low[k] == '_' || low[k] == '-' || low[k] == '.') { k += 1 }
+            if sense_at(low, k, then) {
+                fits = true
+                end = k + then.len()
+            }
+        }
+        if fits && (sense_assigned(b, low, at, end, class) || ((class is .Word) && sense_told(b, low, end, class))) {
+            sense_hit(mut best, RANK_ASSIGN, rule)
+            return
+        }
+        at = sense_next(low, at + first.len(), first)
+    }
+}
+
+priv fn sense_whole_word(b: [u8], low: [u8], name: str, class: SenseClass, mut best: SenseBest) {
+    if best.rank <= RANK_ASSIGN { return }
+    let at: u64 = sense_next(low, 0, name)
+    while at < low.len() {
+        let end: u64 = at + name.len()
+        let open: bool = at == 0 || !sense_letter(b[at - 1]) || (sense_upper(b[at]) && sense_lower(b[at - 1]))
+        let shut: bool = end >= b.len() || !sense_letter(b[end]) || (sense_upper(b[end]) && sense_lower(b[end - 1]))
+        if open && shut && (sense_assigned(b, low, at, end, class) || sense_told(b, low, end, class)) {
+            sense_hit(mut best, RANK_ASSIGN, "assign.password")
+            return
+        }
+        at = sense_next(low, end, name)
+    }
+}
+
+priv fn sense_assigned(b: [u8], low: [u8], at: u64, end: u64, class: SenseClass) -> bool {
+    let n: u64 = b.len()
+    let start: u64 = at
+    while start > 0 && at - start < 128 && sense_namec(b[start - 1]) { start -= 1 }
+    let i: u64 = end
+    while i < n && i - end < 128 && sense_namec(b[i]) { i += 1 }
+    let name_end: u64 = i
+    let tail: u64 = name_end
+    while tail > start && sense_letter(b[tail - 1]) && !(sense_upper(b[tail - 1]) && tail >= 2 && sense_lower(b[tail - 2])) { tail -= 1 }
+    if tail > start && sense_upper(b[tail - 1]) { tail -= 1 }
+    if tail > start && sense_in_words(SENSE_QUIET, low[tail..name_end]) { return false }
+    let flag: bool = b[start] == '-'
+    let spaces: u64 = 0
+    while i < n && i - name_end < 12 {
+        let c: u8 = b[i]
+        if (c == '"' || c == '\'' || c == ']' || c == '\\' || c == '`' || c == '?') && !sense_at(b, i, "?=") {
+            i += 1
+        } else if (c == ' ' || c == '\t') && spaces < 5 {
+            spaces += 1
+            i += 1
+        } else {
+            break
+        }
+    }
+    let gap: u64 = i
+    i = sense_skip_gap(b, i)
+    if i >= n { return false }
+    let spaced: bool = i > gap || spaces > 0
+    let colon: bool = false
+    let name: [u8] = low[start..name_end]
+    if b[i] == ',' || b[i] == '>' || sense_at(b, i, "||") {
+        let next: u64 = sense_spaces(b, i + (if b[i] == '|' { 2 } else { 1 }))
+        let quoted: bool = next < n && (b[next] == '"' || b[next] == '\'' || b[next] == '`')
+        let whole: bool = name_end == end || (name_end == end + 1 && low[end] == 's')
+        if !quoted && (!whole || (class is .Token) || (start > 0 && b[start - 1] == '/')) { return false }
+        let tag: bool = b[i] == '>' && start > 0 && b[start - 1] == '<'
+        return sense_weakly(b, name, i + (if b[i] == '|' { 2 } else { 1 }), tag, class)
+    }
+    if sense_at(b, i, ":::=") {
+        i += 4
+    } else if sense_at(b, i, "::=") {
+        i += 3
+    } else if sense_at(b, i, "=>") || sense_at(b, i, ":=") || sense_at(b, i, "?=") {
+        i += 2
+    } else if b[i] == '=' {
+        if i + 1 < n && b[i + 1] == '=' { return false }
+        i += 1
+    } else if b[i] == ':' {
+        if i + 1 < n && b[i + 1] == ':' { return false }
+        colon = true
+        i += 1
+    } else if !(flag && spaced && b[i] != '-') {
+        return false
+    }
+    sense_value(b, name, SenseSep { value: i, colon, spaced }, class, true)
+}
+
+priv fn sense_weakly(b: [u8], name: [u8], from: u64, tag: bool, class: SenseClass) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = from
+    while i < n && i - from < 8 && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    if i >= n { return false }
+    let quote: u8 = b[i]
+    let quoted: bool = quote == '"' || quote == '\'' || quote == '`'
+    if quoted { i += 1 }
+    let stop: u64 = i
+    while stop < n && stop - i < 512 && b[stop] != '\n' && (if quoted { b[stop] != quote } else { !sense_blank(b[stop]) && b[stop] != ',' && b[stop] != ';' && b[stop] != '<' && b[stop] != ')' }) { stop += 1 }
+    let v: [u8] = b[i..stop]
+    if class is .Pin { return sense_pin_value(v) }
+    if class is .Loose { return sense_strong(v) }
+    if v.len() < (if class is .Token { 6 } else { 4 }) || sense_stands_for(v) || sense_type_word(v) || sense_member(v) || sense_called(v, true) || sense_constant(v) { return false }
+    let low = sense_lowered(v)
+    if sense_text_of(low) == sense_text_of(name) { return false }
+    tag || sense_plainly_marked(v)
+}
+
+priv fn sense_plainly_marked(v: [u8]) -> bool {
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if sense_digit(c) { return true }
+        if c < 128 && !sense_alnum(c) && c != '-' && c != '_' && c != '\'' && c != '.' && c != ',' { return true }
+    }
+    false
+}
+
+priv fn sense_value(b: [u8], name: [u8], sep: SenseSep, class: SenseClass, typed: bool) -> bool {
+    let n: u64 = b.len()
+    let i: u64 = sep.value
+    let gap: u64 = i
+    i = sense_skip_gap(b, i)
+    let loose: bool = sep.spaced || i > gap
+    let crossed: bool = std.bytes.find_byte(b, gap, i, '\n') < i
+    if i + 1 < n && (b[i] == 'r' || b[i] == 'b' || b[i] == 'f') && (b[i + 1] == '"' || b[i + 1] == '\'') { i += 1 }
+    while i < n && b[i] == '\\' { i += 1 }
+    if i >= n { return false }
+    let quote: u8 = b[i]
+    if quote == '"' || quote == '\'' || quote == '`' {
+        i += 1
+        let close: u64 = i
+        while close < n && close - i < 512 && b[close] != quote && b[close] != '\n' { close += 1 }
+        if close > i && b[close - 1] == '\\' { close -= 1 }
+        let inner: [u8] = b[i..close]
+        if class is .Loose { return sense_strong(inner) }
+        if class is .Pin { return sense_pin_value(inner) }
+        return sense_quoted(inner, name)
+    }
+    let stop: u64 = i
+    while stop < n && stop - i < 512 && !sense_blank(b[stop]) && !sense_value_end(b, stop) { stop += 1 }
+    let next: u64 = stop
+    while stop > i && (b[stop - 1] == '.' || b[stop - 1] == ':' || b[stop - 1] == '\\') { stop -= 1 }
+    let value: [u8] = b[i..stop]
+    if class is .Loose { return sense_strong(value) && !sense_member(value) && !sense_called(value, loose) }
+    if class is .Pin { return sense_pin_value(value) }
+    if class is .Short {
+        if value.len() < 4 || sense_type_word(value) || sense_pass_report(value) { return false }
+        return sense_bare_word(value, name, loose)
+    }
+    if value.len() > 0 && value[0] == '/' && sense_has(name, "pwd") { return false }
+    if sep.colon && typed && sense_annotation(b, value, next) {
+        let k: u64 = next
+        while k < n && k - next < 40 && b[k] != '=' && b[k] != '\n' && b[k] != ',' && b[k] != '{' { k += 1 }
+        if k < n && b[k] == '=' && !(k + 1 < n && b[k + 1] == '=') { return sense_value(b, name, SenseSep { value: k + 1, colon: false, spaced: true }, class, false) }
+        return false
+    }
+    if crossed && next < n && b[next] == ':' { return false }
+    let more: bool = next + 1 < n && b[next] == ' ' && sense_letter(b[next + 1])
+    if class is .Token {
+        if crossed && sense_all_letters(value) { return false }
+        return sense_bare_token(value, name, sep.colon, loose, more)
+    }
+    if crossed && sense_all_letters(value) && ((more && sep.colon) || sense_statement(value)) { return false }
+    if value.len() >= 4 { return value[0] != '<' && sense_bare_word(value, name, loose) }
+    let rest: u64 = i
+    while rest < n && rest - i < 80 && b[rest] != '\n' && b[rest] != '\r' && b[rest] != ',' && b[rest] != ';' && b[rest] != '"' && b[rest] != '`' {
+        if b[rest] == '(' || b[rest] == ')' || b[rest] == '[' || b[rest] == ']' || b[rest] == '{' || b[rest] == '}' || b[rest] == '<' || b[rest] == '>' || b[rest] == '=' || b[rest] == '|' || b[rest] == '&' { return false }
+        rest += 1
+    }
+    while rest > i && (sense_blank(b[rest - 1]) || b[rest - 1] == '.') { rest -= 1 }
+    if crossed || value.len() == 0 || sense_stands_for(value) || sense_type_word(value) { return false }
+    rest - i >= 4 && std.bytes.find_byte(b, i, rest, ' ') < rest
+}
+
+priv fn sense_pass_report(v: [u8]) -> bool {
+    if sense_is_path(v) || sense_is_file(v) { return true }
+    let unders: u64 = 0
+    for i in 0..v.len() {
+        if v[i] == '_' { unders += 1 } else if !sense_lower(v[i]) { return false }
+    }
+    unders >= 2
+}
+
+priv fn sense_value_end(b: [u8], at: u64) -> bool {
+    let c: u8 = b[at]
+    c == ',' || c == ';' || c == '"' || c == '\'' || c == ')' || c == '}' || c == '`' || (c == '<' && at + 1 < b.len() && b[at + 1] == '/')
+}
+
+priv fn sense_statement(v: [u8]) -> bool {
+    let text = sense_text_of(v)
+    text == "return" || text == "continue" || text == "import" || text == "assert" || text == "delete" || text == "yield"
+}
+
+priv fn sense_skip_gap(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    let lines: u64 = 0
+    while i < b.len() && sense_blank(b[i]) && i - from < 40 {
+        if b[i] == '\n' {
+            if lines == 1 { break }
+            lines += 1
+        }
+        i += 1
+    }
+    i
+}
+
+priv fn sense_all_letters(v: [u8]) -> bool {
+    for i in 0..v.len() {
+        if !(sense_letter(v[i]) || v[i] == '_' || v[i] == '-') { return false }
+    }
+    true
+}
+
+priv fn sense_type_word(v: [u8]) -> bool {
+    if v.len() == 0 { return false }
+    let low = sense_lowered(v)
+    let types: [u8] = SENSE_TYPES
+    let k: u64 = 0
+    while k < low.len() && (sense_lower(low[k]) || sense_digit(low[k]) || low[k] == '&') { k += 1 }
+    let probe: Vec<u8> = [' ']
+    for j in 0..k { probe.push(low[j]) }
+    probe.push(' ')
+    if k > 0 && std.bytes.find(types, 0, types.len(), probe) < types.len() && (k == low.len() || low[k] == '<' || low[k] == '[' || low[k] == '?' || low[k] == '|') { return true }
+    k >= 2 && k <= 4 && k == low.len() && (low[0] == 'u' || low[0] == 'i' || low[0] == 'f') && sense_digit(low[1])
+}
+
+priv fn sense_annotation(b: [u8], v: [u8], next: u64) -> bool {
+    if sense_type_word(v) { return true }
+    if v.len() == 0 || !sense_upper(v[0]) { return false }
+    for j in 0..v.len() {
+        if !(sense_letter(v[j]) || v[j] == '<' || v[j] == '>' || v[j] == '_' || v[j] == ':' || v[j] == '.' || v[j] == '?' || v[j] == '[' || v[j] == ']') { return false }
+    }
+    if std.bytes.find_byte(v, 0, v.len(), '<') < v.len() { return true }
+    let i: u64 = next
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    if i >= b.len() { return false }
+    let c: u8 = b[i]
+    c == ',' || c == '{' || c == ')' || c == '|' || c == '=' || c == ';' || c == '}'
+}
+
+priv fn sense_quoted(v: [u8], name: [u8]) -> bool {
+    if v.len() < 4 { return false }
+    if v[0] == ' ' || v[0] == '+' || v[0] == ')' || v[0] == ',' { return false }
+    if sense_stands_for(v) || sense_has(v, "$${") || sense_has(v, "#{") || sense_has(v, "{{") { return false }
+    if !sense_has(name, "passphrase") && sense_phrased(v) { return false }
+    let low = sense_lowered(v)
+    !(sense_text_of(low) == sense_text_of(name))
+}
+
+priv fn sense_phrased(v: [u8]) -> bool {
+    let words: u64 = 1
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if c == ' ' { words += 1 } else if !(sense_letter(c) || sense_digit(c) || c >= 128 || c == '.' || c == ',' || c == '!' || c == '?' || c == '\'' || c == '-' || c == ':') { return false }
+    }
+    words >= 2 && (words >= 4 || sense_upper(v[0]))
+}
+
+priv fn sense_strong(v: [u8]) -> bool {
+    if v.len() < 10 || v.len() > 150 { return false }
+    let digits: u64 = 0
+    let letters: u64 = 0
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if sense_digit(c) {
+            digits += 1
+        } else if sense_letter(c) {
+            letters += 1
+        } else if !(c == '_' || c == '-' || c == '=' || c == '+' || c == '.') {
+            return false
+        }
+    }
+    digits >= 1 && letters >= 2 && sense_bits(v) >= 3.0 && !sense_identifier(v) && !sense_has_uuid(v) && !sense_stands_for(v)
+}
+
+priv fn sense_exempt_bare(v: [u8], name: [u8], loose: bool) -> bool {
+    if sense_stands_for(v) || v[0] == '(' || v[0] == '|' { return true }
+    if v.len() > 1 && ((v[0] == '-' && v[1] == '-') || (v[0] == '!' && v[1] == '!')) { return true }
+    if (v[0] == '&' || v[0] == '@' || v[0] == '#' || v[0] == '*') && sense_reference_name(v[1..v.len()]) { return true }
+    if sense_called(v, loose) || sense_member(v) { return true }
+    let low = sense_lowered(v)
+    sense_text_of(low) == sense_text_of(name)
+}
+
+priv fn sense_reference_name(v: [u8]) -> bool {
+    for i in 0..v.len() {
+        if !(sense_letter(v[i]) || v[i] == '_' || v[i] == '.') { return false }
+    }
+    true
+}
+
+priv fn sense_constant(v: [u8]) -> bool {
+    let under: bool = false
+    for i in 0..v.len() {
+        if v[i] == '_' { under = true } else if !sense_upper(v[i]) { return false }
+    }
+    under
+}
+
+priv fn sense_bare_word(v: [u8], name: [u8], loose: bool) -> bool {
+    if sense_exempt_bare(v, name, loose) || sense_type_word(v) || sense_constant(v) { return false }
+    for i in 0..v.len() {
+        if sense_alnum(v[i]) { return true }
+    }
+    false
+}
+
+priv fn sense_bare_token(v: [u8], name: [u8], colon: bool, loose: bool, more: bool) -> bool {
+    if v.len() < 6 || v[0] == '&' || v[0] == '-' || sense_exempt_bare(v, name, loose) { return false }
+    let digits: u64 = 0
+    let letters: u64 = 0
+    let lowers: u64 = 0
+    let marks: u64 = 0
+    let under: bool = false
+    let hump: bool = false
+    for i in 0..v.len() {
+        let c: u8 = v[i]
+        if sense_digit(c) {
+            digits += 1
+        } else if sense_letter(c) {
+            letters += 1
+            if sense_lower(c) { lowers += 1 }
+        } else if c == '_' {
+            under = true
+        } else {
+            marks += 1
+        }
+        if i > 0 && sense_upper(c) && sense_lower(v[i - 1]) { hump = true }
+    }
+    if letters + digits == 0 { return false }
+    if digits == 0 && lowers == 0 && marks == 0 { return false }
+    if digits == 0 && marks == 0 {
+        if under || hump { return !loose && !under }
+        if loose && !colon { return false }
+        if more || sense_type_word(v) { return false }
+    }
+    if digits == 0 && loose && more { return false }
+    true
+}
+
+priv fn sense_called(v: [u8], loose: bool) -> bool {
+    let i: u64 = 0
+    let digits: bool = false
+    while i < v.len() && (sense_alnum(v[i]) || v[i] == '_' || v[i] == '.' || v[i] == ':' || v[i] == '!' || v[i] == '?') {
+        if sense_digit(v[i]) { digits = true }
+        i += 1
+    }
+    i > 0 && i < v.len() && (v[i] == '(' || v[i] == '[' || v[i] == '{' || v[i] == '<') && (loose || !digits)
+}
+
+priv fn sense_member(v: [u8]) -> bool {
+    let parts: u64 = 1
+    let size: u64 = 0
+    let i: u64 = 0
+    while i < v.len() {
+        let c: u8 = v[i]
+        if c == '.' || (c == ':' && i + 1 < v.len() && v[i + 1] == ':') || (c == '-' && i + 1 < v.len() && v[i + 1] == '>') {
+            if size == 0 { return false }
+            parts += 1
+            size = 0
+            i += if c == '.' { 1 } else { 2 }
+            continue
+        }
+        if !(sense_alnum(c) || c == '_' || c == '?') { return false }
+        if size == 0 && sense_digit(c) { return false }
+        size += 1
+        if size > 24 { return false }
+        i += 1
+    }
+    parts > 1
+}

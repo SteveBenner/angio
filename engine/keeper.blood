@@ -1,0 +1,480 @@
+namespace shunt.engine
+
+pub const CAPTURES_MAX: u64 = 64
+pub const QUEUE_BYTES_MAX: u64 = 268_435_456
+const WORDS_MAX: u64 = 64
+const APPS_MAX: u64 = 200
+const OWN_PUTS_MAX: u64 = 16
+
+pub shareable service Sync {
+    fn devices() -> Vec<shunt.DeviceInfo>
+    fn pairing_code() -> str fails { shunt.Trouble }
+    fn connect(address: str, code: str) fails { shunt.Trouble }
+    fn join(line: str) -> str fails { shunt.Trouble }
+    fn leave() fails { shunt.Trouble }
+    fn send_to(ids: Vec<str>, device: str) fails { shunt.Trouble }
+    fn drop_device(id: str) -> Vec<shunt.DeviceInfo> fails { shunt.Trouble }
+    fn serve(core: std.sync.Shared<Core>)
+}
+
+fn not_built() -> shunt.Trouble { .Unsupported { what: "sync between devices is not built yet" } }
+
+pub layer Sync.None: Sync {
+    fn devices() -> Vec<shunt.DeviceInfo> { [] }
+    fn pairing_code() -> str fails { shunt.Trouble } { fail not_built() }
+    fn connect(_address: str, _code: str) fails { shunt.Trouble } { fail not_built() }
+    fn join(_line: str) -> str fails { shunt.Trouble } { fail not_built() }
+    fn leave() fails { shunt.Trouble } { fail not_built() }
+    fn send_to(_ids: Vec<str>, _device: str) fails { shunt.Trouble } { fail not_built() }
+    fn drop_device(_id: str) -> Vec<shunt.DeviceInfo> fails { shunt.Trouble } { fail not_built() }
+    fn serve(_core: std.sync.Shared<Core>) {}
+}
+
+@derive(std.Eq, std.Show)
+pub enum Word {
+    OpenWindow { id: str }
+    Quit
+    AskPaste
+    OpenGuide
+    Received { from: str, clips: u64, copied: bool }
+}
+
+pub struct Setup {
+    pub folder: str
+    pub door: str
+    pub platform: str
+}
+
+pub struct Shop {
+    pub stores: Vec<shunt.store.Store>
+    pub device: str = ""
+}
+
+pub struct State {
+    pub settings: shunt.Settings
+    pub usage: shunt.Usage
+    pub devices: Vec<shunt.DeviceInfo> = []
+    pub mirrors: Vec<shunt.MirrorReport> = []
+    pub relay: shunt.RelayReport = shunt.RelayReport {}
+    pub rules: Map<str, str>
+    pub reasons: Vec<shunt.desk.Reason> = []
+    pub apps: Vec<str> = []
+    pub folders: Vec<str> = []
+    pub paused_until_ms: Option<i64> = .None
+    pub can_paste: bool = false
+    pub can_read: bool = false
+    pub reader: shunt.desk.Reader = shunt.desk.Reader {}
+    pub last_target: str = ""
+    pub first_start: bool = false
+    pub trouble: Option<shunt.Trouble> = .None
+    pub joined: Option<str> = .None
+    pub own: Vec<(str, i64)> = []
+    pub secret: Option<(str, i64)> = .None
+    pub visitors: Visitors = Visitors {}
+}
+
+pub struct Core {
+    pub setup: Setup
+    pub shop: std.sync.Mutex<Shop>
+    pub state: std.sync.Mutex<State>
+    pub captures: std.sync.Channel<shunt.Capture>
+    pub judges: std.sync.Channel<str>
+    pub images: std.sync.Channel<str>
+    pub words: std.sync.Channel<Word>
+    pub gallery: std.sync.Mutex<Gallery>
+    pub queued_bytes: std.sync.Atomic<u64>
+    pub closing: std.sync.Atomic<bool>
+    pub serial: std.sync.Atomic<u64>
+    pub stale: std.sync.Atomic<bool>
+    pub untidy: std.sync.Atomic<bool>
+    pub unmirrored: std.sync.Atomic<u64>
+    pub deaf: std.sync.Atomic<bool>
+    pub captured_ms: std.sync.Atomic<i64>
+    pub windows: std.sync.Atomic<u64>
+    pub busy: std.sync.Atomic<u64>
+    pub bells: Bells
+    pub over: std.sync.Latch
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+pub fn pause_ms(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(ms * 1_000_000)) }
+
+fn empty_usage() -> shunt.Usage {
+    shunt.Usage { clips: 0, bytes: 0, pinned: 0, hidden: 0, agent_bytes: 0, oldest_ms: 0 }
+}
+
+pub fn open_core(move setup: Setup) -> std.sync.Shared<Core> {
+    let shop = Shop { stores: Vec.new_linear<shunt.store.Store>() }
+    let state = State { settings: shunt.Settings {}, usage: empty_usage(), rules: Map.new() }
+    std.sync.Shared.new(Core {
+        setup: setup,
+        shop: std.sync.Mutex.new(move shop),
+        state: std.sync.Mutex.new(move state),
+        captures: std.sync.Channel.new<shunt.Capture>(CAPTURES_MAX),
+        judges: std.sync.Channel.unbounded<str>(),
+        images: std.sync.Channel.unbounded<str>(),
+        words: std.sync.Channel.new<Word>(WORDS_MAX),
+        gallery: std.sync.Mutex.new(Gallery {}),
+        queued_bytes: std.sync.Atomic.new(0),
+        closing: std.sync.Atomic.new(false),
+        serial: std.sync.Atomic.new(1),
+        stale: std.sync.Atomic.new(true),
+        untidy: std.sync.Atomic.new(false),
+        unmirrored: std.sync.Atomic.new(1),
+        deaf: std.sync.Atomic.new(false),
+        captured_ms: std.sync.Atomic.new(0),
+        windows: std.sync.Atomic.new(0),
+        busy: std.sync.Atomic.new(0),
+        bells: new_bells(),
+        over: std.sync.Latch.new(1),
+    })
+}
+
+fn shut_shop(move shop: Shop) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } {
+    let Shop { stores, .. } = move shop
+    for s in move stores { let _closed = try s.close() }
+}
+
+fn shut_core(move core: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } {
+    let Core { shop, state, captures, judges, images, words, gallery, bells, .. } = move core
+    let _gallery = std.sync.Mutex.into_inner(move gallery)
+    shut_shop(std.sync.Mutex.into_inner(move shop))
+    let _state = std.sync.Mutex.into_inner(move state)
+    captures.release()
+    judges.release()
+    images.release()
+    words.release()
+    bells.shut()
+}
+
+pub fn drop_core(move core: std.sync.Shared<Core>) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } {
+    std.sync.Shared.release_with(move core) { move c => shut_core(move c) }
+}
+
+pub fn Core.is_closing(c: Core) -> bool { c.closing.load(.Acquire) }
+
+pub fn Core.changed(c: Core) {
+    let _ = c.serial.fetch_add(1, .AcqRel)
+    c.stale.store(true, .Release)
+    c.untidy.store(true, .Release)
+    let _ = c.unmirrored.fetch_add(1, .AcqRel)
+    c.bells.ring()
+}
+
+pub fn Core.touched(c: Core) {
+    let _ = c.serial.fetch_add(1, .AcqRel)
+    c.bells.ring()
+}
+
+pub fn Core.stop(c: Core) {
+    c.closing.store(true, .Release)
+    c.captures.close()
+    c.judges.close()
+    c.images.close()
+    c.over.count_down()
+    c.bells.ring()
+    c.bells.door.ring()
+}
+
+pub fn Core.nap(c: Core, ms: i64) { let _over = c.over.wait_timeout(std.time.millis(ms)) }
+
+pub fn Core.say(c: Core, move word: Word) {
+    let _sent = c.words.try_send(move word)
+    c.bells.pulse.ring()
+}
+
+pub fn Core.next_word(c: Core) -> Option<Word> {
+    match c.words.try_recv() {
+        .Ok(word) => .Some(word)
+        .Err(_) => .None
+    }
+}
+
+pub fn Core.window_opened(c: Core) { let _ = c.windows.fetch_add(1, .AcqRel) }
+
+pub fn Core.window_closed(c: Core) {
+    let _ = c.windows.fetch_sub(1, .AcqRel)
+    c.bells.house.ring()
+}
+
+pub fn Core.set_trouble(c: Core, trouble: Option<shunt.Trouble>) {
+    c.state.with { mut s => s.trouble = trouble.clone() }
+    c.touched()
+}
+
+pub fn Core.settings(c: Core) -> shunt.Settings { c.state.with { s => s.settings.clone() } }
+
+pub fn Core.saw_app(c: Core, app: str) {
+    if app.is_empty() { return }
+    c.state.with { mut s =>
+        let known = false
+        for held in s.apps {
+            if held == app { known = true }
+        }
+        if !known && s.apps.len() < APPS_MAX { s.apps.push(app.clone()) }
+    }
+}
+
+pub fn Core.saw_verdict(c: Core, id: str, verdict: shunt.Verdict) {
+    c.state.with { mut s =>
+        if verdict.standing == .Clear { let _ = s.rules.remove(id) } else { s.rules.insert(id.clone(), verdict.rule.clone()) }
+    }
+}
+
+pub fn digest_of(payloads: Vec<shunt.Payload>) -> str {
+    let out = ""
+    for p in payloads {
+        if p.mime.starts_with("text/plain") || p.mime == "UTF8_STRING" { return std.enc.hex_32(std.hash.blake3(p.data.view_of())) }
+    }
+    if payloads.len() > 0 { out = std.enc.hex_32(std.hash.blake3(payloads[0].data.view_of())) }
+    out
+}
+
+pub fn Core.put_by_us(c: Core, digest: str, until_ms: i64) {
+    c.state.with { mut s =>
+        if s.own.len() >= OWN_PUTS_MAX { let _ = try s.own.remove(0) }
+        s.own.push((digest.clone(), until_ms))
+    }
+}
+
+pub fn Core.is_ours(c: Core, digest: str, at_ms: i64) -> bool {
+    c.state.with { s =>
+        let ours = false
+        for held in s.own {
+            if held.0 == digest && held.1 >= at_ms { ours = true }
+        }
+        ours
+    }
+}
+
+pub fn Shop.ready(shop: Shop) fails { shunt.Trouble } {
+    if shop.stores.is_empty() { fail .Away { what: "the history" } }
+}
+
+const HOUSE_FLOOR_NS: u64 = 5_000_000
+const BROWSER_LOOK_NS: u64 = 1_000_000_000
+const TIDY_AFTER_MS: i64 = 10_000
+const VAULT_RETRY_MS: i64 = 10_000
+const HANDS_LOOK_MS: i64 = 5_000
+const LEAVE_MS: u64 = 2_000
+
+pub fn stop(core: std.sync.Shared<Core>) {
+    std.sync.Shared.with(core) { c => c.stop() }
+}
+
+pub fn next_word(core: std.sync.Shared<Core>) -> Option<Word> {
+    std.sync.Shared.with(core) { c => c.next_word() }
+}
+
+struct Counted {
+    usage: shunt.Usage
+    folders: Vec<str>
+    reasons: Vec<shunt.desk.Reason>
+    dead: Vec<str>
+    device: str
+}
+
+fn counted(shop: Shop, rules: Vec<(str, str)>) -> Option<Counted> {
+    if shop.stores.is_empty() { return .None }
+    let folders: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let told: Set<str> = Set.new()
+    for entry in rules { let _ = told.insert(entry.0.clone()) }
+    let bundles: u64 = 0
+    for slot in 0..shop.stores[0].heads.len() {
+        let h = shop.stores[0].heads[slot]
+        if h.gone { continue }
+        let kind = shunt.store.kind_of(h.kind)
+        if kind == .Bundle && !shop.stores[0].clear_now(slot) && !told.contains(shop.stores[0].ids[slot]) { bundles += 1 }
+        if kind != .Snippet { continue }
+        if shop.stores[0].marks_at(slot).folder is .Some(folder) {
+            if !folder.is_empty() && seen.insert(folder.clone()) { folders.push(folder.clone()) }
+        }
+    }
+    folders.sort()
+    let totals: Map<str, u64> = Map.new()
+    let dead: Vec<str> = []
+    for entry in rules {
+        if shop.stores[0].slots.lookup(entry.0) is .Some(slot) {
+            if !shop.stores[0].clear_now(slot.to_u64()) {
+                let before = totals.lookup(entry.1) ?? 0
+                totals.insert(entry.1.clone(), before + 1)
+            }
+        } else {
+            dead.push(entry.0.clone())
+        }
+    }
+    let reasons: Vec<shunt.desk.Reason> = []
+    for entry in totals.entries() { reasons.push(shunt.desk.Reason { rule: entry.0.clone(), clips: entry.1 }) }
+    if bundles > 0 { reasons.push(shunt.desk.Reason { rule: "bundle.part", clips: bundles }) }
+    .Some(Counted { usage: shop.stores[0].usage(), folders, reasons, dead, device: shop.device.clone() })
+}
+
+fn refresh(c: Core) needs { Sync, std.sys.Clock } {
+    let rules = c.state.with { s => s.rules.entries() }
+    let found = c.shop.with { shop => counted(shop, rules) }
+    let devices = Sync.devices()
+    let at_ms = now_ms()
+    let .Some(now) = found else { return }
+    c.state.with { mut s =>
+        let here = false
+        for d in devices { if d.this_one { here = true } }
+        let all: Vec<shunt.DeviceInfo> = []
+        if !here { all.push(shunt.DeviceInfo { id: now.device.clone(), name: s.settings.device_name.clone(), platform: c.setup.platform.clone(), seen_ms: at_ms, this_one: true }) }
+        for d in devices { all.push(d.clone()) }
+        s.devices = all
+        s.usage = now.usage.clone()
+        s.folders = now.folders.clone()
+        s.reasons = []
+        for r in now.reasons { s.reasons.push(shunt.desk.Reason { rule: r.rule.clone(), clips: r.clips }) }
+        for id in now.dead { let _ = s.rules.remove(id) }
+    }
+    c.touched()
+}
+
+fn tidied(mut shop: Shop) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if shop.stores.is_empty() { return }
+    shop.stores[0].tidy()?
+}
+
+fn tidy_now(c: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let done = c.shop.with { mut shop => try tidied(mut shop) }
+    if done is .Err(e) { note(c, "history not tidied", trouble_name(e)) }
+}
+
+fn forget_secret(c: Core, at_ms: i64) needs { shunt.Board, std.sys.Fs, std.sys.Clock } {
+    let due = c.state.with { mut s =>
+        let found = ""
+        if s.secret is .Some(held) { if at_ms >= held.1 { found = held.0.clone() } }
+        found
+    }
+    if due.is_empty() { return }
+    let seen = try shunt.Board.read_now()
+    if seen is .Ok(capture) {
+        if digest_of(capture.payloads) == due {
+            let cleared = try put_text(c, "")
+            if cleared is .Err(e) { note(c, "copied secret not removed", trouble_name(e)) }
+        }
+    }
+    c.state.with { mut s => s.secret = .None }
+}
+
+fn house_rest(c: Core, looked_ms: i64, tried_ms: i64) -> u64 needs { std.sys.Clock } {
+    let at_ms = now_ms()
+    let wait = wait_ns_until(looked_ms + HANDS_LOOK_MS, at_ms)
+    if c.stale.load(.Acquire) { return HOUSE_FLOOR_NS }
+    if c.untidy.load(.Acquire) && c.windows.load(.Acquire) == 0 { wait = sooner(wait, wait_ns_until(c.captured_ms.load(.Acquire) + TIDY_AFTER_MS, at_ms)) }
+    if (c.shop.with { shop => shop.stores.is_empty() }) { wait = sooner(wait, wait_ns_until(tried_ms + VAULT_RETRY_MS, at_ms)) }
+    c.state.with { s =>
+        if s.paused_until_ms is .Some(end) { if end > at_ms { wait = sooner(wait, wait_ns_until(end, at_ms)) } }
+        if s.secret is .Some(held) { wait = sooner(wait, wait_ns_until(held.1, at_ms)) }
+        if !s.visitors.browsers.is_empty() { wait = sooner(wait, BROWSER_LOOK_NS) }
+    }
+    std.num.max(wait, HOUSE_FLOOR_NS)
+}
+
+fn house_lane(c: Core) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let looked_ms: i64 = 0
+    let tried_ms = now_ms()
+    let paused = false
+    reader_first_look(c)
+    while !c.is_closing() {
+        let at_ms = now_ms()
+        if at_ms - looked_ms >= HANDS_LOOK_MS {
+            looked_ms = at_ms
+            let can = shunt.Hands.can_paste()
+            let changed = c.state.with { mut s =>
+                let differs = s.can_paste != can
+                s.can_paste = can
+                differs
+            }
+            if changed { c.touched() }
+        }
+        if c.stale.swap(false, .AcqRel) { refresh(c) }
+        let now_paused = c.state.with { s => if s.paused_until_ms is .Some(end) { at_ms < end } else { false } }
+        if paused != now_paused {
+            paused = now_paused
+            c.touched()
+        }
+        forget_secret(c, at_ms)
+        forget_browsers(c)
+        if (c.state.with { s => s.reader.step == .Missing }) && shunt.ImageReader.present() { look_for_reader(c) }
+        if c.untidy.load(.Acquire) && c.windows.load(.Acquire) == 0 && at_ms - c.captured_ms.load(.Acquire) >= TIDY_AFTER_MS {
+            c.untidy.store(false, .Release)
+            tidy_now(c)
+        }
+        if (c.shop.with { shop => shop.stores.is_empty() }) && at_ms - tried_ms >= VAULT_RETRY_MS {
+            tried_ms = at_ms
+            vault_start(c)
+        }
+        c.bells.house.rest(house_rest(c, looked_ms, tried_ms))
+    }
+}
+
+fn served(core: std.sync.Shared<Core>, folder: str) needs { shunt.wire.Shelf, shunt.door.Browsers, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { shunt.Trouble } {
+    shunt.door.serve_browsers(folder) { std.sync.Shared.with(core) { c => c.is_closing() } }?
+}
+
+fn door_lane(core: std.sync.Shared<Core>, c: Core) needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc } {
+    provide { shunt.wire.Shelf.Live(core.share()), shunt.door.Browsers.Live(core.share()) } {
+        let ended = try served(core, c.setup.door)
+        if ended is .Err(e) {
+            note(c, "command door not served", trouble_name(e))
+            c.set_trouble(.Some(e.clone()))
+        }
+    }
+}
+
+fn knocking(c: Core) needs { std.sys.Unix, std.sys.Net } {
+    loop {
+        c.bells.door.rest(LONG_NS)
+        shunt.door.knock(c.setup.door)
+        if c.is_closing() { return }
+    }
+}
+
+fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    vault_start(c)
+    note(c, "start", shunt.VERSION)
+    scope {
+        let watch = fork { watch_lane(c) }
+        let adding = fork { adding_lane(c) }
+        let judging = fork { judging_lane(c) }
+        let images = fork { images_lane(c) }
+        let first = fork { mirror_lane(c, 0) }
+        let second = fork { mirror_lane(c, 1) }
+        let third = fork { mirror_lane(c, 2) }
+        let house = fork { house_lane(c) }
+        let door = fork { door_lane(core, c) }
+        let link = fork { Sync.serve(core) }
+        knocking(c)
+        let waited: u64 = 0
+        while c.busy.load(.Acquire) > 0 && waited < LEAVE_MS {
+            pause_ms(50)
+            waited += 50
+        }
+        if c.busy.load(.Acquire) > 0 {
+            tidy_now(c)
+            note(c, "stop", "a mirror did not answer and was left behind")
+            std.os.exit(0u8)
+        }
+        std.tasks.Task.join_ok(move watch)
+        std.tasks.Task.join_ok(move adding)
+        std.tasks.Task.join_ok(move judging)
+        std.tasks.Task.join_ok(move images)
+        std.tasks.Task.join_ok(move first)
+        std.tasks.Task.join_ok(move second)
+        std.tasks.Task.join_ok(move third)
+        std.tasks.Task.join_ok(move house)
+        std.tasks.Task.join_ok(move door)
+        std.tasks.Task.join_ok(move link)
+    }
+    tidy_now(c)
+    note(c, "stop", "")
+}
+
+pub fn run(move core: std.sync.Shared<Core>) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+    std.sync.Shared.with(core) { c => lanes(core, c) }
+    drop_core(move core)
+}

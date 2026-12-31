@@ -1,0 +1,150 @@
+namespace shunt.window
+
+priv const DAY_MS: i64 = 86_400_000
+priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+pub fn size_words(bytes: u64) -> str {
+    if bytes < 1_000u64 { return "$bytes bytes" }
+    let (unit, name) = if bytes < 1_000_000u64 {
+        (1_000u64, "KB")
+    } else if bytes < 1_000_000_000u64 {
+        (1_000_000u64, "MB")
+    } else {
+        (1_000_000_000u64, "GB")
+    }
+    let whole = bytes / unit
+    let tenth = (bytes % unit) * 10u64 / unit
+    if whole >= 10u64 || tenth == 0u64 { "$whole $name" } else { "$whole.$tenth $name" }
+}
+
+@derive(Copy)
+priv struct Civil {
+    year: i64
+    month: u64
+    day: i64
+}
+
+priv fn civil(days: i64) -> Civil {
+    let z = days + 719468i64
+    let era = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let day = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let month = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let year = yoe + era * 400i64 + (if month <= 2i64 { 1i64 } else { 0i64 })
+    Civil { year: year, month: std.num.clamp(month, 1i64, 12i64).to_u64(), day: day }
+}
+
+priv fn day_of(ms: i64, zone_s: i64) -> i64 {
+    let local = ms + zone_s * 1000i64
+    if local >= 0i64 { local / DAY_MS } else { (local - DAY_MS + 1i64) / DAY_MS }
+}
+
+pub fn date_words(at_ms: i64, now_ms: i64, zone_s: i64) -> str {
+    let then = day_of(at_ms, zone_s)
+    let today = day_of(now_ms, zone_s)
+    if then == today { return "Today" }
+    if then == today - 1i64 { return "Yesterday" }
+    let date = civil(then)
+    let name = MONTHS[date.month - 1u64].clone()
+    "$name ${date.day}, ${date.year}"
+}
+
+pub fn age_words(at_ms: i64, now_ms: i64, zone_s: i64) -> str {
+    let gone = std.num.max(now_ms - at_ms, 0i64)
+    if gone < 60_000i64 { return "now" }
+    if gone < 3_600_000i64 { return "${gone / 60_000i64} min" }
+    let then = day_of(at_ms, zone_s)
+    let today = day_of(now_ms, zone_s)
+    if then == today { return "${gone / 3_600_000i64} h" }
+    if then == today - 1i64 { return "Yesterday" }
+    let date = civil(then)
+    let name = MONTHS[date.month - 1u64].clone()
+    "$name ${date.day}"
+}
+
+pub fn clock_words(at_ms: i64, zone_s: i64) -> str {
+    let local = at_ms + zone_s * 1000i64
+    let minutes = std.num.max(local % DAY_MS, 0i64) / 60_000i64
+    let hour = minutes / 60i64
+    let minute = minutes % 60i64
+    let pad = if minute < 10i64 { "0" } else { "" }
+    "$hour:$pad$minute"
+}
+
+pub fn kind_words(kind: shunt.Kind) -> str {
+    match kind {
+        .Text => "Text",
+        .Rich => "Formatted text",
+        .Image => "Image",
+        .Files => "Files",
+        .Link => "Link",
+        .Color => "Color",
+        .Snippet => "Snippet",
+        .Bundle => "Bundle",
+        .Other => "Other",
+    }
+}
+
+pub fn kind_glyph(kind: shunt.Kind) -> Glyph {
+    match kind {
+        .Text | .Rich => .Text,
+        .Image => .Picture,
+        .Files => .File,
+        .Link => .Link,
+        .Color => .Swatch,
+        .Snippet => .Snippet,
+        .Bundle => .Bundle,
+        .Other => .Clipboard,
+    }
+}
+
+pub fn rule_sentence(rule: str) -> str {
+    let words = shunt.rule_words(rule)
+    if words.is_empty() { return "Marked as sensitive" }
+    if words.starts_with("A ") || words.starts_with("An ") {
+        let rest = words[1u64..words.len()].clone()
+        let first = if words.starts_with("An ") { "an" } else { "a" }
+        let tail = if words.starts_with("An ") { rest[2u64..rest.len()].clone() } else { rest[1u64..rest.len()].clone() }
+        return "Looks like $first $tail"
+    }
+    words
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= 48u8 && b <= 57u8 { return .Some((b - 48u8).to_u32()) }
+    if b >= 97u8 && b <= 102u8 { return .Some((b - 87u8).to_u32()) }
+    if b >= 65u8 && b <= 70u8 { return .Some((b - 55u8).to_u32()) }
+    .None
+}
+
+pub fn parse_color(text: str) -> Option<ui.Color> {
+    let trimmed: str = std.text.trim(text).clone()
+    let bytes: [u8] = trimmed
+    if bytes.len < 4u64 || bytes[0u64] != 35u8 { return .None }
+    let digits: u64 = bytes.len - 1u64
+    if digits != 3u64 && digits != 6u64 && digits != 8u64 { return .None }
+    let rgb: u32 = 0u32
+    let take: u64 = if digits == 3u64 { 3u64 } else { 6u64 }
+    for i in 0..take {
+        let .Some(v) = hex_digit(bytes[i + 1u64]) else { return .None }
+        rgb = if digits == 3u64 { rgb * 256u32 + v * 17u32 } else { rgb * 16u32 + v }
+    }
+    .Some(ui.Color.from_rgb(rgb, 1.0))
+}
+
+pub fn trouble_words(t: shunt.Trouble) -> str {
+    match t {
+        .Missing { what } => "The $what is no longer there",
+        .Refused { why } => why.clone(),
+        .Broken { why } => why.clone(),
+        .TooLarge { bytes } => "This clip is ${size_words(bytes)}. Shunt keeps clips up to 64 MB",
+        .TimedOut { what } => "$what took too long",
+        .Unsupported { what } => "$what is not supported here",
+        .Away { what } => "$what is away",
+        .OnlyUser { what } => "Only you can do this: $what",
+        .Hidden => "This clip is hidden",
+    }
+}

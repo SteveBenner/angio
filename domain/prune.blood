@@ -1,0 +1,102 @@
+namespace shunt.prune
+
+pub struct Choice {
+    rule: str
+    clips: u64
+    bytes: u64
+}
+
+@derive(Copy)
+pub struct Item {
+    slot: u64
+    bytes: u64
+    used_ms: i64
+    command: bool
+    kept: bool
+    kind: shunt.Kind
+}
+
+pub struct Plan {
+    drop: Vec<u64>
+    over: bool
+}
+
+priv const DAY_MS: i64 = 86_400_000
+
+pub fn kind_name(k: shunt.Kind) -> str {
+    match k {
+        .Text => "text",
+        .Rich => "rich",
+        .Image => "image",
+        .Files => "files",
+        .Link => "link",
+        .Color => "color",
+        .Snippet => "snippet",
+        .Bundle => "bundle",
+        .Other => "other",
+    }
+}
+
+pub fn choices(items: [Item], now_ms: i64) -> Vec<Choice> {
+    let rules: Vec<str> = ["age:7d", "age:30d", "age:365d", "size:1mib", "size:10mib", "kind:text", "kind:rich", "kind:image", "kind:files", "kind:link", "kind:color", "kind:bundle", "kind:other"]
+    let out: Vec<Choice> = []
+    for rule in rules {
+        let clips: u64 = 0
+        let bytes: u64 = 0
+        for item in items {
+            if !item.kept && matches(rule, item, now_ms) {
+                clips += 1
+                bytes += item.bytes
+            }
+        }
+        if clips > 0 { out.push(Choice { rule: rule.clone(), clips, bytes }) }
+    }
+    out
+}
+
+priv fn matches(rule: str, item: Item, now_ms: i64) -> bool {
+    if rule == "age:7d" { return now_ms - item.used_ms > 7 * DAY_MS }
+    if rule == "age:30d" { return now_ms - item.used_ms > 30 * DAY_MS }
+    if rule == "age:365d" { return now_ms - item.used_ms > 365 * DAY_MS }
+    if rule == "size:1mib" { return item.bytes > 1_048_576 }
+    if rule == "size:10mib" { return item.bytes > 10_485_760 }
+    let want = "kind:${kind_name(item.kind)}"
+    rule == want
+}
+
+pub fn evict(items: [Item], cap: u64, share_percent: u64, spare: u64) -> Plan {
+    let total: u64 = 0
+    let command: u64 = 0
+    for item in items {
+        total += item.bytes
+        if item.command { command += item.bytes }
+    }
+    let share = cap / 100 * share_percent
+    let drop: Vec<u64> = []
+    if total <= cap && command <= share { return Plan { drop, over: false } }
+    let order: Vec<(i64, u64)> = []
+    for i in 0..items.len() {
+        if !items[i].kept && items[i].slot != spare { order.push((items[i].used_ms, i)) }
+    }
+    order.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    let taken = std.Vec.filled<bool>(items.len(), false)
+    for entry in order {
+        if command <= share { break }
+        let i = entry.1
+        if items[i].command {
+            taken[i] = true
+            command -= items[i].bytes
+            total -= items[i].bytes
+            drop.push(items[i].slot)
+        }
+    }
+    for entry in order {
+        if total <= cap { break }
+        let i = entry.1
+        if !taken[i] {
+            total -= items[i].bytes
+            drop.push(items[i].slot)
+        }
+    }
+    Plan { drop, over: total > cap }
+}

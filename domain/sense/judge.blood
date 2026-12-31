@@ -1,0 +1,154 @@
+namespace shunt
+
+priv const SENSE_STEP: u64 = 245_760
+priv const SENSE_OVERLAP: u64 = 8_192
+priv const SENSE_SNAP: u64 = 2_048
+priv const SENSE_TEXT_MAX: u64 = 67_108_864
+
+priv const RANK_FORMAT: u32 = 1
+priv const RANK_NUMBER: u32 = 2
+priv const RANK_ASSIGN: u32 = 3
+priv const RANK_TOKEN: u32 = 4
+priv const RANK_NONE: u32 = 9
+
+priv struct SenseBest {
+    rank: u32
+    rule: str
+}
+
+priv fn sense_hit(mut best: SenseBest, rank: u32, rule: str) {
+    if rank < best.rank {
+        best.rank = rank
+        best.rule = rule.clone()
+    }
+}
+
+priv fn sense_verdict(standing: Standing, rule: str) -> Verdict {
+    Verdict { standing, rule: rule.clone(), rules_version: RULES_VERSION }
+}
+
+pub fn judge(m: Matter, stop: () -> bool) -> Verdict {
+    if m.secret_hint { return sense_verdict(.Sensitive, "source.hint") }
+    if sense_password_app(m.app) { return sense_verdict(.Sensitive, "source.app") }
+    if sense_named_file(m) { return sense_verdict(.Sensitive, "file.name") }
+    if m.kind is .Other { return sense_verdict(.Unread, "type.unknown") }
+    if m.kind is .Image {
+        if m.image_text is .None { return sense_verdict(.Unread, "image.not-read") }
+    }
+    if !m.whole || !sense_readable(m.text) || !sense_readable(m.link) { return sense_verdict(.Unread, "text.not-read") }
+    if m.image_text is .Some(seen) {
+        if !sense_readable(seen) { return sense_verdict(.Unread, "text.not-read") }
+    }
+    if stop() { return sense_verdict(.Unread, "text.not-read") }
+
+    let best = SenseBest { rank: RANK_NONE, rule: "" }
+    let link: [u8] = m.link
+    sense_formats(link, false, mut best)
+    if !sense_document(m.text, mut best, stop) { return sense_verdict(.Unread, "text.not-read") }
+    if m.image_text is .Some(seen) {
+        if !sense_document(seen, mut best, stop) { return sense_verdict(.Unread, "text.not-read") }
+    }
+    if best.rank < RANK_NONE { return sense_verdict(.Sensitive, best.rule) }
+
+    let shaped = sense_shape(m.text)
+    if !shaped.is_empty() { return sense_verdict(.Sensitive, shaped) }
+    if m.image_text is .Some(seen) {
+        let seen_shape = sense_shape(seen)
+        if !seen_shape.is_empty() { return sense_verdict(.Sensitive, seen_shape) }
+    }
+    sense_verdict(.Clear, "")
+}
+
+priv fn sense_readable(text: str) -> bool {
+    let b: [u8] = text
+    b.len() <= SENSE_TEXT_MAX && std.bytes.is_valid_utf8(b)
+}
+
+priv fn sense_document(text: str, mut best: SenseBest, stop: () -> bool) -> bool {
+    let raw: [u8] = text
+    if sense_looks_html(raw) {
+        let low = sense_lowered(raw)
+        sense_nuget(low, raw, mut best)
+        if best.rank > RANK_ASSIGN { sense_keywords(raw, low, mut best) }
+        if best.rank > RANK_ASSIGN { sense_uuids(raw, mut best) }
+        let plain = sense_html_text(raw)
+        if !sense_windows(plain, mut best, stop) { return false }
+        if best.rank > RANK_ASSIGN { sense_columns(plain, mut best) }
+        sense_clip(plain, mut best)
+        true
+    } else {
+        if !sense_windows(raw, mut best, stop) { return false }
+        if best.rank > RANK_ASSIGN { sense_columns(raw, mut best) }
+        if raw.len() <= SENSE_CLIP && std.bytes.find_non_ascii(raw, 0, raw.len()) < raw.len() {
+            let folded = sense_fold(raw)
+            sense_clip(folded, mut best)
+        } else {
+            sense_clip(raw, mut best)
+        }
+        true
+    }
+}
+
+priv fn sense_windows(b: [u8], mut best: SenseBest, stop: () -> bool) -> bool {
+    let n: u64 = b.len()
+    let at: u64 = 0
+    let words: Vec<u64> = []
+    while at < n {
+        if stop() { return false }
+        if best.rank == RANK_FORMAT { return true }
+        let end: u64 = if n - at <= SENSE_STEP { n } else { sense_snap_back(b, at + SENSE_STEP) }
+        let from: u64 = if at < SENSE_OVERLAP { 0 } else { sense_snap_back(b, at - SENSE_OVERLAP) }
+        sense_forms(b[from..end], mut best, mut words)
+        at = end
+    }
+    true
+}
+
+priv fn sense_snap_back(b: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i > 0 && at - i < SENSE_SNAP {
+        if b[i - 1] == '\n' { return i }
+        i -= 1
+    }
+    i = at
+    while i > 0 && at - i < SENSE_SNAP {
+        if b[i - 1] == ' ' { return i }
+        i -= 1
+    }
+    i = at
+    while i > 0 && i < b.len() && (b[i] & 192) == 128 { i -= 1 }
+    i
+}
+
+priv fn sense_forms(w: [u8], mut best: SenseBest, mut words: Vec<u64>) {
+    sense_scan(w, mut best, mut words, true)
+    sense_wrapped(w, mut best)
+    if std.bytes.find_non_ascii(w, 0, w.len()) < w.len() {
+        let folded = sense_fold(w)
+        if folded.len() != w.len() {
+            sense_scan(folded, mut best, mut words, true)
+            sense_wrapped(folded, mut best)
+        }
+    }
+    if sense_has_escape(w) {
+        let plain = sense_url_decode(w)
+        sense_scan(plain, mut best, mut words, true)
+    }
+    let decoded = sense_base64_forms(w)
+    if !decoded.is_empty() {
+        sense_scan(decoded, mut best, mut words, true)
+    }
+}
+
+priv fn sense_scan(b: [u8], mut best: SenseBest, mut words: Vec<u64>, tokens: bool) {
+    if best.rank <= RANK_FORMAT { return }
+    sense_formats(b, false, mut best)
+    if best.rank > RANK_NUMBER {
+        sense_numbers(b, mut best)
+        if best.rank > RANK_NUMBER { sense_phrase(b, mut best, mut words) }
+    }
+    if best.rank > RANK_ASSIGN { sense_assignments(b, mut best) }
+    if best.rank > RANK_ASSIGN { sense_uuids(b, mut best) }
+    if tokens && best.rank > RANK_TOKEN { sense_entropy(b, mut best) }
+    if best.rank > RANK_TOKEN { sense_codes(b, mut best) }
+}

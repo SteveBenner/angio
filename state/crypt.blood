@@ -1,0 +1,190 @@
+namespace shunt.store
+
+pub shareable extern service Cypher {
+    fn lock(@ptr mut cipher: [u8], @ptr mut mac: [u8], @ptr key: [u8], @ptr nonce: [u8], ad: [u8], plain: [u8]) = "crypto_aead_lock"
+    fn unlock(@ptr mut plain: [u8], @ptr mac: [u8], @ptr key: [u8], @ptr nonce: [u8], ad: [u8], cipher: [u8]) -> i32 = "crypto_aead_unlock"
+    fn hash(mut out: [u8], key: [u8], message: [u8]) = "crypto_blake2b_keyed"
+    fn wipe(mut secret: [u8]) = "crypto_wipe"
+}
+
+priv const KEY_LEN: u64 = 32
+priv const NONCE_LEN: u64 = 24
+priv const MAC_LEN: u64 = 16
+priv const EPOCHS_MAX: u64 = 1_000
+pub const SEAL_OVERHEAD: u64 = 40
+
+pub struct Epoch {
+    n: u32
+    priv records: Vec<u8>
+    priv blobs: Vec<u8>
+    priv index: Vec<u8>
+}
+
+pub struct Keys {
+    priv epochs: Vec<Epoch>
+    priv names: Vec<u8>
+    names_epoch: u32
+    vault: str
+}
+
+priv fn derive(key: [u8], label: str, len: u64) -> Vec<u8> needs { Cypher } {
+    let out = std.Vec.filled<u8>(len, 0u8)
+    Cypher.hash(mut out.view_of_mut(), key, std.bytes.of_str(label))
+    out
+}
+
+pub fn vault_id(key: [u8]) -> str needs { Cypher } fails { shunt.Trouble } {
+    if key.len() != KEY_LEN { fail shunt.Trouble.Refused { why: "the vault key must be 32 bytes" } }
+    let id = derive(key, "perfuse.v1.vault-id", 16)
+    hex(id)
+}
+
+priv fn epoch_of(n: u32, key: [u8]) -> Epoch needs { Cypher } {
+    Epoch {
+        n,
+        records: derive(key, "perfuse.v1.records", KEY_LEN),
+        blobs: derive(key, "perfuse.v1.blobs", KEY_LEN),
+        index: derive(key, "perfuse.v1.index", KEY_LEN),
+    }
+}
+
+pub fn Keys.of(vault: str, keys: [(u32, Vec<u8>)]) -> Keys needs { Cypher } fails { shunt.Trouble } {
+    if keys.len() == 0 || keys.len() > EPOCHS_MAX { fail shunt.Trouble.Refused { why: "a store needs 1 to 1000 key epochs" } }
+    let numbers: Vec<(u32, u64)> = []
+    for i in 0..keys.len() {
+        if keys[i].0 == 0u32 { fail shunt.Trouble.Refused { why: "key epochs start at 1" } }
+        if keys[i].1.len() != KEY_LEN { fail shunt.Trouble.Refused { why: "the vault key must be 32 bytes" } }
+        numbers.push((keys[i].0, i))
+    }
+    numbers.sort_by { a, b => a.0.cmp(b.0) }
+    for i in 1..numbers.len() {
+        if numbers[i].0 == numbers[i - 1].0 { fail shunt.Trouble.Refused { why: "a key epoch is named twice" } }
+    }
+    let lowest = numbers[0]
+    if lowest.0 == 1u32 && vault_id(keys[lowest.1].1)? != vault { fail shunt.Trouble.Refused { why: "this key does not open this store" } }
+    let epochs: Vec<Epoch> = []
+    for entry in numbers { epochs.push(epoch_of(entry.0, keys[entry.1].1)) }
+    Keys { epochs, names: derive(keys[lowest.1].1, "perfuse.v1.names", KEY_LEN), names_epoch: lowest.0, vault: vault.clone() }
+}
+
+pub fn Keys.derive(key: [u8]) -> Keys needs { Cypher } fails { shunt.Trouble } {
+    let vault = vault_id(key)?
+    Keys { epochs: [epoch_of(1u32, key)], names: derive(key, "perfuse.v1.names", KEY_LEN), names_epoch: 1u32, vault }
+}
+
+pub fn Keys.duplicate(k: Keys) -> Keys {
+    let epochs: Vec<Epoch> = []
+    for i in 0..k.epochs.len() {
+        epochs.push(Epoch { n: k.epochs[i].n, records: k.epochs[i].records.clone(), blobs: k.epochs[i].blobs.clone(), index: k.epochs[i].index.clone() })
+    }
+    Keys { epochs, names: k.names.clone(), names_epoch: k.names_epoch, vault: k.vault.clone() }
+}
+
+pub fn Keys.newest(k: Keys) -> u32 {
+    k.epochs[k.epochs.len() - 1].n
+}
+
+pub fn Keys.knows(k: Keys, n: u32) -> bool {
+    for i in 0..k.epochs.len() {
+        if k.epochs[i].n == n { return true }
+    }
+    false
+}
+
+pub fn Keys.add(mut k: Keys, n: u32, key: [u8]) needs { Cypher } fails { shunt.Trouble } {
+    if key.len() != KEY_LEN { fail shunt.Trouble.Refused { why: "the vault key must be 32 bytes" } }
+    if n <= k.newest() { fail shunt.Trouble.Refused { why: "a new key epoch must be newer than the last" } }
+    if k.epochs.len() >= EPOCHS_MAX { fail shunt.Trouble.Refused { why: "a store needs 1 to 1000 key epochs" } }
+    k.epochs.push(epoch_of(n, key))
+}
+
+pub fn Keys.wipe(mut k: Keys) needs { Cypher } {
+    for i in 0..k.epochs.len() {
+        Cypher.wipe(mut k.epochs[i].records.view_of_mut())
+        Cypher.wipe(mut k.epochs[i].blobs.view_of_mut())
+        Cypher.wipe(mut k.epochs[i].index.view_of_mut())
+    }
+    Cypher.wipe(mut k.names.view_of_mut())
+}
+
+pub fn hex(data: [u8]) -> str {
+    let digits: [u8] = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(data.len() * 2)
+    for i in 0..data.len() {
+        let b = data[i].to_u64()
+        out.push_byte(digits[b >> 4u64])
+        out.push_byte(digits[b & 15u64])
+    }
+    out.to_str() ?? ""
+}
+
+pub fn Keys.name_of(k: Keys, data: [u8]) -> str needs { Cypher } {
+    let out = std.Vec.filled<u8>(32, 0u8)
+    Cypher.hash(mut out.view_of_mut(), k.names, data)
+    hex(out)
+}
+
+@derive(Copy)
+pub enum Slot { Records, Blobs }
+
+priv fn seal_with(key: [u8], ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
+    let nonce = try { std.sys.Random.bytes(NONCE_LEN)? } catch { _ => fail shunt.Trouble.Broken { why: "no random bytes from the system" } }
+    let mac = std.Vec.filled<u8>(MAC_LEN, 0u8)
+    out.push_bytes(nonce)
+    let at = out.len()
+    out.resize(at + MAC_LEN + plain.len(), 0u8)
+    Cypher.lock(mut out.slice_mut(at + MAC_LEN, out.len()), mut mac.view_of_mut(), key, nonce, ad, plain)
+    out.copy_from_slice(at, mac, 0, MAC_LEN)
+}
+
+priv fn open_with(key: [u8], ad: [u8], sealed: [u8]) -> Option<Vec<u8>> needs { Cypher } {
+    if sealed.len() < NONCE_LEN + MAC_LEN { return .None }
+    let nonce = sealed[0..NONCE_LEN]
+    let mac = sealed[NONCE_LEN..NONCE_LEN + MAC_LEN]
+    let cipher = sealed[NONCE_LEN + MAC_LEN..]
+    let plain = std.Vec.filled<u8>(cipher.len(), 0u8)
+    if Cypher.unlock(mut plain.view_of_mut(), mac, key, nonce, ad, cipher) != 0 { return .None }
+    .Some(plain)
+}
+
+pub fn Keys.seal(k: Keys, slot: Slot, ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
+    let i = k.epochs.len() - 1
+    match slot {
+        .Records => seal_with(k.epochs[i].records, ad, plain, mut out)?,
+        .Blobs => seal_with(k.epochs[i].blobs, ad, plain, mut out)?,
+    }
+}
+
+pub fn Keys.open(k: Keys, slot: Slot, ad: [u8], sealed: [u8]) -> Option<Vec<u8>> needs { Cypher } {
+    for i in 0..k.epochs.len() {
+        let n = k.epochs[k.epochs.len() - 1 - i].n
+        if k.open_epoch(slot, n, ad, sealed) is .Some(plain) { return .Some(plain) }
+    }
+    .None
+}
+
+pub fn Keys.open_epoch(k: Keys, slot: Slot, epoch: u32, ad: [u8], sealed: [u8]) -> Option<Vec<u8>> needs { Cypher } {
+    for i in 0..k.epochs.len() {
+        if k.epochs[i].n != epoch { continue }
+        return match slot {
+            .Records => open_with(k.epochs[i].records, ad, sealed),
+            .Blobs => open_with(k.epochs[i].blobs, ad, sealed),
+        }
+    }
+    .None
+}
+
+pub fn Keys.seal_local(k: Keys, ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
+    seal_with(k.epochs[0].index, ad, plain, mut out)?
+}
+
+pub fn Keys.open_local(k: Keys, ad: [u8], sealed: [u8]) -> Option<Vec<u8>> needs { Cypher } {
+    for i in 0..k.epochs.len() {
+        if open_with(k.epochs[i].index, ad, sealed) is .Some(plain) { return .Some(plain) }
+    }
+    .None
+}
+
+pub fn wipe(mut secret: Vec<u8>) needs { Cypher } {
+    Cypher.wipe(mut secret.view_of_mut())
+}

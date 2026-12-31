@@ -1,0 +1,466 @@
+namespace shunt.store
+
+priv const PASS_NS: u64 = 60_000_000_000
+priv const RECOVERY_MAX: u64 = 65_536
+
+struct Tip {
+    device: str
+    seg: u64
+    len: u64
+}
+
+pub linear struct MirrorView {
+    root: str
+    device: str
+    keys: Keys
+    tips: Vec<Tip>
+    dead: Set<str>
+    ranges: Vec<shunt.merge.Range>
+    blobs: Set<str>
+    deletes: u64
+    live_bytes: u64
+}
+
+@derive(std.Json)
+struct Marker {
+    vault: str
+    mirror: str
+}
+
+@derive(Copy)
+priv struct Pass {
+    waiting: u64
+    yielded: bool
+    behind: bool
+}
+
+@derive(Copy)
+priv struct Kept {
+    seq: u64
+    rank: u64
+    at: u64
+    end: u64
+}
+
+pub fn recovery_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { shunt.Trouble } {
+    if !exists(path) { fail shunt.Trouble.Missing { what: "recovery file" } }
+    let len = file_len(path)?
+    if len > RECOVERY_MAX { fail shunt.Trouble.TooLarge { bytes: len } }
+    let data = read_range(path, 0, len)?
+    data.into_vec()
+}
+
+priv fn local_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { shunt.Trouble } {
+    match try read_whole(path) {
+        .Ok(data) => .Some(data),
+        .Err(e) => {
+            match e {
+                .Missing { .. } => .None,
+                _ => fail e,
+            }
+        },
+    }
+}
+
+pub fn Store.set_recovery(s: Store, data: [u8]) needs { std.sys.Fs } fails { shunt.Trouble } {
+    if data.len() > RECOVERY_MAX { fail shunt.Trouble.TooLarge { bytes: data.len() } }
+    replace_file("${s.root}/recovery", data)?
+}
+
+priv fn modified_ns(path: str) -> i64 needs { std.sys.Fs } fails { shunt.Trouble } {
+    let st = try { std.sys.Fs.stat(path)? } catch { e => fail io_trouble(e) }
+    st.modified.ns
+}
+
+pub fn recovery_from(folder: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { shunt.Trouble } {
+    if exists("$folder/format.json") {
+        let own: Vec<Vec<u8>> = [recovery_bytes("$folder/recovery")?]
+        return own
+    }
+    let found: Vec<(i64, str)> = []
+    let writers = "${mirror_base(folder)}/stores"
+    for writer in names_in(writers)? {
+        if !valid_device(writer) { continue }
+        let path = "$writers/$writer/recovery"
+        if exists(path) { found.push((modified_ns(path)?, path)) }
+    }
+    found.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<Vec<u8>> = []
+    let trouble: Option<shunt.Trouble> = .None
+    for i in 0..found.len() {
+        match try recovery_bytes(found[i].1) {
+            .Ok(data) => out.push(data),
+            .Err(e) => { trouble = .Some(e) },
+        }
+    }
+    if out.is_empty() {
+        if trouble is .Some(e) { fail e.clone() }
+        fail shunt.Trouble.Missing { what: "recovery file" }
+    }
+    out
+}
+
+pub fn read_marker(base: str) -> Option<Marker> needs { std.sys.Fs } {
+    let path = "$base/marker.json"
+    if !exists(path) { return .None }
+    let .Some(data) = (try read_whole(path)).ok() else { return .None }
+    let .Some(text) = (try std.text.from_utf8_slice(data.view_of())).ok() else { return .None }
+    (try std.json.decode<Marker>(text)).ok()
+}
+
+pub fn mirror_base(folder: str) -> str needs { std.sys.Fs } {
+    let base = "$folder/Shunt"
+    let before = "$folder/Perfuse"
+    if !exists(base) && exists("$before/marker.json") {
+        if (try std.sys.Fs.rename(before, base)) is .Err(_) { return before }
+    }
+    base
+}
+
+pub fn Store.setup_mirror(s: Store, place: shunt.MirrorPlace) needs { std.sys.Fs } fails { shunt.Trouble } {
+    if !exists(place.folder) { fail shunt.Trouble.Away { what: "mirror folder" } }
+    let base = mirror_base(place.folder)
+    if read_marker(base) is .Some(marker) {
+        if marker.vault != s.keys.vault { fail shunt.Trouble.Refused { why: "the folder holds another mirror" } }
+        return
+    }
+    if exists("$base/marker.json") { fail shunt.Trouble.Refused { why: "the folder holds an unreadable marker" } }
+    make_dir(base)?
+    let marker = Marker { vault: s.keys.vault.clone(), mirror: place.id.clone() }
+    place_file("$base/marker.json.${s.device}.tmp", "$base/marker.json", std.bytes.of_str(std.json.encode(marker)))?
+}
+
+pub fn Store.mirror_view(s: Store, _place: shunt.MirrorPlace) -> MirrorView {
+    let tips: Vec<Tip> = []
+    for i in 0..s.logs.len() {
+        tips.push(Tip { device: s.logs[i].device.clone(), seg: s.logs[i].seg, len: s.logs[i].len })
+    }
+    let blobs: Set<str> = Set.new()
+    for blob in s.refs.keys_view() { blobs.insert(blob.clone()) }
+    MirrorView {
+        root: s.root.clone(),
+        device: s.device.clone(),
+        keys: s.keys.duplicate(),
+        tips,
+        dead: s.dead.clone(),
+        ranges: s.ranges.clone(),
+        blobs,
+        deletes: s.deletes,
+        live_bytes: s.live_bytes,
+    }
+}
+
+pub fn MirrorView.release(move v: MirrorView) needs { Cypher } {
+    let MirrorView { keys, .. } = move v
+    let owned = keys
+    owned.wipe()
+}
+
+priv fn MirrorView.put_checked(v: MirrorView, path: str, data: [u8]) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let tmp = "$path.${v.device}.tmp-shunt"
+    drop_file(tmp)?
+    append_file(tmp, data) catch {
+        e => {
+            let _dropped = try drop_file(tmp)
+            fail e
+        }
+    }
+    let back = read_whole(tmp)?
+    if back.len() != data.len() || v.keys.name_of(back.view_of()) != v.keys.name_of(data) { fail broken("the mirror copy differs at $path") }
+    try { std.sys.Fs.rename(tmp, path)? } catch { e => fail io_trouble(e) }
+    sync_dir(std.path.parent(path) ?? ".")?
+}
+
+priv fn MirrorView.put_recovery(v: MirrorView, mine: str) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let here = "${v.root}/recovery"
+    if !exists(here) { return }
+    let data = recovery_bytes(here)?
+    let there = "$mine/recovery"
+    if exists(there) {
+        let old = read_whole(there)?
+        if old.len() == data.len() && v.keys.name_of(old.view_of()) == v.keys.name_of(data) { return }
+    }
+    v.put_checked(there, data)?
+}
+
+pub fn decode_frame(keys: Keys, device: str, bytes: [u8], f: Frame, path: str) -> shunt.Change needs { Cypher } fails { shunt.Trouble } {
+    let .Some(plain) = open_frame(keys, device, bytes, f) else { fail broken("damaged log $path") }
+    let change = try { std.json.decode<shunt.Change>(std.text.from_utf8_slice(plain)?)? } catch {
+        _ => fail broken("unreadable record in $path")
+    }
+    wipe(mut plain)
+    change
+}
+
+priv fn MirrorView.gone_ids(v: MirrorView, logs: str) -> Set<str> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let gone = v.dead.clone()
+    if v.ranges.is_empty() { return gone }
+    for origin in names_in(logs)? {
+        if !valid_device(origin) { continue }
+        for name in names_in("$logs/$origin")? {
+            if segment_number(name).is_none() { continue }
+            let path = "$logs/$origin/$name"
+            let data = read_whole(path)?
+            let bytes: [u8] = data.view_of()
+            let found = scan_valid(bytes)
+            for f in found.scan.frames {
+                let change = decode_frame(v.keys, origin, bytes, f, path)?
+                let .Some(clip) = change.clip else { continue }
+                for i in 0..v.ranges.len() {
+                    if shunt.merge.covers(v.ranges[i], clip.made, clip.id) { gone.insert(clip.id.clone()) }
+                }
+            }
+        }
+    }
+    gone
+}
+
+priv fn MirrorView.merged_segment(v: MirrorView, origin: str, there: str, here: [u8], gone: Set<str>) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let old = if exists(there) { read_whole(there)? } else { std.bytes.Bytes.new() }
+    let kept: [u8] = old.view_of()
+    let mine = scan_valid(here)
+    if mine.damaged { fail broken("damaged log $there") }
+    let all: Vec<Kept> = []
+    for f in mine.scan.frames { all.push(Kept { seq: f.seq, rank: 0, at: f.at, end: f.end }) }
+    let theirs = scan_valid(kept)
+    for f in theirs.scan.frames {
+        if open_frame(v.keys, origin, kept, f).is_some() { all.push(Kept { seq: f.seq, rank: 1, at: f.at, end: f.end }) }
+    }
+    all.sort_by { a, b => if a.seq == b.seq { a.rank.cmp(b.rank) } else { a.seq.cmp(b.seq) } }
+    let out = std.bytes.Bytes.with_capacity(std.num.max(kept.len(), here.len()))
+    let last: Option<u64> = .None
+    for i in 0..all.len() {
+        let seq = all[i].seq
+        let at = all[i].at
+        let end = all[i].end
+        if last is .Some(done) {
+            if done == seq { continue }
+        }
+        last = .Some(seq)
+        let data: [u8] = if all[i].rank == 0 { here } else { kept }
+        if !gone.is_empty() {
+            let change = decode_frame(v.keys, origin, data, Frame { at, end, seq }, there)?
+            if outlived(change, gone) { continue }
+        }
+        out.push_bytes(data[at..end])
+    }
+    out.into_vec()
+}
+
+priv fn outlived(change: shunt.Change, gone: Set<str>) -> bool {
+    if change.act == .SendTo || change.act == .Device || change.act == .Revoke { return false }
+    !change.id.is_empty() && gone.contains(change.id)
+}
+
+priv fn MirrorView.copy_blob(v: MirrorView, base: str, blob: str) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let .Some(data) = local_bytes(blob_path(v.root, blob))? else { return false }
+    let two: view str = blob[0..2]
+    make_dir("$base/blobs/$two")?
+    v.put_checked(blob_path(base, blob), data.view_of())?
+    true
+}
+
+priv fn MirrorView.put_blobs(v: MirrorView, base: str, deadline: u64, stop: () -> bool, mut pass: Pass, mut copied: Vec<str>) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+    let wanted: Vec<str> = []
+    for blob in v.blobs.items_view() {
+        if !exists(blob_path(base, blob)) { wanted.push(blob.clone()) }
+    }
+    for blob in wanted {
+        let from = blob_path(v.root, blob)
+        if !exists(from) {
+            pass.behind = true
+            continue
+        }
+        if pass.yielded || stop() || std.sys.Clock.now() > deadline {
+            pass.yielded = true
+            if (try file_len(from)).ok() is .Some(len) { pass.waiting += len }
+            continue
+        }
+        if v.copy_blob(base, blob)? { copied.push(blob.clone()) } else { pass.behind = true }
+    }
+}
+
+priv fn MirrorView.put_log(v: MirrorView, mine: str, origin: str, seg: u64, len: u64, gone: Set<str>, deadline: u64, stop: () -> bool, mut pass: Pass) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+    let folder = "$mine/log/$origin"
+    let source = "${v.root}/log/$origin"
+    let names: Set<str> = Set.new()
+    for name in names_in(source)? {
+        if segment_number(name) is .Some(n) {
+            if n <= seg { names.insert(name.clone()) }
+        }
+    }
+    if v.deletes > 0 {
+        for name in names_in(folder)? {
+            if segment_number(name).is_some() { names.insert(name.clone()) }
+        }
+    }
+    if names.len() == 0 { return }
+    make_dir(folder)?
+    let ordered: Vec<str> = []
+    for name in names.items_view() { ordered.push(name.clone()) }
+    ordered.sort()
+    for name in ordered {
+        let number = segment_number(name) ?? 0
+        let here = std.bytes.Bytes.new()
+        if number <= seg {
+            if local_bytes("$source/$name")? is .Some(data) {
+                here = data
+            } else {
+                pass.behind = true
+            }
+        }
+        if number == seg {
+            if here.len() < len { pass.behind = true }
+            if here.len() > len { here.truncate(len) }
+        }
+        if pass.yielded || stop() || std.sys.Clock.now() > deadline {
+            pass.yielded = true
+            pass.waiting += here.len()
+            continue
+        }
+        let there = "$folder/$name"
+        if here.is_empty() && !exists(there) { continue }
+        if gone.is_empty() && exists(there) {
+            let old = read_whole(there)?
+            if old.len() == here.len() && v.keys.name_of(old.view_of()) == v.keys.name_of(here.view_of()) { continue }
+        }
+        let next = v.merged_segment(origin, there, here.view_of(), gone)?
+        if exists(there) {
+            let old = read_whole(there)?
+            if old.len() == next.len() && v.keys.name_of(old.view_of()) == v.keys.name_of(next) { continue }
+        }
+        v.put_checked(there, next)?
+    }
+}
+
+priv fn MirrorView.put_logs(v: MirrorView, mine: str, deadline: u64, stop: () -> bool, mut pass: Pass) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+    make_dir("$mine/log")?
+    let gone = v.gone_ids("$mine/log")?
+    let done: Set<str> = Set.new()
+    for i in 0..v.tips.len() {
+        done.insert(v.tips[i].device.clone())
+        v.put_log(mine, v.tips[i].device, v.tips[i].seg, v.tips[i].len, gone, deadline, stop, mut pass)?
+    }
+    for origin in names_in("$mine/log")? {
+        if !valid_device(origin) || done.contains(origin) { continue }
+        v.put_log(mine, origin, 0, 0, gone, deadline, stop, mut pass)?
+    }
+}
+
+priv fn MirrorView.names_of_segment(v: MirrorView, origin: str, path: str, mut named: Set<str>) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    let data = read_whole(path)?
+    let bytes: [u8] = data.view_of()
+    let found = scan_valid(bytes)
+    if found.damaged || found.scan.torn { return false }
+    for f in found.scan.frames {
+        if !v.keys.knows(frame_epoch(bytes, f)) { return false }
+        let change = decode_frame(v.keys, origin, bytes, f, path)?
+        let .Some(clip) = change.clip else { continue }
+        for format in clip.formats { named.insert(format.blob.clone()) }
+    }
+    true
+}
+
+priv fn MirrorView.writer_whole(v: MirrorView, writer: str, mut named: Set<str>) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    for origin in names_in("$writer/log")? {
+        if !valid_device(origin) { continue }
+        for name in names_in("$writer/log/$origin")? {
+            if name.ends_with(".icloud") { return false }
+            if segment_number(name).is_none() { continue }
+            if !v.names_of_segment(origin, "$writer/log/$origin/$name", mut named)? { return false }
+        }
+    }
+    true
+}
+
+priv fn MirrorView.sweep(v: MirrorView, base: str) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+    if v.deletes == 0 { return }
+    let extra: Vec<str> = []
+    for two in names_in("$base/blobs")? {
+        if two.len() != 2 { continue }
+        for name in names_in("$base/blobs/$two")? {
+            if name.len() == 64 && !v.blobs.contains(name) { extra.push(name.clone()) }
+        }
+    }
+    if extra.is_empty() { return }
+    let named: Set<str> = Set.new()
+    for writer in names_in("$base/stores")? {
+        if !valid_device(writer) { continue }
+        let folder = "$base/stores/$writer"
+        match try v.writer_whole(folder, mut named) {
+            .Ok(whole) => {
+                if !whole {
+                    if writer == v.device { fail broken("damaged log in $folder") }
+                    return
+                }
+            },
+            .Err(e) => {
+                if writer == v.device { fail e }
+                return
+            },
+        }
+    }
+    for blob in extra {
+        if named.contains(blob) { continue }
+        let path = blob_path(base, blob)
+        drop_file(path) catch {
+            e => { if exists(path) { fail e } }
+        }
+    }
+}
+
+priv fn failure_state(e: shunt.Trouble) -> (shunt.MirrorState, str) {
+    match e {
+        .Missing { .. } => (.Away, "the mirror folder is not there"),
+        .Refused { .. } => (.ReadOnly, "the mirror cannot be written"),
+        .Broken { why } => {
+            if why == DISK_FULL { return (.Full, "the mirror is full") }
+            if why.contains("system error 30 ") { return (.ReadOnly, "the mirror is read only") }
+            (.Failed, why.clone())
+        },
+        _ => (.Failed, "the mirror failed"),
+    }
+}
+
+priv fn MirrorView.run(v: MirrorView, place: shunt.MirrorPlace, stop: () -> bool) -> shunt.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
+    let kept = shunt.MirrorPlace { id: place.id.clone(), folder: place.folder.clone() }
+    let base = mirror_base(place.folder)
+    let ours = if read_marker(base) is .Some(marker) { marker.vault == v.keys.vault } else { false }
+    if !ours {
+        return shunt.MirrorReport { place: kept, state: .Away, waiting_bytes: v.live_bytes, note: "the mirror is away" }
+    }
+    let deadline = std.sys.Clock.now() + PASS_NS
+    let pass = Pass { waiting: 0, yielded: false, behind: false }
+    let done = try {
+        let mine = "$base/stores/${v.device}"
+        make_dir("$base/stores")?
+        make_dir(mine)?
+        v.put_recovery(mine)?
+        make_dir("$base/blobs")?
+        let copied: Vec<str> = []
+        v.put_blobs(base, deadline, stop, mut pass, mut copied)?
+        v.put_logs(mine, deadline, stop, mut pass)?
+        for blob in copied {
+            if !exists(blob_path(base, blob)) {
+                if !v.copy_blob(base, blob)? { pass.behind = true }
+            }
+        }
+        if !pass.yielded && !pass.behind { v.sweep(base)? }
+    }
+    if done is .Err(e) {
+        let found = failure_state(e)
+        return shunt.MirrorReport { place: kept, state: found.0, waiting_bytes: pass.waiting, note: found.1.clone() }
+    }
+    let state: shunt.MirrorState = if pass.yielded || pass.behind { .CatchingUp } else { .Ready }
+    shunt.MirrorReport { place: kept, state, waiting_bytes: pass.waiting, note: "" }
+}
+
+pub fn mirror_pass(move view: MirrorView, place: shunt.MirrorPlace, stop: () -> bool) -> shunt.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
+    let report = view.run(place, stop)
+    view.release()
+    report
+}
+
+pub fn Store.mirror(s: Store, place: shunt.MirrorPlace, stop: () -> bool) -> shunt.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
+    mirror_pass(s.mirror_view(place), place, stop)
+}

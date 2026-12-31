@@ -1,0 +1,93 @@
+namespace shunt.shortcut
+
+const MODIFIERS_MAX: u64 = 8
+
+fn named_keys() -> Vec<str> {
+    [
+        "Space", "Enter", "Page Up", "Page Down", "Backspace", "Plus", "`", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", ",", "-", ".", "/", ":", ";", "<", "=", ">", "?", "@", "[", "\\", "]", "^", "_", "{", "|", "}", "~",
+    ]
+}
+
+pub fn symbol(key: str) -> str {
+    match key {
+        "Space" => "space"
+        "Enter" => "Return"
+        "Page Up" => "Page_Up"
+        "Page Down" => "Page_Down"
+        "Backspace" => "BackSpace"
+        "Plus" => "plus"
+        "`" => "grave"
+        "!" => "exclam"
+        "\"" => "quotedbl"
+        "#" => "numbersign"
+        "$" => "dollar"
+        "%" => "percent"
+        "&" => "ampersand"
+        "'" => "apostrophe"
+        "(" => "parenleft"
+        ")" => "parenright"
+        "*" => "asterisk"
+        "," => "comma"
+        "-" => "minus"
+        "." => "period"
+        "/" => "slash"
+        ":" => "colon"
+        ";" => "semicolon"
+        "<" => "less"
+        "=" => "equal"
+        ">" => "greater"
+        "?" => "question"
+        "@" => "at"
+        "[" => "bracketleft"
+        "\\" => "backslash"
+        "]" => "bracketright"
+        "^" => "asciicircum"
+        "_" => "underscore"
+        "{" => "braceleft"
+        "|" => "bar"
+        "}" => "braceright"
+        "~" => "asciitilde"
+        _ => {
+            if key.len == 1 { key.lower() } else { key.clone() }
+        }
+    }
+}
+
+fn key_name(given: str) -> str {
+    if given == "Above_Tab" { return "`" }
+    let wanted = given.lower()
+    for name in named_keys() {
+        if symbol(name).lower() == wanted { return name.clone() }
+    }
+    if given.len == 1 { given.upper() } else { given.clone() }
+}
+
+pub fn spoken(keys: Keys) -> str {
+    let out = ""
+    if keys.logo { out.push("Super+") }
+    if keys.ctrl { out.push("Ctrl+") }
+    if keys.alt { out.push("Alt+") }
+    if keys.shift { out.push("Shift+") }
+    out.push(keys.key)
+    out
+}
+
+pub fn from_accelerator(given: str) -> Option<Keys> {
+    let keys = Keys {}
+    let rest = given.clone()
+    for _ in 0..MODIFIERS_MAX {
+        if !rest.starts_with("<") { break }
+        let .Ok(end) = (try rest.find(">")) else { return .None }
+        match rest[1..end].clone().lower() {
+            "primary" | "control" | "ctrl" | "ctl" => keys.ctrl = true
+            "alt" | "mod1" => keys.alt = true
+            "shift" | "shft" => keys.shift = true
+            "super" | "mod4" => keys.logo = true
+            _ => return .None
+        }
+        rest = rest[end + 1..rest.len].clone()
+    }
+    if rest.len == 0 { return .None }
+    keys.key = key_name(rest)
+    .Some(keys)
+}

@@ -1,0 +1,171 @@
+namespace shunt.shortcut
+
+const GRANT_SCHEMA: str = "org.gnome.settings-daemon.global-shortcuts.application"
+const GRANTS_SCHEMA: str = "org.gnome.settings-daemon.global-shortcuts"
+const GRANTS_PATH: str = "/org/gnome/settings-daemon/global-shortcuts/"
+const GRANT_OPENS: str = "'shortcuts': <["
+const GRANT_CLOSES: str = "]>"
+const GRANTS_MAX: u64 = 64
+
+fn grant_target(app_id: str) -> str { "$GRANT_SCHEMA:$GRANTS_PATH$app_id/" }
+
+fn grant_keys(value: str) -> Vec<Keys> {
+    let out: Vec<Keys> = []
+    let rest = value.clone()
+    for _ in 0..GRANTS_MAX {
+        let .Ok(at) = (try rest.find(GRANT_OPENS)) else { break }
+        rest = rest[at + GRANT_OPENS.len..rest.len].clone()
+        let .Ok(end) = (try rest.find(GRANT_CLOSES)) else { break }
+        for one in listed(rest[0..end].clone()) {
+            if from_accelerator(one) is .Some(keys) { out.push(keys) }
+        }
+        rest = rest[end..rest.len].clone()
+    }
+    out
+}
+
+pub fn granted(env: std.sys.EnvMap, app_id: str) -> Option<Keys> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let read: Result<str, shunt.Trouble> = try gsettings(env, ["get", grant_target(app_id), "shortcuts"])
+    let .Ok(value) = read else { return .None }
+    for keys in grant_keys(value) { return .Some(keys.clone()) }
+    .None
+}
+
+pub fn align(env: std.sys.EnvMap, app_id: str, spoken: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    let keys = wanted(spoken)?
+    let .Some(held) = granted(env, app_id) else { return }
+    if held == keys { return }
+    let value = "[('$ID', {'shortcuts': <[${quoted(accelerator(keys))}]>, 'description': <${quoted(TITLE)}>})]"
+    let _ = gsettings(env, ["set", grant_target(app_id), "shortcuts", value])?
+    if granted(env, app_id) is .Some(now) && now == keys { return }
+    fail shunt.Trouble.Broken { why: "the desktop did not keep the new keys" }
+}
+
+fn desktop_folders(env: std.sys.EnvMap) -> Vec<str> {
+    let home = env.get("HOME") ?? ""
+    let out: Vec<str> = [env.get("XDG_DATA_HOME") ?? "$home/.local/share"]
+    for folder in (env.get("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share").split(":") { out.push(folder.clone()) }
+    out
+}
+
+fn app_name(env: std.sys.EnvMap, app_id: str) -> str needs { std.sys.Fs } {
+    for folder in desktop_folders(env) {
+        if !folder.starts_with("/") { continue }
+        let read: Option<str> = try std.sys.Fs.read_text("$folder/applications/$app_id.desktop")
+        let .Some(entry) = read else { continue }
+        for line in entry.split("\n") {
+            if line.starts_with("Name=") { return line[5..line.len].trim().clone() }
+        }
+    }
+    app_id.clone()
+}
+
+fn known_holder(keys: Keys) -> Option<str> {
+    if !keys.ctrl || keys.alt || keys.logo { return .None }
+    if keys.shift {
+        return match keys.key {
+            "V" => .Some("Terminal (paste)")
+            "C" => .Some("Terminal (copy)")
+            _ => .None
+        }
+    }
+    match keys.key {
+        "A" => .Some("every app (select all)")
+        "C" => .Some("every app (copy)")
+        "V" => .Some("every app (paste)")
+        "X" => .Some("every app (cut)")
+        "Z" => .Some("every app (undo)")
+        _ => .None
+    }
+}
+
+fn setting_of(listing: str, key: str) -> str {
+    for line in listing.split("\n") {
+        let parts = line.split(" ")
+        if parts.len() < 3 || parts[1] != key { continue }
+        for value in listed(line) { return value.clone() }
+    }
+    ""
+}
+
+fn custom_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    for path in bindings(env)? {
+        if path == BINDING_PATH { continue }
+        let listing = gsettings(env, ["list-recursively", "$ENTRY_SCHEMA:$path"])?
+        let .Some(held) = from_accelerator(setting_of(listing, "binding")) else { continue }
+        if held != keys { continue }
+        let name = setting_of(listing, "name")
+        return .Some(if name.len == 0 { "a custom shortcut" } else { name })
+    }
+    .None
+}
+
+fn granted_holder(env: std.sys.EnvMap, app_id: str, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    for other in listed(gsettings(env, ["get", GRANTS_SCHEMA, "applications"])?) {
+        if other == app_id { continue }
+        let value = gsettings(env, ["get", grant_target(other), "shortcuts"])?
+        for held in grant_keys(value) {
+            if held == keys { return .Some(app_name(env, other)) }
+        }
+    }
+    .None
+}
+
+fn action_words(name: str) -> str {
+    match name {
+        "screensaver" => "lock screen"
+        "close" => "close window"
+        "terminal" => "open terminal"
+        "logout" => "log out"
+        "panel-run-dialog" => "run a command"
+        "toggle-message-tray" => "notifications"
+        "focus-active-notification" => "newest notification"
+        "toggle-application-view" => "all apps"
+        "screenreader" => "screen reader"
+        _ => {
+            let bare = if name.ends_with("-static") { name[0..name.len - 7].clone() } else { name.clone() }
+            bare.replace("-", " ")
+        }
+    }
+}
+
+fn desktop_name(env: std.sys.EnvMap) -> str {
+    if (env.get("XDG_CURRENT_DESKTOP") ?? "").lower().contains("ubuntu") { "Ubuntu" } else { "GNOME" }
+}
+
+fn schema_owner(env: std.sys.EnvMap, schema: str) -> str {
+    match schema {
+        "org.gnome.desktop.wm.keybindings" | "org.gnome.shell.keybindings" | "org.gnome.mutter.keybindings" | "org.gnome.mutter.wayland.keybindings" => desktop_name(env)
+        "org.gnome.settings-daemon.plugins.media-keys" => desktop_name(env)
+        "org.gnome.shell.extensions.dash-to-dock" => "Ubuntu Dock"
+        "org.gnome.shell.extensions.tiling-assistant" => "Ubuntu tiling"
+        _ => ""
+    }
+}
+
+fn desktop_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+    let listing = gsettings(env, ["list-recursively"])?
+    for line in listing.split("\n") {
+        if !line.contains("<") || !line.starts_with("org.gnome.") { continue }
+        let parts = line.split(" ")
+        if parts.len() < 3 { continue }
+        let owner = schema_owner(env, parts[0])
+        if owner.len == 0 { continue }
+        for value in listed(line) {
+            if from_accelerator(value) is .Some(held) && held == keys { return .Some("$owner (${action_words(parts[1])})") }
+        }
+    }
+    .None
+}
+
+pub fn holder(env: std.sys.EnvMap, app_id: str, spoken: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let .Some(keys) = parse(spoken) else { return .None }
+    if known_holder(keys) is .Some(name) { return .Some(name) }
+    let custom: Result<Option<str>, shunt.Trouble> = try custom_holder(env, keys)
+    if custom is .Ok(.Some(name)) { return .Some(name.clone()) }
+    let other: Result<Option<str>, shunt.Trouble> = try granted_holder(env, app_id, keys)
+    if other is .Ok(.Some(name)) { return .Some(name.clone()) }
+    let desktop: Result<Option<str>, shunt.Trouble> = try desktop_holder(env, keys)
+    if desktop is .Ok(.Some(name)) { return .Some(name.clone()) }
+    .None
+}

@@ -1,0 +1,52 @@
+namespace shunt
+
+priv fn sense_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn sense_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+priv fn sense_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+
+priv fn sense_letter(c: u8) -> bool { sense_lower(c) || sense_upper(c) }
+
+priv fn sense_alnum(c: u8) -> bool { sense_letter(c) || sense_digit(c) }
+
+priv fn sense_hexc(c: u8) -> bool { sense_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+
+priv fn sense_wordc(c: u8) -> bool { sense_alnum(c) || c == '_' || c == '-' }
+
+priv fn sense_runc(c: u8) -> bool { sense_wordc(c) || c == '.' }
+
+priv fn sense_tokc(c: u8) -> bool { sense_wordc(c) || c == '+' || c == '/' || c == '=' }
+
+priv fn sense_gluec(c: u8) -> bool { sense_tokc(c) || c == '.' || c == ':' || c == '@' || c == '?' || c == '&' || c == '%' || c == '#' || c == '$' || c == '~' || c == ',' }
+
+priv fn sense_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+priv fn sense_fold_case(c: u8) -> u8 { if sense_upper(c) { c + 32 } else { c } }
+
+priv fn sense_lowered(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len())
+    for i in 0..b.len() { out.push(sense_fold_case(b[i])) }
+    out
+}
+
+priv fn sense_at(b: [u8], at: u64, lit: str) -> bool {
+    let l: [u8] = lit
+    if at > b.len() || b.len() - at < l.len() { return false }
+    for i in 0..l.len() {
+        if b[at + i] != l[i] { return false }
+    }
+    true
+}
+
+priv fn sense_next(b: [u8], from: u64, lit: str) -> u64 {
+    let l: [u8] = lit
+    if from >= b.len() { return b.len() }
+    std.bytes.find(b, from, b.len(), l)
+}
+
+priv fn sense_has(b: [u8], lit: str) -> bool { sense_next(b, 0, lit) < b.len() }
+
+priv fn sense_line_end(b: [u8], from: u64) -> u64 { std.bytes.find_byte(b, from, b.len(), '\n') }
+
+priv fn sense_text_of(b: [u8]) -> str { std.text.from_utf8_lossy(b) }

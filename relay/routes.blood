@@ -1,0 +1,661 @@
+namespace shunt_relay
+
+const R_HEALTH: u32 = 1
+const R_VAULT: u32 = 2
+const R_DEVICE_ADD: u32 = 3
+const R_DEVICE_LIST: u32 = 4
+const R_DEVICE_REVOKE: u32 = 5
+const R_RECORD_ADD: u32 = 6
+const R_RECORD_AFTER: u32 = 7
+const R_RECORD_DROP: u32 = 8
+const R_CHUNK_PUT: u32 = 9
+const R_CHUNK_GET: u32 = 10
+const R_CHUNK_DELETE: u32 = 11
+const R_SLOT_PUT: u32 = 12
+const R_SLOT_GET: u32 = 13
+const R_BLOB_ABSENT: u32 = 14
+const R_BLOB_WANTED: u32 = 15
+const R_BLOB_FETCH: u32 = 16
+const R_BLOB_STORE: u32 = 17
+
+const GROUP_MAX: u64 = 256
+
+const WANTS_MAX: u64 = 4096
+const NEWS_SIGN: u32 = 4_294_967_295
+
+const WAIT_MAX_S: u64 = 50
+const SEEN_SAVE_MS: i64 = 60_000
+const BODY_LARGE: u64 = 65_536
+const DOWNLOAD_WAIT_NS: u64 = 60_000_000_000
+const DOWNLOAD_STEP_MS: i64 = 20
+
+@derive(std.Json)
+pub struct Health {
+    pub version: str
+}
+
+@derive(std.Json)
+pub struct Complaint {
+    pub error: str
+}
+
+@derive(std.Json)
+pub struct VaultMade {
+    pub vault: str
+    pub device: str
+    pub token: str
+}
+
+@derive(std.Json)
+pub struct DeviceMade {
+    pub id: str
+}
+
+@derive(std.Json)
+pub struct DeviceRow {
+    pub id: str
+    pub made_by: str
+    pub seen_ms: i64
+    pub this_one: bool
+}
+
+@derive(std.Json)
+pub struct DeviceRows {
+    pub devices: Vec<DeviceRow>
+}
+
+@derive(std.Json)
+pub struct Lacking {
+    pub absent: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Removed {
+    pub made: Vec<str>
+}
+
+fn say(status: u16, why: str) -> http.Outcome {
+    http.Outcome.Reply(http.Response.json(status, Complaint { error: why.clone() }))
+}
+
+fn wait_reply(status: u16, why: str, seconds: u64) -> http.Response {
+    let response = http.Response.json(status, Complaint { error: why.clone() })
+    http.Response.with_header(move response, "Retry-After", "$seconds")
+}
+
+fn plain(status: u16) -> http.Outcome {
+    http.Outcome.Reply(http.Response.empty(status))
+}
+
+fn bytes_reply(move data: Vec<u8>) -> http.Outcome {
+    http.Outcome.Reply(http.Response.bytes(200, move data))
+}
+
+fn last_bytes_reply(move data: Vec<u8>) -> http.Outcome {
+    let response = http.Response.bytes(200, move data)
+    http.Outcome.Reply(http.Response.with_header(move response, "Connection", "close"))
+}
+
+fn claim_download(gate: std.sync.Shared<std.sync.Mutex<Gate>>, request: u64, server: http.ServerHandle) needs { std.sys.Clock } fails { Refusal } {
+    let until = std.sys.Clock.now() + DOWNLOAD_WAIT_NS
+    loop {
+        let now = std.sys.Clock.now()
+        if gate.with_mutex({ mut g => g.claim(request, now, now + DOWNLOAD_HOLD_NS) }) { return }
+        if now >= until { fail Refusal { status: 429, why: "the relay is busy with other large answers" } }
+        server.wake()
+        std.sys.Clock.sleep(std.time.millis(DOWNLOAD_STEP_MS))
+    }
+}
+
+fn declared_length(req: http.Request) -> u64 {
+    let text = req.header("content-length") ?? ""
+    std.num.parse_u64(text) ?? std.u64.MAX
+}
+
+fn wall_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000
+}
+
+fn digest_of_request(req: http.Request) -> Vec<u8> needs { RelayCrypto } fails { Refusal } {
+    let token = req.bearer() ?? ""
+    digest_of_token(token)?
+}
+
+fn caller(req: http.Request, gate: std.sync.Shared<std.sync.Mutex<Gate>>) -> str needs { RelayCrypto } fails { Refusal } {
+    let digest = digest_of_request(req)?
+    let found = gate.with_mutex({ mut g => g.who(digest.view_of()) })
+    let .Some(id) = found else { fail Refusal { status: 401, why: "the token is refused" } }
+    id
+}
+
+fn known_caller(req: http.Request, gate: std.sync.Shared<std.sync.Mutex<Gate>>) -> Option<str> needs { RelayCrypto } {
+    try {
+        Option<str>.Some(caller(req, gate)?)
+    } catch {
+        Refusal { .. } => Option<str>.None
+    }
+}
+
+fn setup_matches(req: http.Request, gate: std.sync.Shared<std.sync.Mutex<Gate>>) -> bool needs { RelayCrypto } {
+    let header = req.header("authorization") ?? ""
+    if !header.starts_with("Setup ") || header.len() > 64 { return false }
+    let code = header[6..header.len()].clone()
+    let digest = relay_digest(std.bytes.of_str(code).view_of())
+    gate.with_mutex({ mut g => g.vault.is_empty() && same_digest(g.setup.view_of(), digest.view_of()) })
+}
+
+pub layer Front(gate: std.sync.Shared<std.sync.Mutex<Gate>>): http.Exchange needs { std.sys.Clock, RelayCrypto } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let none = http.BodyPlan.Worker { max_bytes: Option<u64>.Some(1024) }
+        b.add(.Get, "/healthz", R_HEALTH)?
+        b.add_with_plan(.Post, "/v1/vaults", R_VAULT, none)?
+        b.add_with_plan(.Post, "/v1/devices", R_DEVICE_ADD, none)?
+        b.add_with_plan(.Get, "/v1/devices", R_DEVICE_LIST, none)?
+        b.add_with_plan(.Delete, "/v1/devices/{id}", R_DEVICE_REVOKE, none)?
+        b.add_with_plan(.Post, "/v1/records", R_RECORD_ADD, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(BODY_MAX) })?
+        b.add_with_plan(.Get, "/v1/records", R_RECORD_AFTER, none)?
+        b.add_with_plan(.Post, "/v1/records/drop", R_RECORD_DROP, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(DROP_MAX * 8) })?
+        b.add_with_plan(.Post, "/v1/blobs/absent", R_BLOB_ABSENT, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(WANTS_MAX * NEED_BYTES) })?
+        b.add_with_plan(.Post, "/v1/blobs/wanted", R_BLOB_WANTED, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(WANTS_MAX * NEED_BYTES) })?
+        b.add_with_plan(.Post, "/v1/blobs/fetch", R_BLOB_FETCH, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(GROUP_MAX * NEED_BYTES) })?
+        b.add_with_plan(.Post, "/v1/blobs/store", R_BLOB_STORE, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(BODY_MAX) })?
+        b.add_with_plan(.Put, "/v1/blobs/{id}/{chunk}", R_CHUNK_PUT, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(CHUNK_BYTES_MAX) })?
+        b.add_with_plan(.Get, "/v1/blobs/{id}/{chunk}", R_CHUNK_GET, none)?
+        b.add_with_plan(.Delete, "/v1/blobs/{id}/{chunk}", R_CHUNK_DELETE, none)?
+        b.add_with_plan(.Put, "/v1/pair/{slot}", R_SLOT_PUT, http.BodyPlan.Worker { max_bytes: Option<u64>.Some(SLOT_BYTES_MAX) })?
+        b.add_with_plan(.Get, "/v1/pair/{slot}", R_SLOT_GET, none)?
+    }
+
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let now = std.sys.Clock.now()
+        let id = known_caller(req, gate) ?? ""
+        if !id.is_empty() {
+            let wait = gate.with_mutex({ mut g => g.spend(id, now) })
+            if wait > 0 {
+                return http.ExchangeHeadVerdict.Reply(wait_reply(429, "too many requests", wait))
+            }
+        }
+        let unmatched = req.match_status == 404 || req.match_status == 405
+        let refused: u16 = if unmatched {
+            req.match_status
+        } else if meta.route_id == R_VAULT {
+            if setup_matches(req, gate) { 0 } else { 403 }
+        } else if meta.route_id != R_SLOT_GET && meta.route_id != R_HEALTH && id.is_empty() {
+            401
+        } else {
+            0
+        }
+        let counted = id.is_empty() && (refused != 0 || meta.route_id == R_HEALTH)
+        if counted {
+            let wait = gate.with_mutex({ mut g => g.stranger(now) })
+            if wait > 0 {
+                return http.ExchangeHeadVerdict.Reply(wait_reply(429, "too many requests without a valid token", wait))
+            }
+        }
+        if unmatched {
+            return http.ExchangeHeadVerdict.Reply(http.Response.empty(req.match_status))
+        }
+        if refused != 0 {
+            return http.ExchangeHeadVerdict.Reply(http.Response.json(refused, Complaint { error: "the token or setup code is refused" }))
+        }
+        let large = (meta.route_id == R_CHUNK_PUT || meta.route_id == R_RECORD_ADD || meta.route_id == R_BLOB_STORE) && declared_length(req) > BODY_LARGE
+        if large && !gate.with_mutex({ mut g => g.claim(meta.request_id, now, now + UPLOAD_HOLD_NS) }) {
+            return http.ExchangeHeadVerdict.Reply(wait_reply(429, "the relay is busy with other large bodies", 1))
+        }
+        http.ExchangeHeadVerdict.Proceed
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        gate.with_mutex({ mut g => g.release(meta.request_id) })
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == R_HEALTH {
+            return http.Outcome.Reply(http.Response.json(200, Health { version: VERSION.clone() }))
+        }
+        say(404, "not found")
+    }
+}
+
+fn still_here(gate: std.sync.Shared<std.sync.Mutex<Gate>>, id: str) fails { Refusal } {
+    if !gate.with_mutex({ mut g => g.holds(id) }) {
+        fail Refusal { status: 401, why: "the token is refused" }
+    }
+}
+
+fn save_device(folder: str, id: str, made_by: str, hash: [u8], created_ms: i64, seen_ms: i64) needs { std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let file = DeviceFile { hash: std.enc.hex_str(hash), made_by: made_by.clone(), created_ms, seen_ms }
+    write_aside(folder, "devices", id, std.bytes.of_str(std.json.encode(file)).view_of())?
+}
+
+fn note_seen(folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, id: str) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Refusal } {
+    let now = wall_ms()
+    let due = gate.with_mutex({ mut g =>
+        let stale = false
+        for i in 0..g.devices.len() {
+            if g.devices[i].id == id {
+                g.devices[i].seen_ms = now
+                stale = now - g.devices[i].saved_ms >= SEEN_SAVE_MS
+            }
+        }
+        stale
+    })
+    if !due { return }
+    shelf.with_mutex({ mut _s =>
+        let found = gate.with_mutex({ mut g =>
+            let out: Option<(Vec<u8>, i64, str)> = .None
+            for i in 0..g.devices.len() {
+                if g.devices[i].id == id {
+                    g.devices[i].saved_ms = now
+                    out = .Some((g.devices[i].hash.clone(), g.devices[i].created_ms, g.devices[i].made_by.clone()))
+                }
+            }
+            out
+        })
+        if found is .Some(row) { save_device(folder, id, row.2, row.0.view_of(), row.1, now)? }
+    })
+}
+
+fn make_vault(req: http.Request, folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>) -> http.Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, RelayCrypto } fails { Refusal } {
+    let asked = req.header("shunt-vault") ?? ""
+    let vault = if asked.is_empty() { random_hex(16)? } else { asked.clone() }
+    if !is_hex(vault, 32, 32) { fail Refusal { status: 400, why: "a vault id has 32 hexadecimal digits" } }
+    shelf.with_mutex({ mut s =>
+        if !setup_matches(req, gate) { fail Refusal { status: 403, why: "the setup code is refused" } }
+        let token = random_hex(32)?
+        let hash = digest_of_token(token)?
+        let id = random_hex(8)?
+        let now = wall_ms()
+        save_device(folder, id, "", hash.view_of(), now, now)?
+        let first: Vec<str> = [id.clone()]
+        save_state(folder, s.last, move first)?
+        write_aside(folder, "", "vault", std.bytes.of_str(vault).view_of())?
+        let _ = remove_if_there("$folder/setup-code")
+        gate.with_mutex({ mut g =>
+            g.vault = vault.clone()
+            g.setup.clear()
+            g.devices.push(Known { id: id.clone(), made_by: "", hash: hash.clone(), created_ms: now, seen_ms: now, saved_ms: now })
+        })
+        std.sys.Stdio.eprintln("shunt-relay: the vault was created with device $id")
+        http.Outcome.Reply(http.Response.json(201, VaultMade { vault: vault.clone(), device: id.clone(), token: token.clone() }))
+    })
+}
+
+fn add_device(req: http.Request, folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, RelayCrypto } fails { Refusal } {
+    let token = req.header("shunt-token") ?? ""
+    if !is_hex(token, 64, 64) { fail Refusal { status: 400, why: "a token has 64 hexadecimal digits" } }
+    let hash = digest_of_token(token)?
+    shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        if gate.with_mutex({ mut g => g.who(hash.view_of()) }) is .Some(known) {
+            return http.Outcome.Reply(http.Response.json(200, DeviceMade { id: known.clone() }))
+        }
+        if gate.with_mutex({ mut g => g.devices.len() }) >= DEVICES_MAX {
+            fail Refusal { status: 409, why: "the vault has its full number of devices" }
+        }
+        let id = random_hex(8)?
+        let now = wall_ms()
+        save_device(folder, id, by, hash.view_of(), now, 0)?
+        gate.with_mutex({ mut g =>
+            g.devices.push(Known { id: id.clone(), made_by: by.clone(), hash: hash.clone(), created_ms: now, seen_ms: 0, saved_ms: 0 })
+        })
+        save_state(folder, s.last, gate.with_mutex({ mut g => g.ids("") }))?
+        std.sys.Stdio.eprintln("shunt-relay: device $id was added by $by")
+        http.Outcome.Reply(http.Response.json(201, DeviceMade { id: id.clone() }))
+    })
+}
+
+fn list_devices(gate: std.sync.Shared<std.sync.Mutex<Gate>>, by: str) -> http.Outcome {
+    let rows = gate.with_mutex({ mut g =>
+        let out: Vec<DeviceRow> = []
+        for device in g.devices {
+            out.push(DeviceRow { id: device.id.clone(), made_by: device.made_by.clone(), seen_ms: device.seen_ms, this_one: device.id == by })
+        }
+        out
+    })
+    http.Outcome.Reply(http.Response.json(200, DeviceRows { devices: rows }))
+}
+
+fn revoke_device(folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str, id: str) -> http.Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, RelayCrypto } fails { Refusal } {
+    if !is_hex(id, 16, 16) { fail Refusal { status: 404, why: "no such device" } }
+    shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        if !gate.with_mutex({ mut g => g.holds(id) }) { fail Refusal { status: 404, why: "no such device" } }
+        if gate.with_mutex({ mut g => g.devices.len() }) <= 1 {
+            fail Refusal { status: 409, why: "the last device cannot be removed" }
+        }
+        save_state(folder, s.last, gate.with_mutex({ mut g => g.ids(id) }))?
+        try {
+            std.sys.Fs.remove("$folder/devices/$id")?
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("$folder/devices"))?
+        } catch {
+            std.sys.IoError { .. } => fail Refusal { status: 500, why: "the disk refused to remove the device" }
+        }
+        let made = gate.with_mutex({ mut g =>
+            let kept: Vec<Known> = []
+            let out: Vec<str> = []
+            for device in g.devices {
+                if device.id != id {
+                    if device.made_by == id { out.push(device.id.clone()) }
+                    kept.push(Known {
+                        id: device.id.clone(), made_by: device.made_by.clone(), hash: device.hash.clone(),
+                        created_ms: device.created_ms, seen_ms: device.seen_ms, saved_ms: device.saved_ms,
+                    })
+                }
+            }
+            g.devices = kept
+            g.post.forget(id)
+            out
+        })
+        std.sys.Stdio.eprintln("shunt-relay: device $id was revoked by $by")
+        http.Outcome.Reply(http.Response.json(200, Removed { made }))
+    })
+}
+
+fn parse_records(body: [u8]) -> Vec<Parcel> fails { Refusal } {
+    let reader = std.bytes.Reader.new(body)
+    let records: Vec<Parcel> = []
+    let total: u64 = 0
+    while !reader.is_empty() {
+        let .Some(length) = reader.u32_le() else { fail Refusal { status: 400, why: "a record is cut short" } }
+        if length == 0 { fail Refusal { status: 400, why: "a record is empty" } }
+        let .Some(count) = reader.take(1) else { fail Refusal { status: 400, why: "a record is cut short" } }
+        let .Some(needs) = read_needs(mut reader, count[0].to_u64()) else { fail Refusal { status: 400, why: "the contents of a record are not readable" } }
+        let .Some(data) = reader.take(length.to_u64()) else { fail Refusal { status: 400, why: "a record is cut short" } }
+        total += data.len()
+        if records.len() >= RECORDS_PER_POST || total > RECORD_BYTES_MAX {
+            fail Refusal { status: 413, why: "at most 256 records and 4 MiB" }
+        }
+        records.push(Parcel { data: data.to_vec(), needs })
+    }
+    records
+}
+
+fn add_records(req: http.Request, folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Random, RelayCrypto } fails { Refusal } {
+    let records = parse_records(req.body_bytes())?
+    let done = shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        let added = s.append(by, records.view_of())?
+        if added.absent.len() == 0 {
+            gate.with_mutex({ mut g => g.last = added.last })
+            save_state(folder, added.last, gate.with_mutex({ mut g => g.ids("") }))?
+        }
+        added
+    })
+    if done.absent.len() > 0 { return http.Outcome.Reply(http.Response.json(409, Lacking { absent: done.absent.clone() })) }
+    http.Outcome.Reply(http.Response.text(200, "${done.last}"))
+}
+
+fn blobs_asked(req: http.Request, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str, keep: bool) -> http.Outcome fails { Refusal } {
+    let body = req.body_bytes()
+    if body.len() % NEED_BYTES != 0 || body.len() > WANTS_MAX * NEED_BYTES { fail Refusal { status: 400, why: "each content has 33 bytes" } }
+    let reader = std.bytes.Reader.new(body)
+    let needs: Vec<Need> = []
+    while !reader.is_empty() {
+        let .Some(one) = read_needs(mut reader, 1) else { fail Refusal { status: 400, why: "a content id is not readable" } }
+        needs.push(copied_need(one[0]))
+    }
+    let absent = shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        let out: Vec<str> = []
+        let lacking: Vec<Need> = []
+        for need in needs {
+            let missing = s.absent_of(need.id, need.chunks)
+            if missing.len() > 0 { lacking.push(copied_need(need)) }
+            for name in missing { out.push(name.clone()) }
+        }
+        if keep { gate.with_mutex({ mut g => g.post.declare(by, lacking.view_of()) }) }
+        out
+    })
+    http.Outcome.Reply(http.Response.json(200, Lacking { absent }))
+}
+
+fn query_word(req: http.Request, name: str) -> str {
+    let raw = try { std.text.from_utf8_slice(req.query())? } catch {
+        std.Malformed { .. } => return ""
+    }
+    for part in raw.split("&") {
+        if part.starts_with("$name=") { return part[name.len() + 1..part.len()].clone() }
+    }
+    ""
+}
+
+fn with_news(mut data: Vec<u8>, gate: std.sync.Shared<std.sync.Mutex<Gate>>, by: str, boot: str, seen: u64) {
+    if boot.is_empty() { return }
+    let news = gate.with_mutex({ mut g => if g.post.has_news(by, boot, seen) { Option<News>.Some(g.post.news(by, boot, seen)) } else { Option<News>.None } })
+    let .Some(found) = news else { return }
+    let text = std.bytes.of_str(std.json.encode(found))
+    data.push_u32_le(NEWS_SIGN)
+    data.push_u32_le(text.len().to_u32())
+    data.push_bytes(text.view_of())
+}
+
+fn query_number(req: http.Request, name: str) -> u64 {
+    let raw = try { std.text.from_utf8_slice(req.query())? } catch {
+        std.Malformed { .. } => return 0
+    }
+    for part in raw.split("&") {
+        if part.starts_with("$name=") {
+            return std.num.parse_u64(part[name.len() + 1..part.len()]) ?? 0
+        }
+    }
+    0
+}
+
+fn records_after(req: http.Request, request: u64, chimes: std.sync.Shared<Chimes>, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, server: http.ServerHandle, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    let mark = query_number(req, "after")
+    let asked = query_number(req, "wait")
+    let boot = query_word(req, "boot")
+    let seen = query_number(req, "news")
+    let wait = if asked > WAIT_MAX_S { WAIT_MAX_S } else { asked }
+    if wait > 0 {
+        if gate.with_mutex({ mut g => g.begin_poll(by) }) is .Some(seat) {
+            let until = std.sys.Clock.now() + wait * 1_000_000_000
+            while !server.is_stopping() {
+                let ready = gate.with_mutex({ mut g => g.last > mark || !g.holds(by) || (!boot.is_empty() && g.post.has_news(by, boot, seen)) })
+                let now = std.sys.Clock.now()
+                if ready || now >= until { break }
+                rest(chimes, seat, until - now)
+            }
+            gate.with_mutex({ mut g => g.end_poll(by, seat) })
+        }
+    }
+    if !gate.with_mutex({ mut g => g.last > mark }) {
+        still_here(gate, by)?
+        let only: Vec<u8> = []
+        with_news(mut only, gate, by, boot, seen)
+        return bytes_reply(move only)
+    }
+    let large = shelf.with_mutex({ mut s => s.waiting_bytes(mark, BODY_LARGE)? }) > BODY_LARGE
+    if large { claim_download(gate, request, server)? }
+    let data = shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        s.after(mark)?
+    })
+    with_news(mut data, gate, by, boot, seen)
+    if large { return last_bytes_reply(move data) }
+    bytes_reply(move data)
+}
+
+fn drop_records(req: http.Request, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let body = req.body_bytes()
+    if body.len() % 8 != 0 || body.len() > DROP_MAX * 8 { fail Refusal { status: 400, why: "numbers have 8 bytes each" } }
+    let reader = std.bytes.Reader.new(body)
+    let numbers: Vec<u64> = []
+    while reader.u64_le() is .Some(n) {
+        numbers.push(n)
+    }
+    let dropped = shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        s.drop_content(numbers.view_of())?
+    })
+    http.Outcome.Reply(http.Response.text(200, "$dropped"))
+}
+
+fn tell_arrived(gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: Shelf, id: str) {
+    gate.with_mutex({ mut g =>
+        if g.post.asked.lookup(id) is .Some(asked) {
+            if shelf.absent_of(id, asked.chunks).len() == 0 { g.post.arrived(id) }
+        }
+    })
+}
+
+struct Piece {
+    id: str
+    chunk: u64
+}
+
+fn read_piece(mut reader: std.bytes.Reader) -> Piece fails { Refusal } {
+    let id = if reader.take(32) is .Some(raw) { std.enc.hex_str(raw) } else { fail Refusal { status: 400, why: "a content id is not readable" } }
+    let chunk: u64 = if reader.take(1) is .Some(one) { one[0].to_u64() } else { fail Refusal { status: 400, why: "a content id is not readable" } }
+    if chunk >= CHUNKS_PER_BLOB { fail Refusal { status: 400, why: "a chunk number is too large" } }
+    Piece { id, chunk }
+}
+
+fn fetch_group(req: http.Request, request: u64, server: http.ServerHandle, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Clock } fails { Refusal } {
+    let reader = std.bytes.Reader.new(req.body_bytes())
+    let pieces: Vec<Piece> = []
+    while !reader.is_empty() {
+        if pieces.len() == GROUP_MAX { fail Refusal { status: 413, why: "too many contents in one request" } }
+        pieces.push(read_piece(mut reader)?)
+    }
+    claim_download(gate, request, server)?
+    let out: Vec<u8> = []
+    shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        for piece in pieces {
+            let size = s.chunk_bytes(piece.id, piece.chunk)?
+            if out.len() > 0 && out.len() + size > CHUNK_BYTES_MAX { break }
+            out.push_u32_le(size.to_u32())
+            if size > 0 { out.push_bytes(s.chunk(piece.id, piece.chunk)?.view_of()) }
+        }
+    })
+    last_bytes_reply(move out)
+}
+
+fn store_group(req: http.Request, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Random } fails { Refusal } {
+    let reader = std.bytes.Reader.new(req.body_bytes())
+    let count: u64 = 0
+    while !reader.is_empty() {
+        count += 1
+        if count > GROUP_MAX { fail Refusal { status: 413, why: "too many contents in one request" } }
+        let piece = read_piece(mut reader)?
+        let .Some(length) = reader.u32_le() else { fail Refusal { status: 400, why: "a chunk is cut short" } }
+        let .Some(data) = reader.take(length.to_u64()) else { fail Refusal { status: 400, why: "a chunk is cut short" } }
+        if data.len() == 0 || data.len() > CHUNK_BYTES_MAX { fail Refusal { status: 400, why: "a chunk is empty or too large" } }
+        shelf.with_mutex({ mut s =>
+            still_here(gate, by)?
+            s.put_chunk(piece.id, piece.chunk, data)?
+            tell_arrived(gate, s, piece.id)
+        })
+    }
+    plain(204)
+}
+
+fn chunk_route(req: http.Request, route: u32, request: u64, server: http.ServerHandle, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Refusal } {
+    let id = req.param(0) ?? ""
+    let number = req.param(1) ?? ""
+    if !is_hex(id, 32, 128) || number.len() > 2 { fail Refusal { status: 404, why: "no such blob" } }
+    let chunk = try { std.num.parse_u64(number)? } catch {
+        std.Malformed { .. } => fail Refusal { status: 404, why: "no such blob" }
+        std.Overflow { .. } => fail Refusal { status: 404, why: "no such blob" }
+    }
+    if chunk >= CHUNKS_PER_BLOB { fail Refusal { status: 404, why: "no such blob" } }
+    if route == R_CHUNK_PUT {
+        let data = req.body_bytes()
+        if data.len() == 0 { fail Refusal { status: 400, why: "a chunk is empty" } }
+        shelf.with_mutex({ mut s =>
+            still_here(gate, by)?
+            s.put_chunk(id, chunk, req.body_bytes())?
+            tell_arrived(gate, s, id)
+        })
+        return plain(204)
+    }
+    if route == R_CHUNK_GET {
+        let large = shelf.with_mutex({ mut s => s.chunk_bytes(id, chunk)? }) > BODY_LARGE
+        if large { claim_download(gate, request, server)? }
+        let data = shelf.with_mutex({ mut s =>
+            still_here(gate, by)?
+            s.chunk(id, chunk)?
+        })
+        if large { return last_bytes_reply(move data) }
+        return bytes_reply(move data)
+    }
+    let left = shelf.with_mutex({ mut s =>
+        still_here(gate, by)?
+        s.remove_chunk(id, chunk)?
+    })
+    http.Outcome.Reply(http.Response.text(200, left.clone()))
+}
+
+fn slot_route(req: http.Request, route: u32, gate: std.sync.Shared<std.sync.Mutex<Gate>>) -> http.Outcome needs { std.sys.Clock, RelayCrypto } fails { Refusal } {
+    let known = known_caller(req, gate) ?? ""
+    let name = req.param(0) ?? ""
+    if !is_hex(name, 32, 32) { fail Refusal { status: 404, why: "no such slot" } }
+    let now = std.sys.Clock.now()
+    let answer = if route == R_SLOT_PUT {
+        let size = req.body_bytes().len()
+        if size == 0 || size > SLOT_BYTES_MAX { fail Refusal { status: 413, why: "a sealed message has at most 16 KiB" } }
+        gate.with_mutex({ mut g => g.leave(name, req.body_bytes(), now) })
+    } else {
+        let authorized = !known.is_empty()
+        gate.with_mutex({ mut g => g.take(name, authorized, now) })
+    }
+    if answer.status == 429 {
+        return http.Outcome.Reply(wait_reply(429, "the pairing limit is reached", answer.wait_s))
+    }
+    if answer.status == 409 { return say(409, "the slot is in use") }
+    if answer.status == 404 { return say(404, "no such slot") }
+    if route == R_SLOT_PUT { return plain(answer.status) }
+    bytes_reply(answer.sealed.clone())
+}
+
+fn wakes(route: u32) -> bool {
+    route == R_RECORD_ADD || route == R_CHUNK_PUT || route == R_BLOB_STORE || route == R_BLOB_WANTED || route == R_DEVICE_REVOKE
+}
+
+fn work(req: http.Request, route: u32, request: u64, folder: str, chimes: std.sync.Shared<Chimes>, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, server: http.ServerHandle) -> http.Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, RelayCrypto } fails { Refusal } {
+    if route == R_VAULT { return make_vault(req, folder, gate, shelf)? }
+    if route == R_SLOT_GET { return slot_route(req, route, gate)? }
+    let by = caller(req, gate)?
+    note_seen(folder, gate, shelf, by)?
+    if route == R_DEVICE_ADD { return add_device(req, folder, gate, shelf, by)? }
+    if route == R_DEVICE_LIST { return list_devices(gate, by) }
+    if route == R_DEVICE_REVOKE {
+        let id = req.param(0) ?? ""
+        return revoke_device(folder, gate, shelf, by, id)?
+    }
+    if route == R_RECORD_ADD { return add_records(req, folder, gate, shelf, by)? }
+    if route == R_RECORD_AFTER { return records_after(req, request, chimes, gate, shelf, server, by)? }
+    if route == R_RECORD_DROP { return drop_records(req, gate, shelf, by)? }
+    if route == R_SLOT_PUT { return slot_route(req, route, gate)? }
+    if route == R_BLOB_FETCH { return fetch_group(req, request, server, gate, shelf, by)? }
+    if route == R_BLOB_STORE { return store_group(req, gate, shelf, by)? }
+    if route == R_BLOB_ABSENT || route == R_BLOB_WANTED { return blobs_asked(req, gate, shelf, by, route == R_BLOB_WANTED)? }
+    chunk_route(req, route, request, server, gate, shelf, by)?
+}
+
+pub layer Work(
+    folder: str,
+    chimes: std.sync.Shared<Chimes>,
+    gate: std.sync.Shared<std.sync.Mutex<Gate>>,
+    shelf: std.sync.Shared<std.sync.Mutex<Shelf>>,
+    server: http.ServerHandle,
+): http.WorkerHandler needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, RelayCrypto } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        try {
+            let done = work(req, meta.route_id, meta.request_id, folder, chimes, gate, shelf, server)?
+            if wakes(meta.route_id) { ring(chimes) }
+            done
+        } catch {
+            Refusal { status, why } => {
+                if status >= 500 { std.sys.Stdio.eprintln("shunt-relay: $why") }
+                if status == 429 {
+                    http.Outcome.Reply(wait_reply(429, why, 1))
+                } else {
+                    say(status, why)
+                }
+            }
+        }
+    }
+}

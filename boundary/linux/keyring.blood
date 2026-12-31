@@ -1,0 +1,316 @@
+namespace shunt.linux
+
+pub fn from_desk(t: blib_linux_desk.Trouble) -> shunt.Trouble {
+    match t {
+        .Missing { what } => shunt.Trouble.Missing { what: what.clone() }
+        .Refused { why } => shunt.Trouble.Refused { why: why.clone() }
+        .Broken { why } => shunt.Trouble.Broken { why: why.clone() }
+        .TimedOut { what } => shunt.Trouble.TimedOut { what: what.clone() }
+        .Away { what } => shunt.Trouble.Away { what: what.clone() }
+    }
+}
+
+pub fn bus_address(env: std.sys.EnvMap) -> str {
+    let given = env.get("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    if given.len > 0 { return given }
+    let runtime = env.get("XDG_RUNTIME_DIR") ?? ""
+    if runtime.starts_with("/") { "unix:path=$runtime/bus" } else { "" }
+}
+
+pub fn child_env(env: std.sys.EnvMap) -> Vec<str> {
+    [
+        "${std.text.from_utf8_lossy(entry.key.view_of())}=${std.text.from_utf8_lossy(entry.value.view_of())}"
+        for entry in env.entries_bytes()
+    ]
+}
+
+pub fn system_program(name: str) -> str needs { std.sys.Fs } fails { shunt.Trouble } {
+    let path = "/usr/bin/$name"
+    let seen = try std.sys.Fs.stat(path)
+    if seen is .Err(_) { fail shunt.Trouble.Missing { what: name.clone() } }
+    path
+}
+
+pub fn find_program(env: std.sys.EnvMap, name: str) -> Option<str> needs { std.sys.Fs } {
+    let folders = env.get("PATH") ?? "/usr/bin:/bin"
+    for folder in folders.split(":") {
+        if !folder.starts_with("/") { continue }
+        let candidate = "$folder/$name"
+        let seen = try std.sys.Fs.stat(candidate)
+        if seen is .Ok(stat) {
+            if !(stat.kind is .Dir) && (stat.mode & 0o111u16) != 0u16 { return .Some(candidate) }
+        }
+        let linked = try std.sys.Fs.resolve(candidate)
+        if linked is .Ok(target) {
+            let followed = try std.sys.Fs.stat(target)
+            if followed is .Ok(stat) {
+                if !(stat.kind is .Dir) && (stat.mode & 0o111u16) != 0u16 { return .Some(candidate) }
+            }
+        }
+    }
+    .None
+}
+
+namespace shunt.keyring
+
+pub const APP: str = "perfuse"
+pub const PROMPT_WAIT_NS: u64 = 120_000_000_000
+pub const SECRET_MAX_BYTES: u64 = 65_536
+const NAME_MAX_BYTES: u64 = 128
+const WAIT_NS: u64 = 5_000_000_000
+const SLICE_NS: u64 = 50_000_000
+const ITEMS_MAX: u64 = 32
+const SERVICE: str = "org.freedesktop.secrets"
+const SERVICE_PATH: str = "/org/freedesktop/secrets"
+const SERVICE_IFACE: str = "org.freedesktop.Secret.Service"
+const COLLECTION_IFACE: str = "org.freedesktop.Secret.Collection"
+const ITEM_IFACE: str = "org.freedesktop.Secret.Item"
+const PROMPT_IFACE: str = "org.freedesktop.Secret.Prompt"
+const PROPERTIES_IFACE: str = "org.freedesktop.DBus.Properties"
+
+pub struct Store {
+    pub address: str
+    pub prompt_ns: u64 = PROMPT_WAIT_NS
+    dismissed: bool = false
+}
+
+pub linear struct Link {
+    bus: blib_linux_desk.dbus.Bus
+    owner: str
+    session: str
+}
+
+fn text(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.text(value) }
+
+fn object(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.path(value) }
+
+fn call(link: Link, path: str, interface: str, member: str) -> blib_linux_desk.dbus.Message {
+    blib_linux_desk.dbus.method(destination: link.owner.clone(), path: path.clone(), interface: interface.clone(), member: member.clone())
+}
+
+fn greet(mut link: Link) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    link.owner = link.bus.owner(SERVICE, WAIT_NS)?
+    let open = call(link, SERVICE_PATH, SERVICE_IFACE, "OpenSession").with(text("plain")).with(blib_linux_desk.dbus.variant(text("")))
+    let opened = link.bus.invoke(open, WAIT_NS)?
+    link.session = opened.arg(1).as_text()
+    if link.session.len == 0 { fail blib_linux_desk.Trouble.Broken { why: "the keyring opened no session" } }
+}
+
+fn dial(address: str) -> Link needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let bus = blib_linux_desk.dbus.connect(address, WAIT_NS)?
+    let link = Link { bus: move bus, owner: "", session: "" }
+    let ready = try greet(mut link)
+    match ready {
+        .Ok(_) => move link
+        .Err(e) => {
+            link.hang_up()
+            match e {
+                .Missing { .. } => fail blib_linux_desk.Trouble.Missing { what: "a keyring service" }
+                _ => fail e
+            }
+        }
+    }
+}
+
+pub fn Link.hang_up(move link: Link) needs { std.sys.Net } {
+    let Link { bus, .. } = move link
+    bus.close()
+}
+
+fn attributes(name: str) -> blib_linux_desk.dbus.Value {
+    blib_linux_desk.dbus.strings([("app", APP.clone()), ("name", name.clone())])
+}
+
+fn paths(value: blib_linux_desk.dbus.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in value.items() {
+        if out.len() >= ITEMS_MAX { break }
+        out.push(item.as_text())
+    }
+    out
+}
+
+fn path_list(all: [str]) -> blib_linux_desk.dbus.Value {
+    blib_linux_desk.dbus.Value.Array { of: "o", items: [object(one) for one in all] }
+}
+
+fn search(mut link: Link, name: str) -> (Vec<str>, Vec<str>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let message = call(link, SERVICE_PATH, SERVICE_IFACE, "SearchItems").with(attributes(name))
+    let found = link.bus.invoke(message, WAIT_NS)?
+    (paths(found.arg(0)), paths(found.arg(1)))
+}
+
+fn completion(mut link: Link, prompt: str, wait_ns: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let began = std.sys.Clock.now()
+    loop {
+        let got = link.bus.pending()?
+        match move got {
+            .Some(m) => {
+                if link.bus.answer_peer(m)? { continue }
+                if m.kind != blib_linux_desk.dbus.SIGNAL { continue }
+                if m.sender == blib_linux_desk.dbus.DAEMON && m.member == "NameOwnerChanged" && m.arg(0).as_text() == SERVICE && m.arg(2).as_text() != link.owner {
+                    fail blib_linux_desk.Trouble.Away { what: "the keyring service" }
+                }
+                if m.sender == link.owner && m.path == prompt && m.interface == PROMPT_IFACE && m.member == "Completed" {
+                    return m.arg(0).as_number() == 0
+                }
+            }
+            .None => {
+                let spent = std.sys.Clock.now() - began
+                if spent >= wait_ns { fail blib_linux_desk.Trouble.TimedOut { what: "the keyring prompt" } }
+                let _ = blib_linux_desk.dbus.wait_readable(link.bus.raw_fd(), std.num.min(wait_ns - spent, SLICE_NS))?
+            }
+        }
+    }
+}
+
+fn show_prompt(mut link: Link, mut store: Store, prompt: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    if prompt == "/" || prompt.len == 0 { return }
+    if store.dismissed { fail blib_linux_desk.Trouble.Refused { why: "the keyring stays locked, because its prompt was closed" } }
+    link.bus.subscribe("type='signal',sender='$SERVICE',interface='$PROMPT_IFACE',member='Completed'")?
+    link.bus.subscribe("type='signal',sender='${blib_linux_desk.dbus.DAEMON}',member='NameOwnerChanged',arg0='$SERVICE'")?
+    let _ = link.bus.invoke(call(link, prompt, PROMPT_IFACE, "Prompt").with(text("")), WAIT_NS)?
+    let answered: Result<bool, blib_linux_desk.Trouble> = try completion(mut link, prompt, store.prompt_ns)
+    match answered {
+        .Ok(agreed) => {
+            if !agreed {
+                store.dismissed = true
+                fail blib_linux_desk.Trouble.Refused { why: "the keyring prompt was closed" }
+            }
+        }
+        .Err(e) => {
+            if e is .TimedOut { .. } { store.dismissed = true }
+            fail e.clone()
+        }
+    }
+}
+
+fn unlock(mut link: Link, mut store: Store, targets: [str]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let message = call(link, SERVICE_PATH, SERVICE_IFACE, "Unlock").with(path_list(targets))
+    let reply = link.bus.invoke(message, WAIT_NS)?
+    show_prompt(mut link, mut store, reply.arg(1).as_text())?
+}
+
+fn read(mut link: Link, mut store: Store, name: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let found = search(mut link, name)?
+    if found.0.len() == 0 && found.1.len() > 0 {
+        unlock(mut link, mut store, found.1.view_of())?
+        found = search(mut link, name)?
+        if found.0.len() == 0 { fail blib_linux_desk.Trouble.Refused { why: "the keyring stays locked" } }
+    }
+    if found.0.len() == 0 { return .None }
+    let message = call(link, found.0[0], ITEM_IFACE, "GetSecret").with(object(link.session))
+    let reply = link.bus.invoke(message, WAIT_NS)?
+    let parts = reply.arg(0).items()
+    if parts.len() != 4 { fail blib_linux_desk.Trouble.Broken { why: "the keyring answered with no secret" } }
+    .Some(parts[2].as_bytes())
+}
+
+fn write(mut link: Link, mut store: Store, name: str, secret: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let alias = link.bus.invoke(call(link, SERVICE_PATH, SERVICE_IFACE, "ReadAlias").with(text("default")), WAIT_NS)?
+    let collection = alias.arg(0).as_text()
+    if collection == "/" || collection.len == 0 { fail blib_linux_desk.Trouble.Missing { what: "a default keyring" } }
+    let asked = call(link, collection, PROPERTIES_IFACE, "Get").with(text(COLLECTION_IFACE)).with(text("Locked"))
+    let locked = link.bus.invoke(asked, WAIT_NS)?
+    let targets: Vec<str> = [collection.clone()]
+    if locked.arg(0).as_number() != 0 { unlock(mut link, mut store, targets.view_of())? }
+    let properties = blib_linux_desk.dbus.dict([
+        blib_linux_desk.dbus.entry("org.freedesktop.Secret.Item.Label", text("Shunt $name")),
+        blib_linux_desk.dbus.entry("org.freedesktop.Secret.Item.Attributes", attributes(name)),
+    ])
+    let held = blib_linux_desk.dbus.Value.Struct([
+        object(link.session),
+        blib_linux_desk.dbus.Value.Bytes([]),
+        blib_linux_desk.dbus.Value.Bytes(secret.to_vec()),
+        text("application/octet-stream"),
+    ])
+    let message = call(link, collection, COLLECTION_IFACE, "CreateItem").with(properties).with(held).with(blib_linux_desk.dbus.Value.Bool(true))
+    let reply = link.bus.invoke(message, WAIT_NS)?
+    show_prompt(mut link, mut store, reply.arg(1).as_text())?
+}
+
+fn erase(mut link: Link, mut store: Store, name: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let found = search(mut link, name)?
+    if found.1.len() > 0 {
+        unlock(mut link, mut store, found.1.view_of())?
+        found = search(mut link, name)?
+        if found.1.len() > 0 { fail blib_linux_desk.Trouble.Refused { why: "the keyring stays locked" } }
+    }
+    for item in found.0 {
+        let reply = link.bus.invoke(call(link, item, ITEM_IFACE, "Delete"), WAIT_NS)?
+        show_prompt(mut link, mut store, reply.arg(0).as_text())?
+    }
+}
+
+fn check_name(name: str) fails { shunt.Trouble } {
+    if name.len == 0 || name.len > NAME_MAX_BYTES { fail shunt.Trouble.Refused { why: "a keyring name of 1 to 128 bytes is wanted" } }
+}
+
+pub fn load(mut store: Store, name: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    check_name(name)?
+    let dialed = try dial(store.address)
+    match move dialed {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(link) => {
+            let done: Result<Option<Vec<u8>>, blib_linux_desk.Trouble> = try read(mut link, mut store, name)
+            link.hang_up()
+            match done {
+                .Ok(found) => found.clone()
+                .Err(e) => fail shunt.linux.from_desk(e)
+            }
+        }
+    }
+}
+
+pub fn save(mut store: Store, name: str, secret: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    check_name(name)?
+    if secret.len() > SECRET_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: secret.len() } }
+    let dialed = try dial(store.address)
+    match move dialed {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(link) => {
+            let done: Result<(), blib_linux_desk.Trouble> = try write(mut link, mut store, name, secret)
+            link.hang_up()
+            if done is .Err(e) { fail shunt.linux.from_desk(e) }
+        }
+    }
+}
+
+pub fn forget(mut store: Store, name: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    check_name(name)?
+    let dialed = try dial(store.address)
+    match move dialed {
+        .Err(e) => fail shunt.linux.from_desk(e)
+        .Ok(link) => {
+            let done: Result<(), blib_linux_desk.Trouble> = try erase(mut link, mut store, name)
+            link.hang_up()
+            if done is .Err(e) { fail shunt.linux.from_desk(e) }
+        }
+    }
+}
+
+fn opened(env: std.sys.EnvMap) -> std.sync.Mutex<Store> {
+    std.sync.Mutex.new(Store { address: shunt.linux.bus_address(env) })
+}
+
+pub layer shunt.Keyring.SecretService(move env: std.sys.EnvMap): shunt.Keyring needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let held: std.sync.Mutex<Store> = opened(env)
+
+    fn load(name: str) -> Option<Vec<u8>> fails { shunt.Trouble } {
+        let done: Result<Option<Vec<u8>>, shunt.Trouble> = held.with { mut store => try shunt.keyring.load(mut store, name) }
+        match done {
+            .Ok(found) => found.clone()
+            .Err(e) => fail e.clone()
+        }
+    }
+
+    fn save(name: str, secret: [u8]) fails { shunt.Trouble } {
+        let done: Result<(), shunt.Trouble> = held.with { mut store => try shunt.keyring.save(mut store, name, secret) }
+        if done is .Err(e) { fail e.clone() }
+    }
+
+    fn forget(name: str) fails { shunt.Trouble } {
+        let done: Result<(), shunt.Trouble> = held.with { mut store => try shunt.keyring.forget(mut store, name) }
+        if done is .Err(e) { fail e.clone() }
+    }
+}

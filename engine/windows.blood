@@ -1,0 +1,178 @@
+namespace shunt.host
+
+const KEYBOARD_MS: i64 = 40
+pub const KEYBOARD_TRIES: u64 = 40
+const AGE_SECONDS: i64 = 30
+const TOP_SHARE: f64 = 0.36
+
+pub enum Msg {
+    Panel { msg: shunt.window.PanelMsg }
+    Settings { msg: shunt.window.SettingsMsg }
+    PanelChanged { info: ui.WindowInfo }
+    SettingsChanged { info: ui.WindowInfo }
+    MailCame
+    Tick
+    Quit
+}
+
+pub struct Face {
+    pub panel: shunt.window.State
+    pub settings: shunt.window.SettingsState
+    pub shown: bool = false
+    pub settings_shown: bool = false
+    pub spot: ui.app.Point
+    pub had_focus: bool = false
+    pub settings_focus: bool = false
+    pub keyboard_tries: u64 = 0
+    pub settings_tries: u64 = 0
+    pub dark: bool = true
+    pub reduced: bool = false
+    pub wake: i32 = -1
+    pub turn_ms: Option<i64> = .None
+    pub mail_due: bool = true
+    pub leaving: bool = false
+    pub dressed: bool = false
+    pub settings_dressed: bool = false
+    pub pulse: Option<Pulse> = .None
+    pub open_due: Option<str> = .None
+    pub asked_first: bool = false
+    pub reader_asked: bool = false
+    pub keys_asked: bool = false
+    pub name_asked: bool = false
+    pub keys_sent: str = ""
+    pub shown_at: u64 = 0
+    pub keyboard_at: u64 = 0
+    pub keys_custom: bool = false
+    pub ear: bool = false
+}
+
+pub fn Face.new() -> Face {
+    Face { panel: shunt.window.State.new(true), settings: shunt.window.SettingsState.new(true), spot: ui.app.Point.new(0.0, 0.0) }
+}
+
+pub fn Face.clock(mut f: Face) needs { ui.WindowHost, std.sys.Clock } {
+    let now = ui.WindowHost.now_ns()
+    let wall = shunt.engine.now_ms()
+    f.panel.clock(now, wall)
+    f.settings.clock(now, wall)
+}
+
+pub fn zone_s() -> i64 needs { std.sys.Clock } {
+    let at = std.sys.Clock.wall()
+    let here = try std.time.local(at)
+    let .Ok(near) = here else { return 0 }
+    let far = std.time.utc(at)
+    let days = std.time.days_from_civil(near.date) - std.time.days_from_civil(far.date)
+    let near_s = near.time.hour.to_i64() * 3_600 + near.time.minute.to_i64() * 60
+    let far_s = far.time.hour.to_i64() * 3_600 + far.time.minute.to_i64() * 60
+    days * 86_400 + near_s - far_s
+}
+
+fn look(f: Face, kind: ui.app.WindowKind, dark: bool) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind
+        theme: if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+        motion: if f.reduced { ui.MotionPref.Reduced } else { ui.MotionPref.Full }
+    }
+}
+
+fn panel_kind(f: Face) -> ui.app.WindowKind {
+    ui.app.WindowKind.FloatingPanel { size: shunt.window.panel_size(f.panel), origin: .Some(f.spot), focus: ui.PanelFocus.Activating, visible: f.shown }
+}
+
+pub fn settings_size(s: shunt.window.SettingsState) -> ui.Size {
+    let scale = s.scale()
+    if s.first { return ui.Size { w: shunt.window.FIRST_WIDE * scale, h: shunt.window.FIRST_TALL * scale } }
+    ui.Size { w: shunt.window.SETTINGS_WIDE * scale, h: shunt.window.SETTINGS_TALL * scale }
+}
+
+fn settings_kind(f: Face) -> ui.app.WindowKind {
+    let size = settings_size(f.settings)
+    ui.app.WindowKind.Standard { initial_size: size, min: .Some(size), close: ui.app.ClosePolicy.Ask }
+}
+
+pub fn face_declare(f: Face, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Panel, PANEL_TITLE, look(f, panel_kind(f), f.panel.dark()))
+    sh.on_change { info => .PanelChanged { info } }
+    if f.settings_shown {
+        if f.settings_tries > 0 { sh.every("settings keyboard", std.time.millis(KEYBOARD_MS), .Tick) }
+        sh.window_with(.Settings, SETTINGS_TITLE, look(f, settings_kind(f), f.settings.dark()))
+        sh.on_change { info => .SettingsChanged { info } }
+        sh.on_close(.Settings { msg: .Close })
+    }
+    sh.on_quit(.Quit)
+    if f.wake >= 0 { sh.fd(f.wake, .MailCame) }
+    if f.turn_ms is .Some(ms) { sh.every("front", std.time.millis(ms), .Tick) }
+    if f.shown {
+        sh.every("age", std.time.seconds(AGE_SECONDS), .Tick)
+        if f.keyboard_tries > 0 { sh.every("keyboard", std.time.millis(KEYBOARD_MS), .Tick) }
+        if f.keyboard_at > 0 { sh.at("release", f.keyboard_at, .Tick) }
+        if f.panel.note_until > 0 { sh.at("note", f.panel.note_until, .Tick) }
+        if f.panel.close_at > 0 { sh.at("close", f.panel.close_at, .Tick) }
+        let thumb = f.panel.scrolled_at + shunt.window.THUMB_NS
+        if f.panel.scrolled_at > 0 && f.panel.now_ns < thumb { sh.at("thumb", thumb, .Tick) }
+    }
+}
+
+fn wrap_panel(move msg: shunt.window.PanelMsg) -> Msg { .Panel { msg: move msg } }
+
+fn wrap_settings(move msg: shunt.window.SettingsMsg) -> Msg { .Settings { msg: move msg } }
+
+pub fn face_draw(win: Win, f: Face, mut v: ui.View<Msg>) {
+    match win {
+        .Panel => v.scope(shunt.window.HOST_KEY, wrap_panel, |mut inner| { shunt.window.draw_panel(f.panel, mut inner) })
+        .Settings => v.scope(shunt.window.HOST_KEY, wrap_settings, |mut inner| {
+            if f.settings.first { shunt.window.draw_first_start(f.settings, mut inner) } else { shunt.window.draw_settings(f.settings, mut inner) }
+        })
+    }
+}
+
+fn to_panel(mut f: Face, move msg: shunt.window.PanelMsg, mut cmds: ui.Cmds<Msg>) {
+    let inner = ui.Cmds.new<shunt.window.PanelMsg>()
+    shunt.window.panel_update(mut f.panel, move msg, mut inner)
+    inner.drain(|move effect| { cmds.push(effect.map(wrap_panel)) })
+}
+
+fn to_settings(mut f: Face, move msg: shunt.window.SettingsMsg, mut cmds: ui.Cmds<Msg>) {
+    let inner = ui.Cmds.new<shunt.window.SettingsMsg>()
+    shunt.window.settings_update(mut f.settings, move msg, mut inner)
+    inner.drain(|move effect| { cmds.push(effect.map(wrap_settings)) })
+}
+
+pub fn face_update(mut f: Face, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost, std.sys.Clock } {
+    f.clock()
+    match move msg {
+        .Panel { msg: one } => to_panel(mut f, move one, mut cmds)
+        .Settings { msg: one } => to_settings(mut f, move one, mut cmds)
+        .PanelChanged { info } => {
+            let lost = f.had_focus && !info.focused
+            if info.focused {
+                f.keyboard_tries = 0
+                if !f.had_focus { cmds.focus(shunt.window.panel_field_id()) }
+            }
+            f.had_focus = info.focused
+            if lost && f.shown { to_panel(mut f, .Away, mut cmds) }
+        }
+        .SettingsChanged { info } => {
+            let lost = f.settings_focus && !info.focused
+            if info.focused { f.settings_tries = 0 }
+            f.settings_focus = info.focused
+            if lost { to_settings(mut f, .Away, mut cmds) }
+        }
+        .MailCame => f.mail_due = true
+        .Tick => f.panel.tick()
+        .Quit => f.leaving = true
+    }
+}
+
+pub fn Face.place(mut f: Face, display: ui.DisplayMetrics) {
+    let seat = std.simd.f32x4.to_array(display.visible)
+    if seat[2] <= 0.0 || seat[3] <= 0.0 { return }
+    f.panel.room = std.f32.min(seat[2] / shunt.window.WINDOW_WIDE, seat[3] / shunt.window.WINDOW_TALL)
+    f.settings.room = std.f32.min(seat[2] / shunt.window.SETTINGS_WIDE, seat[3] / shunt.window.SETTINGS_TALL)
+    let size = shunt.window.panel_size(f.panel)
+    let left = seat[0] + (seat[2] - size.w) / 2.0
+    let down = (seat[3] - size.h) * TOP_SHARE.to_f32()
+    let top = if display.flags & ui.DISPLAY_TOP_LEFT_ORIGIN != 0 { seat[1] + down } else { seat[1] + seat[3] - size.h - down }
+    f.spot = ui.app.Point.new(std.f32.round(left), std.f32.round(top))
+}

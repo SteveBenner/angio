@@ -1,0 +1,353 @@
+namespace shunt.engine
+
+pub const VAULT_NAME: str = "vault"
+const STARTED_NAME: str = "started"
+const RECOVERY_DOMAIN: str = "perfuse.v1.recovery"
+const NONCE_BYTES: u64 = 24
+const MAC_BYTES: u64 = 16
+const CODE_FILE: str = "shunt-recovery-code.txt"
+
+@derive(std.Json)
+struct EpochLine {
+    n: u32
+    key: str
+}
+
+@derive(std.Json)
+struct VaultEntry {
+    schema: u32
+    vault: str
+    epochs: Vec<EpochLine>
+    device: str
+    secret: str
+    public: str
+    recovery: str
+}
+
+@derive(std.Json)
+struct RecoveryBody {
+    schema: u32
+    vault: str
+    epochs: Vec<EpochLine>
+}
+
+fn broken(why: str) -> shunt.Trouble { .Broken { why: why.clone() } }
+
+fn random_bytes(n: u64) -> Vec<u8> needs { std.sys.Random } fails { shunt.Trouble } {
+    try { std.sys.Random.bytes(n)? } catch {
+        std.os.Errno { .. } => fail broken("no random bytes from the system")
+    }
+}
+
+fn unhex(text: str) -> Vec<u8> fails { shunt.Trouble } {
+    try { std.enc.hex_decode_vec(text)? } catch {
+        std.Malformed { .. } => fail broken("a key is not readable")
+    }
+}
+
+fn epoch_keys(epochs: Vec<EpochLine>) -> Vec<(u32, Vec<u8>)> fails { shunt.Trouble } {
+    let out: Vec<(u32, Vec<u8>)> = []
+    for e in epochs { out.push((e.n, unhex(e.key)?)) }
+    out
+}
+
+fn entry_bytes(entry: VaultEntry) -> Vec<u8> {
+    std.bytes.of_str(std.json.encode(entry))
+}
+
+fn read_entry(data: Vec<u8>) -> VaultEntry fails { shunt.Trouble } {
+    let .Some(text) = (try std.text.from_utf8_slice(data.view_of())).ok() else { fail broken("the keyring entry is not readable") }
+    let .Some(entry) = (try std.json.decode<VaultEntry>(text)).ok() else { fail broken("the keyring entry is not readable") }
+    if entry.schema != 1 || entry.epochs.is_empty() { fail broken("the keyring entry is from another version") }
+    entry
+}
+
+fn saved(entry: VaultEntry) needs { shunt.Keyring } fails { shunt.Trouble } {
+    shunt.Keyring.save(VAULT_NAME, entry_bytes(entry))?
+    let .Some(back) = shunt.Keyring.load(VAULT_NAME)? else { fail broken("the keyring did not keep the key") }
+    let kept = entry_bytes(entry)
+    if !std.crypto.ct_eq(back.view_of(), kept.view_of()) { fail broken("the keyring did not keep the key") }
+}
+
+fn recovery_key(code: str) -> Vec<u8> needs { shunt.PairingCrypto } fails { shunt.Trouble } {
+    let secret = shunt.pair_code_read(code)?
+    let key = Vec.filled<u8>(32, 0)
+    let label = std.bytes.of_str(RECOVERY_DOMAIN)
+    shunt.PairingCrypto.keyed(mut key, secret.view_of(), label.view_of())
+    shunt.PairingCrypto.wipe(mut secret)
+    key
+}
+
+fn seal_recovery(vault: str, epochs: Vec<EpochLine>, code: str) -> Vec<u8> needs { shunt.PairingCrypto, std.sys.Random } fails { shunt.Trouble } {
+    let key = recovery_key(code)?
+    let nonce = random_bytes(NONCE_BYTES)?
+    let lines: Vec<EpochLine> = []
+    for e in epochs { lines.push(EpochLine { n: e.n, key: e.key.clone() }) }
+    let body = std.json.encode(RecoveryBody { schema: 1, vault: vault.clone(), epochs: lines })
+    let plain = std.bytes.of_str(body)
+    let cipher = Vec.filled<u8>(plain.len(), 0)
+    let mac = Vec.filled<u8>(MAC_BYTES, 0)
+    let label = std.bytes.of_str(RECOVERY_DOMAIN)
+    shunt.PairingCrypto.lock(mut cipher, mut mac, key.view_of(), nonce.view_of(), label.view_of(), plain.view_of())
+    shunt.PairingCrypto.wipe(mut plain)
+    shunt.PairingCrypto.wipe(mut key)
+    let out: Vec<u8> = []
+    out.push_bytes(nonce.view_of())
+    out.push_bytes(mac.view_of())
+    out.push_bytes(cipher.view_of())
+    out
+}
+
+fn open_recovery(data: Vec<u8>, code: str) -> RecoveryBody needs { shunt.PairingCrypto } fails { shunt.Trouble } {
+    let head = NONCE_BYTES + MAC_BYTES
+    if data.len() <= head { fail broken("the recovery file is too short") }
+    let key = recovery_key(code)?
+    let plain = Vec.filled<u8>(data.len() - head, 0)
+    let label = std.bytes.of_str(RECOVERY_DOMAIN)
+    let whole = data.view_of()
+    let bad = shunt.PairingCrypto.unlock(mut plain, whole[NONCE_BYTES..head], key.view_of(), whole[0..NONCE_BYTES], label.view_of(), whole[head..data.len()])
+    shunt.PairingCrypto.wipe(mut key)
+    if bad != 0 { fail shunt.Trouble.Refused { why: "this code does not open the recovery file" } }
+    let .Some(text) = (try std.text.from_utf8_slice(plain.view_of())).ok() else { fail broken("the recovery file is not readable") }
+    let parsed = try std.json.decode<RecoveryBody>(text)
+    shunt.PairingCrypto.wipe(mut plain)
+    let .Some(body) = (move parsed).ok() else { fail broken("the recovery file is not readable") }
+    if body.epochs.is_empty() { fail broken("the recovery file holds no key") }
+    body
+}
+
+fn there(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.exists(path)) is .Ok(true)
+}
+
+fn has_store(folder: str) -> bool needs { std.sys.Fs } { there("$folder/format.json") }
+
+fn private_root(folder: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+    if there(folder) { return }
+    std.sys.Fs.create_dir_mode(folder, 0o700u32) catch { _ => fail broken("the folder of the history cannot be made") }
+}
+
+fn fresh_entry() -> VaultEntry needs { shunt.store.Cypher, shunt.PairingCrypto, std.sys.Random } fails { shunt.Trouble } {
+    let key = random_bytes(32)?
+    let vault = shunt.store.vault_id(key.view_of())?
+    let device = random_bytes(16)?
+    let pair = shunt.device_keys()?
+    let entry = VaultEntry {
+        schema: 1,
+        vault,
+        epochs: [EpochLine { n: 1, key: std.enc.hex_str(key.view_of()) }],
+        device: std.enc.hex_str(device.view_of()),
+        secret: std.enc.hex_str(pair.secret.view_of()),
+        public: std.enc.hex_str(pair.public.view_of()),
+        recovery: shunt.pair_code_new()?,
+    }
+    shunt.PairingCrypto.wipe(mut key)
+    shunt.PairingCrypto.wipe(mut pair.secret)
+    entry
+}
+
+fn ensure_recovery(s: shunt.store.Store, folder: str, entry: VaultEntry) needs { shunt.PairingCrypto, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    if there("$folder/recovery") { return }
+    s.set_recovery(seal_recovery(entry.vault, entry.epochs, entry.recovery)?.view_of())?
+}
+
+fn open_entry(folder: str, entry: VaultEntry) -> shunt.store.Store needs { shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let keys = epoch_keys(entry.epochs)?
+    if has_store(folder) { return shunt.store.open(folder, entry.device, entry.vault, keys)? }
+    shunt.store.create(folder, entry.device, entry.vault, keys)?
+}
+
+fn hold(mut shop: Shop, move s: shunt.store.Store, device: str) needs { shunt.store.Cypher, std.sys.Fs } {
+    if shop.stores.is_empty() {
+        shop.device = device.clone()
+        shop.stores.push_linear(move s)
+    } else {
+        s.release()
+    }
+}
+
+fn load_store(folder: str) -> (shunt.store.Store, str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let found = shunt.Keyring.load(VAULT_NAME)?
+    let entry = match move found {
+        .Some(data) => read_entry(data)?
+        .None => {
+            if has_store(folder) { fail shunt.Trouble.Missing { what: "the key of this history in the keyring" } }
+            let made = fresh_entry()?
+            saved(made)?
+            made
+        }
+    }
+    private_root(folder)?
+    let s = open_entry(folder, entry)?
+    match try ensure_recovery(s, folder, entry) {
+        .Ok(_) => (move s, entry.device.clone())
+        .Err(e) => {
+            s.release()
+            fail e
+        }
+    }
+}
+
+pub fn vault_start(c: Core) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let folder = c.setup.folder.clone()
+    if (c.shop.with { shop => !shop.stores.is_empty() }) { return }
+    let first = !there("$folder/$STARTED_NAME")
+    let resumed = try join_resume(folder)
+    if resumed is .Err(e) { note(c, "change of history not undone", trouble_name(e)) }
+    match try load_store(folder) {
+        .Ok((s, device)) => {
+            let settings = s.settings()
+            c.shop.with { mut shop => hold(mut shop, move s, device) }
+            c.state.with { mut st =>
+                st.settings = settings.clone()
+                st.paused_until_ms = settings.paused_until_ms
+                st.first_start = first
+                st.trouble = .None
+            }
+            note(c, "history opened", "")
+        }
+        .Err(e) => {
+            c.state.with { mut st =>
+                st.first_start = first
+                st.trouble = .Some(e.clone())
+            }
+            note(c, "history not opened", trouble_name(e))
+        }
+    }
+    c.changed()
+}
+
+pub fn mark_started(c: Core) needs { std.sys.Fs } fails { shunt.Trouble } {
+    std.sys.Fs.write_atomic("${c.setup.folder}/$STARTED_NAME", std.bytes.of_str(VAULT_NAME).view_of()) catch {
+        _ => fail broken("the first start cannot be noted")
+    }
+    c.state.with { mut st => st.first_start = false }
+    c.touched()
+}
+
+pub fn recovery_code_now() -> str needs { shunt.Keyring } fails { shunt.Trouble } {
+    let .Some(data) = shunt.Keyring.load(VAULT_NAME)? else { fail shunt.Trouble.Missing { what: "the keyring entry" } }
+    let entry = read_entry(data)?
+    entry.recovery.clone()
+}
+
+fn lies_in(folder: str, other: str) -> bool { folder == other || folder.starts_with("$other/") }
+
+pub fn save_code(c: Core, folder: str) needs { shunt.Keyring, std.sys.Fs } fails { shunt.Trouble } {
+    if folder.is_empty() || !there(folder) { fail shunt.Trouble.Missing { what: "folder" } }
+    let beside = lies_in(folder, c.setup.folder)
+    for m in c.settings().mirrors { if lies_in(folder, m.folder) { beside = true } }
+    if beside { fail shunt.Trouble.Refused { why: "a code next to the history opens it for anyone. Choose another place" } }
+    let code = recovery_code_now()?
+    let text = "$code\n"
+    let how: std.sys.OpenHow = .CreateNew
+    if there("$folder/$CODE_FILE") { fail shunt.Trouble.Refused { why: "a recovery code file is there already" } }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/$CODE_FILE"), how, 0o600u32) catch {
+        _ => fail broken("the file cannot be made")
+    }
+    let data = std.bytes.of_str(text)
+    let done = try std.sys.Fs.write_all(fd, data.view_of())
+    std.sys.Fs.close_quiet(move fd)
+    if done is .Err(_) { fail broken("the file cannot be written") }
+}
+
+fn take_store(mut shop: Shop) -> Vec<shunt.store.Store> {
+    std.mem.replace(mut shop.stores, Vec.new_linear<shunt.store.Store>())
+}
+
+fn set_aside(folder: str, names: Vec<str>, at_ms: i64) needs { std.sys.Fs } fails { shunt.Trouble } {
+    let aside = "$folder/replaced-$at_ms"
+    std.sys.Fs.create_dir_mode(aside, 0o700u32) catch { _ => fail broken("the old history cannot be set aside") }
+    for name in names {
+        if there("$folder/$name") {
+            std.sys.Fs.rename("$folder/$name", "$aside/$name") catch { _ => fail broken("the old history cannot be set aside") }
+        }
+    }
+}
+
+fn opened_with(files: Vec<Vec<u8>>, code: str) -> RecoveryBody needs { shunt.PairingCrypto } fails { shunt.Trouble } {
+    let failure: shunt.Trouble = .Missing { what: "the recovery file" }
+    for data in files {
+        match try open_recovery(data.clone(), code) {
+            .Ok(body) => return body
+            .Err(e) => { failure = e.clone() }
+        }
+    }
+    fail failure
+}
+
+fn recovered(from: str, code: str) -> VaultEntry needs { shunt.PairingCrypto, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+    let body = opened_with(shunt.store.recovery_from(from)?, code)?
+    let device = random_bytes(16)?
+    let pair = shunt.device_keys()?
+    let lines: Vec<EpochLine> = []
+    for e in body.epochs { lines.push(EpochLine { n: e.n, key: e.key.clone() }) }
+    let entry = VaultEntry {
+        schema: 1,
+        vault: body.vault.clone(),
+        epochs: lines,
+        device: std.enc.hex_str(device.view_of()),
+        secret: std.enc.hex_str(pair.secret.view_of()),
+        public: std.enc.hex_str(pair.public.view_of()),
+        recovery: code.clone(),
+    }
+    shunt.PairingCrypto.wipe(mut pair.secret)
+    entry
+}
+
+fn clips_held(shop: Shop) -> u64 {
+    if shop.stores.is_empty() { return 0 }
+    shop.stores[0].usage().clips
+}
+
+fn rebuild(c: Core, from: str, entry: VaultEntry, own: bool) -> (shunt.store.Store, Option<shunt.Trouble>) needs { shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let folder = c.setup.folder.clone()
+    if own {
+        set_aside(folder, ["local.sealed", "index"], now_ms())?
+        return (open_entry(folder, entry)?, .None)
+    }
+    let what = shunt.store.Restoring { from: from.clone(), folder: folder.clone(), device: entry.device.clone(), vault: entry.vault.clone() }
+    let (s, report) = shunt.store.restore(what, epoch_keys(entry.epochs)?)?
+    let lacking: Option<shunt.Trouble> = if report.skipped_files.len() > 0 {
+        .Some(.Refused { why: "The mirror was damaged, so some clips are missing" })
+    } else if report.missing_blobs > 0 {
+        .Some(.Refused { why: "The mirror lacked the content of ${report.missing_blobs} clips" })
+    } else {
+        .None
+    }
+    if lacking.is_some() { note(c, "restore incomplete", "${report.skipped_files.len()} files skipped, ${report.missing_blobs} blobs missing") }
+    (move s, lacking)
+}
+
+pub fn vault_restore(c: Core, from: str, code: str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+    let folder = c.setup.folder.clone()
+    if from.is_empty() || !there(from) { fail shunt.Trouble.Missing { what: "folder" } }
+    let own = from == folder
+    if !own && (c.shop.with { shop => clips_held(shop) }) > 0 { fail shunt.Trouble.Refused { why: "this history already holds clips" } }
+    let entry = recovered(from, code)?
+    let before = shunt.Keyring.load(VAULT_NAME)?
+    private_root(folder)?
+    let held = c.shop.with { mut shop => take_store(mut shop) }
+    for s in move held { s.release() }
+    if !own && has_store(folder) { set_aside(folder, ["format.json", "local.sealed", "recovery", "index", "log", "blobs"], now_ms())? }
+    saved(entry)?
+    match try rebuild(c, from, entry, own) {
+        .Ok((s, lacking)) => {
+            let settings = s.settings()
+            let device = entry.device.clone()
+            c.shop.with { mut shop => hold(mut shop, move s, device) }
+            c.state.with { mut st =>
+                st.settings = settings.clone()
+                st.trouble = lacking.clone()
+                st.rules = Map.new()
+            }
+            mark_started(c)?
+            note(c, "history restored", "")
+            c.changed()
+        }
+        .Err(e) => {
+            if before is .Some(data) { let _back = try shunt.Keyring.save(VAULT_NAME, data.clone()) }
+            fail e
+        }
+    }
+}

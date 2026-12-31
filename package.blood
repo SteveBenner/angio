@@ -1,0 +1,51 @@
+Package {
+    name: "shunt"
+    version: "0.2.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.tokens", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "blib_linux_desk", source: .Path { path: "blib-linux-desk" }, caps: [.Clock, .Fs, .Net, .Process] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "crypto_*",
+            "AXIsProcessTrusted", "AXIsProcessTrustedWithOptions", "CFRelease", "CFRunLoopAddTimer", "CFRunLoopGetMain", "CFRunLoopTimerInvalidate", "CFRunLoopWakeUp",
+            "CGEventCreateKeyboardEvent", "CGEventPost", "CGEventSetFlags", "CGEventSourceCreate",
+            "GetApplicationEventTarget", "InstallEventHandler", "RegisterEventHotKey", "RemoveEventHandler", "UnregisterEventHotKey",
+            "NSApplication", "NSBitmapImageRep", "NSBundle", "NSData", "NSDate", "NSDefaultRunLoopMode", "NSImage", "NSLocale", "NSMenu", "NSMenuItem", "NSMutableArray", "NSMutableDictionary", "NSNull", "NSNumber", "NSOpenPanel", "NSPasteboard", "NSPasteboardItem", "NSStatusBar", "NSString", "NSTimer", "NSURL", "NSWorkspace",
+            "SMAppService", "SecItemAdd", "SecItemCopyMatching", "SecItemDelete", "SecItemUpdate",
+            "UNMutableNotificationContent", "UNNotificationRequest", "UNUserNotificationCenter", "VNImageRequestHandler", "VNRecognizeTextRequest",
+            "_dispatch_main_q",
+            "dispatch_after_f", "dispatch_async_f", "dispatch_get_global_queue", "dispatch_semaphore_create", "dispatch_semaphore_signal", "dispatch_semaphore_wait", "dispatch_time",
+            "bcopy", "kAXTrustedCheckOptionPrompt", "kCFRunLoopCommonModes",
+            "kSecAttrAccessible", "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly", "kSecAttrAccount", "kSecAttrService", "kSecAttrSynchronizable", "kSecClass", "kSecClassGenericPassword", "kSecMatchLimit", "kSecMatchLimitOne", "kSecReturnData", "kSecValueData",
+            "objc_autoreleasePoolPop", "objc_autoreleasePoolPush", "objc_release", "objc_retain",
+            "shunt_mac_ask_notices", "shunt_mac_cancel", "shunt_mac_hotkey", "shunt_mac_panel",
+            "pthread_main_np", "sel_registerName",
+            "URL", "URLWithString:", "UTF8String", "absoluteString", "accessBehavior", "activateIgnoringOtherApps:", "addItem:", "addNotificationRequest:withCompletionHandler:", "addObject:", "alloc", "array", "autorelease",
+            "bundleIdentifier", "button", "cancel", "changeCount", "clearContents", "count", "currentNotificationCenter",
+            "dataForType:", "dataWithBytes:length:", "dictionary", "distantPast", "filePathURL", "finishLaunching", "frontmostApplication", "generalPasteboard", "getBytes:length:",
+            "imageRepWithData:", "init", "initWithBytes:length:encoding:", "initWithData:", "initWithData:options:", "initWithTitle:", "initWithTitle:action:keyEquivalent:", "isFileURL", "isRunning", "isVisible",
+            "length", "lengthOfBytesUsingEncoding:", "localizedDescription", "localizedName", "lowercaseString", "mainAppService", "mainBundle",
+            "nextEventMatchingMask:untilDate:inMode:dequeue:", "null", "numberWithBool:", "objectAtIndex:", "objectForKey:", "openPanel",
+            "pasteboardItems", "path", "performRequests:error:", "performSelectorOnMainThread:withObject:waitUntilDone:", "pixelsHigh", "pixelsWide", "preferredLanguages", "processIdentifier",
+            "registerAndReturnError:", "removeAllObjects", "removeStatusItem:", "requestWithIdentifier:content:trigger:", "respondsToSelector:", "results", "runModal",
+            "sendEvent:", "separatorItem", "setActivationPolicy:", "setAllowsMultipleSelection:", "setAutoenablesItems:", "setBody:", "setCanChooseDirectories:", "setCanChooseFiles:", "setCanCreateDirectories:", "setData:forType:", "setImage:", "setMenu:", "setMessage:", "setObject:forKey:", "setRecognitionLanguages:", "setRecognitionLevel:", "setSize:", "setSubmenu:", "setTag:", "setTarget:", "setTemplate:", "setTitle:", "setToolTip:", "setUsesLanguageCorrection:",
+            "sharedApplication", "sharedWorkspace", "status", "statusItemWithLength:", "string", "stringForType:", "supportedRecognitionLanguagesAndReturnError:", "systemStatusBar",
+            "tag", "timerWithTimeInterval:target:selector:userInfo:repeats:", "topCandidates:", "types", "unregisterAndReturnError:", "writeObjects:"
+        ]
+        common: Link {
+            c_sources: ["vendor/monocypher/monocypher.c"]
+            include_dirs: ["vendor/monocypher"]
+            c_flags: ["-O2", "-std=c11"]
+        }
+        macos: Link {
+            c_sources: ["boundary/mac/notice_glue.c"]
+            frameworks: ["Foundation", "AppKit", "ApplicationServices", "Carbon", "Security", "Vision", "ServiceManagement", "UserNotifications", "CoreFoundation", "CoreGraphics"]
+        }
+    }
+}

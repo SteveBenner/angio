@@ -1,0 +1,203 @@
+namespace blib_linux_desk.portal
+
+pub const NAME: str = "org.freedesktop.portal.Desktop"
+pub const OBJECT: str = "/org/freedesktop/portal/desktop"
+pub const REQUEST_IFACE: str = "org.freedesktop.portal.Request"
+pub const SESSION_IFACE: str = "org.freedesktop.portal.Session"
+pub const HELD_MAX: u64 = 64
+const REGISTRY_IFACE: str = "org.freedesktop.host.portal.Registry"
+const PROPERTIES_IFACE: str = "org.freedesktop.DBus.Properties"
+const SHORT_WAIT_NS: u64 = 3_000_000_000
+const SLICE_NS: u64 = 50_000_000
+const TURN_MESSAGES: u64 = 64
+
+pub linear struct Portal {
+    bus: blib_linux_desk.dbus.Bus
+    owner: str
+    count: u64
+    held: Vec<blib_linux_desk.dbus.Message>
+    gone: bool
+}
+
+pub struct Answer {
+    pub code: u32
+    pub results: blib_linux_desk.dbus.Value
+}
+
+struct Pending {
+    serial: u32
+    expected: str
+    handle: str
+}
+
+fn text(value: str) -> blib_linux_desk.dbus.Value { blib_linux_desk.dbus.text(value) }
+
+fn away() -> blib_linux_desk.Trouble { blib_linux_desk.Trouble.Away { what: "the desktop portal" } }
+
+fn greet(mut p: Portal, app_id: str, wait_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    p.owner = p.bus.owner(NAME, wait_ns)?
+    p.bus.subscribe("type='signal',sender='${blib_linux_desk.dbus.DAEMON}',member='NameOwnerChanged',arg0='$NAME'")?
+    p.bus.subscribe("type='signal',sender='$NAME',interface='$REQUEST_IFACE',member='Response'")?
+    if app_id.len > 0 {
+        let register = blib_linux_desk.dbus.method(destination: p.owner.clone(), path: OBJECT, interface: REGISTRY_IFACE, member: "Register").with(text(app_id)).with(blib_linux_desk.dbus.dict([]))
+        let _ = p.bus.call(register, std.num.min(wait_ns, SHORT_WAIT_NS))?
+    }
+}
+
+pub fn open(address: str, app_id: str, wait_ns: u64) -> Portal needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let bus = blib_linux_desk.dbus.connect(address, wait_ns)?
+    let portal = Portal { bus: move bus, owner: "", count: 0, held: [], gone: false }
+    let ready = try greet(mut portal, app_id, wait_ns)
+    match ready {
+        .Ok(_) => move portal
+        .Err(e) => {
+            portal.close()
+            fail e
+        }
+    }
+}
+
+pub fn Portal.close(move p: Portal) needs { std.sys.Net } {
+    let Portal { bus, .. } = move p
+    bus.close()
+}
+
+pub fn Portal.wake_fd(p: Portal) -> i32 { p.bus.raw_fd() }
+
+pub fn Portal.gone(p: Portal) -> bool { p.gone }
+
+pub fn Portal.token(mut p: Portal) -> str needs { std.sys.Process } {
+    p.count += 1
+    "blib${std.sys.Process.pid()}_${p.count}"
+}
+
+fn request_path(p: Portal, token: str) -> str {
+    let name = p.bus.name()
+    let sender: Vec<u8> = []
+    for code in std.bytes.of_str(name) {
+        if code != ':' { sender.push(if code == '.' { '_' } else { code }) }
+    }
+    "$OBJECT/request/${std.text.from_utf8_lossy(sender.view_of())}/$token"
+}
+
+fn hold(mut p: Portal, move message: blib_linux_desk.dbus.Message) {
+    if p.held.len() >= HELD_MAX { p.held.drop_front(1) }
+    p.held.push(move message)
+}
+
+fn owner_changed(mut p: Portal, m: blib_linux_desk.dbus.Message) -> bool {
+    if m.sender != blib_linux_desk.dbus.DAEMON || m.member != "NameOwnerChanged" || m.arg(0).as_text() != NAME { return false }
+    if m.arg(2).as_text() != p.owner { p.gone = true }
+    true
+}
+
+fn abandon(mut p: Portal, handle: str) needs { std.sys.Net, std.sys.Poll } {
+    let close = blib_linux_desk.dbus.method(destination: p.owner.clone(), path: handle.clone(), interface: REQUEST_IFACE, member: "Close")
+    let told: Result<(), blib_linux_desk.Trouble> = try p.bus.tell(move close)
+    if told is .Err(_) { p.gone = true }
+}
+
+fn step(mut p: Portal, mut wanted: Pending, move m: blib_linux_desk.dbus.Message) -> Option<Answer> needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    if p.bus.answer_peer(m)? { return .None }
+    if m.kind == blib_linux_desk.dbus.ERROR || m.kind == blib_linux_desk.dbus.RETURN {
+        if m.reply_serial != wanted.serial || (m.sender != p.owner && m.sender != blib_linux_desk.dbus.DAEMON) { return .None }
+        if m.kind == blib_linux_desk.dbus.ERROR {
+            if m.error == "org.freedesktop.DBus.Error.NoReply" { fail away() }
+            fail blib_linux_desk.dbus.refusal(m)
+        }
+        wanted.handle = m.arg(0).as_text()
+        return .None
+    }
+    if m.kind != blib_linux_desk.dbus.SIGNAL {
+        p.bus.reply_error(m, "org.freedesktop.DBus.Error.UnknownObject", "not offered")?
+        return .None
+    }
+    if owner_changed(mut p, m) {
+        if p.gone { fail away() }
+        return .None
+    }
+    if m.sender != p.owner { return .None }
+    if m.interface == REQUEST_IFACE && m.member == "Response" && (m.path == wanted.expected || m.path == wanted.handle) {
+        return .Some(Answer { code: m.arg(0).as_number().to_u32(), results: m.arg(1) })
+    }
+    hold(mut p, move m)
+    .None
+}
+
+fn wait_for(mut p: Portal, mut wanted: Pending, wait_ns: u64, stop: () -> bool) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let began = std.sys.Clock.now()
+    loop {
+        let got = p.bus.pending()?
+        match move got {
+            .Some(m) => {
+                if step(mut p, mut wanted, move m)? is .Some(answer) { return answer.clone() }
+            }
+            .None => {
+                if stop() {
+                    abandon(mut p, wanted.handle)
+                    fail blib_linux_desk.Trouble.Refused { why: "the request was cancelled" }
+                }
+                let spent = std.sys.Clock.now() - began
+                if spent >= wait_ns {
+                    abandon(mut p, wanted.handle)
+                    fail blib_linux_desk.Trouble.TimedOut { what: "the desktop portal" }
+                }
+                let _ = blib_linux_desk.dbus.wait_readable(p.bus.raw_fd(), std.num.min(wait_ns - spent, SLICE_NS))?
+            }
+        }
+    }
+}
+
+pub fn Portal.request(mut p: Portal, interface: str, member: str, move args: Vec<blib_linux_desk.dbus.Value>, move options: Vec<blib_linux_desk.dbus.Value>, wait_ns: u64, stop: () -> bool) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { blib_linux_desk.Trouble } {
+    if p.gone { fail away() }
+    let token = p.token()
+    let expected = request_path(p, token)
+    options.push(blib_linux_desk.dbus.entry("handle_token", text(token)))
+    args.push(blib_linux_desk.dbus.dict(move options))
+    let message = blib_linux_desk.dbus.method(destination: p.owner.clone(), path: OBJECT, interface: interface.clone(), member: member.clone())
+    message.body = move args
+    let serial = p.bus.send(message)?
+    let wanted = Pending { serial, expected: expected.clone(), handle: expected.clone() }
+    wait_for(mut p, mut wanted, wait_ns, stop)?
+}
+
+pub fn Portal.invoke(mut p: Portal, interface: str, member: str, move args: Vec<blib_linux_desk.dbus.Value>, wait_ns: u64) -> blib_linux_desk.dbus.Message needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    if p.gone { fail away() }
+    let message = blib_linux_desk.dbus.method(destination: p.owner.clone(), path: OBJECT, interface: interface.clone(), member: member.clone())
+    message.body = move args
+    p.bus.invoke(message, wait_ns)?
+}
+
+pub fn Portal.version(mut p: Portal, interface: str, wait_ns: u64) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+    let message = blib_linux_desk.dbus.method(destination: p.owner.clone(), path: OBJECT, interface: PROPERTIES_IFACE, member: "Get").with(text(interface)).with(text("version"))
+    let reply = p.bus.call(message, wait_ns)?
+    if reply.kind == blib_linux_desk.dbus.ERROR { return 0 }
+    reply.arg(0).as_number().to_u32()
+}
+
+pub fn Portal.listen(mut p: Portal, interface: str, member: str) needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    p.bus.subscribe("type='signal',sender='$NAME',interface='$interface',member='$member'")?
+}
+
+pub fn Portal.close_session(mut p: Portal, session: str) needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    if session.len == 0 { return }
+    p.bus.tell(blib_linux_desk.dbus.method(destination: p.owner.clone(), path: session.clone(), interface: SESSION_IFACE, member: "Close"))?
+}
+
+pub fn Portal.signals(mut p: Portal) -> Vec<blib_linux_desk.dbus.Message> needs { std.sys.Net, std.sys.Poll } fails { blib_linux_desk.Trouble } {
+    for _ in 0..TURN_MESSAGES {
+        let got = p.bus.pending()?
+        match move got {
+            .Some(m) => {
+                if p.bus.answer_peer(m)? { continue }
+                if m.kind == blib_linux_desk.dbus.CALL {
+                    p.bus.reply_error(m, "org.freedesktop.DBus.Error.UnknownObject", "not offered")?
+                } else if m.kind == blib_linux_desk.dbus.SIGNAL {
+                    if !owner_changed(mut p, m) && m.sender == p.owner { hold(mut p, move m) }
+                }
+            }
+            .None => break
+        }
+    }
+    std.mem.take(mut p.held)
+}
