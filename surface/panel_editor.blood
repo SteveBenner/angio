@@ -1,9 +1,7 @@
 namespace shunt.window
 
-priv const EDIT_LEFT: f32 = 401.0
-priv const EDIT_WIDE: f32 = 398.0
-priv const INNER_LEFT: f32 = 17.0
-priv const INNER_WIDE: f32 = 364.0
+priv const ASKING_WIDE: f32 = 354.0
+priv const HINT_WIDE: f32 = 290.0
 
 priv fn editor_keys(mut v: ui.View<PanelMsg>, next: PanelMsg) {
     v.on_key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, .Save)
@@ -13,12 +11,12 @@ priv fn editor_keys(mut v: ui.View<PanelMsg>, next: PanelMsg) {
     enter_once(mut v, next.clone())
 }
 
-priv fn editor_input(k: Kit, s: State, mut v: ui.View<PanelMsg>, key: str, label: str, top: f32, part: u64) {
-    let wide = k.u(INNER_WIDE)
+priv fn editor_input(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, key: str, label: str, top: f32, part: u64) {
+    let wide = k.u(p.box_wide())
     let field = if part == 0u64 { s.editor.title } else { s.editor.folder }
     let on = s.editor.part == part
     let style = ui.Style { bg: .Some(k.control), radius: k.row_radius(), border_w: k.u(1.0), border: .Some(if on { k.focus } else { k.control_edge }) }
-    k.place(mut v, key, ui.Rect.new(k.u(INNER_LEFT), top, wide, k.u(32.0)), style) { mut v =>
+    k.place(mut v, key, ui.Rect.new(k.u(PANE_INSET), top, wide, k.u(32.0)), style) { mut v =>
         let ink = if field.value.is_empty() { k.readable(k.placeholder, k.control) } else { k.readable(k.text, k.control) }
         let plain = panel_entry(k, mut v, ink)
         let spec = ui.FieldSpec { w: ui.Sizing.Fixed { pt: wide - k.u(20.0) }, h: ui.Sizing.Fixed { pt: k.u(20.0) }, font: .Some(k.font(.Body)), style: plain }
@@ -34,12 +32,12 @@ priv fn editor_input(k: Kit, s: State, mut v: ui.View<PanelMsg>, key: str, label
     }
 }
 
-priv fn editor_body(k: Kit, s: State, mut v: ui.View<PanelMsg>, top: f32) {
-    let wide = k.u(INNER_WIDE)
-    let tall = k.u(196.0)
+priv fn editor_body(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, top: f32) {
+    let wide = k.u(p.box_wide())
+    let tall = k.u(p.tall - 168.0)
     let on = s.editor.part == 2u64
     let style = ui.Style { bg: .Some(k.control), radius: k.row_radius(), border_w: k.u(1.0), border: .Some(if on { k.focus } else { k.control_edge }), clip_children: true }
-    k.placed(mut v, "body", ui.Rect.new(k.u(INNER_LEFT), top, wide, tall), style, { mut v =>
+    k.placed(mut v, "body", ui.Rect.new(k.u(PANE_INSET), top, wide, tall), style, { mut v =>
         let room = wide - k.u(20.0)
         let body = s.editor.body.replace("\t", " ")
         if body.is_empty() && !on {
@@ -51,7 +49,7 @@ priv fn editor_body(k: Kit, s: State, mut v: ui.View<PanelMsg>, top: f32) {
         for i in 0..lines.len() {
             if caret >= lines[i].from { at_line = i }
         }
-        let shown: u64 = 9u64
+        let shown = std.num.max(1u64, ((p.tall - 184.0) / 20.0).to_u64())
         let start = if at_line >= shown { at_line + 1u64 - shown } else { 0u64 }
         for i in start..lines.len() {
             if i >= start + shown { break }
@@ -91,27 +89,27 @@ priv fn editor_body(k: Kit, s: State, mut v: ui.View<PanelMsg>, top: f32) {
     }
 }
 
-priv fn panel_editor(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
-    let area = ui.Rect.new(k.u(EDIT_LEFT), k.u(28.0), k.u(EDIT_WIDE), k.u(LIST_TALL))
+priv fn panel_editor(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) {
+    let area = ui.Rect.new(k.u(p.pane_left()), k.u(28.0), k.u(p.pane() - 1.0), k.u(p.tall))
     let title_only = s.editor.kind is .Title
     k.place(mut v, "editor", area, ui.Style { bg: .Some(k.background) }) { mut v =>
         let head = if title_only { "Title" } else if s.editor.id is .Some(_) { "Edit snippet" } else { "New snippet" }
-        k.ink(mut v, head, .Strong, k.text, ui.Rect.new(k.u(INNER_LEFT), k.u(14.0), k.u(INNER_WIDE), k.u(20.0)))
-        editor_input(k, s, mut v, "title", "Title", k.u(44.0), 0u64)
+        k.ink(mut v, head, .Strong, k.text, ui.Rect.new(k.u(PANE_INSET), k.u(14.0), k.u(p.box_wide()), k.u(20.0)))
+        editor_input(k, s, mut v, p, "title", "Title", k.u(44.0), 0u64)
         if !title_only {
-            editor_input(k, s, mut v, "folder", "Folder", k.u(82.0), 1u64)
-            editor_body(k, s, mut v, k.u(120.0))
+            editor_input(k, s, mut v, p, "folder", "Folder", k.u(82.0), 1u64)
+            editor_body(k, s, mut v, p, k.u(120.0))
         }
-        let row = k.u(if title_only { 88.0 } else { 324.0 })
-        let right = k.u(INNER_LEFT + INNER_WIDE)
+        let row = k.u(if title_only { 88.0 } else { p.tall - 40.0 })
+        let right = k.u(PANE_INSET + p.box_wide())
         if s.editor.asking {
-            k.ink(mut v, "Discard the changes?", .Body, k.text, ui.Rect.new(k.u(INNER_LEFT), row + k.u(4.0), k.u(160.0), k.u(20.0)))
+            if p.box_wide() >= ASKING_WIDE { k.ink(mut v, "Discard the changes?", .Body, k.text, ui.Rect.new(k.u(PANE_INSET), row + k.u(4.0), k.u(160.0), k.u(20.0))) }
             k.button(mut v, "discard", ui.Rect.new(right - k.u(80.0), row, k.u(80.0), k.u(28.0)), "Discard", .Danger, k.control, .Discard { yes: true })
             k.button(mut v, "keepedit", ui.Rect.new(right - k.u(190.0), row, k.u(102.0), k.u(28.0)), "Keep editing", .Quiet, k.control, .Discard { yes: false })
         } else {
             k.button(mut v, "save", ui.Rect.new(right - k.u(80.0), row, k.u(80.0), k.u(28.0)), "Save", .Primary, k.control, .Save)
             k.button(mut v, "cancel", ui.Rect.new(right - k.u(168.0), row, k.u(80.0), k.u(28.0)), "Cancel", .Quiet, k.control, .Cancel)
-            k.ink(mut v, "Ctrl+S saves", .Meta, k.text_quiet, ui.Rect.new(k.u(INNER_LEFT), row + k.u(6.0), k.u(120.0), k.u(16.0)))
+            if p.box_wide() >= HINT_WIDE { k.ink(mut v, "Ctrl+S saves", .Meta, k.text_quiet, ui.Rect.new(k.u(PANE_INSET), row + k.u(6.0), k.u(120.0), k.u(16.0))) }
         }
     }
 }

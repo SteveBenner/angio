@@ -1,28 +1,22 @@
 namespace shunt.window
 
-priv const PREVIEW_LEFT: f32 = 401.0
-priv const PREVIEW_WIDE: f32 = 399.0
-priv const PREVIEW_GUTTER: f32 = 17.0
-priv const BOX_WIDE: f32 = 364.0
-priv const BOX_TALL: f32 = 276.0
-
 priv fn looks_like_code(text: str) -> bool {
     let head = clip_text(text, 2048u64)
     head.contains("\n    ") || head.contains("\n\t") || head.contains("{\n") || head.contains(";\n") || head.starts_with("#!")
 }
 
-priv fn preview_lines(k: Kit, s: State, mut v: ui.View<PanelMsg>, text: str, face: Face, wrap: bool, ink: ui.Color) {
+priv fn preview_lines(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, text: str, face: Face, wrap: bool, ink: ui.Color) {
     let line = k.u(20.0)
-    let shown = (BOX_TALL / 20.0).to_u64()
+    let shown = (p.box_tall() / 20.0).to_u64()
     let body = clip_text(text, 65536u64).replace("\t", "    ").replace("\r", "")
     let most = s.preview_line + shown
     if wrap {
-        let lines = k.wrap(mut v, body, face, k.u(BOX_WIDE), most)
+        let lines = k.wrap(mut v, body, face, k.u(p.box_wide()), most)
         let start = std.num.min(s.preview_line, lines.len() - std.num.min(lines.len(), shown))
         for i in start..lines.len() {
             if i >= start + shown { break }
             let part = body[lines[i].from..lines[i].to].clone()
-            k.ink(mut v, part, face, ink, ui.Rect.new(0.0, (i - start).to_f32() * line, k.u(BOX_WIDE), line))
+            k.paint(mut v, part, face, ink, ui.Rect.new(0.0, (i - start).to_f32() * line, k.u(p.box_wide()), line))
         }
     } else {
         let all: Vec<str> = []
@@ -33,31 +27,32 @@ priv fn preview_lines(k: Kit, s: State, mut v: ui.View<PanelMsg>, text: str, fac
         let start = std.num.min(s.preview_line, all.len() - std.num.min(all.len(), shown))
         for i in start..all.len() {
             if i >= start + shown { break }
-            k.ink(mut v, all[i], face, ink, ui.Rect.new(0.0, (i - start).to_f32() * line, k.u(BOX_WIDE), line))
+            k.ink(mut v, all[i], face, ink, ui.Rect.new(0.0, (i - start).to_f32() * line, k.u(p.box_wide()), line))
         }
     }
 }
 
-priv fn preview_center(k: Kit, mut v: ui.View<PanelMsg>, glyph: Glyph, head: str, under: str, ink: ui.Color) {
-    let wide = k.u(BOX_WIDE)
+priv fn preview_center(k: Kit, mut v: ui.View<PanelMsg>, p: Layout, glyph: Glyph, head: str, under: str, ink: ui.Color) {
+    let wide = k.u(p.box_wide())
     let size = k.u(32.0)
-    k.icon(mut v, "stateglyph", glyph, (wide - size) / 2.0, k.u(84.0), 32.0, ink)
-    k.ink(mut v, head, .Strong, k.text, ui.Rect.new(0.0, k.u(128.0), wide, k.u(20.0)), .Center)
+    let top = k.u((p.box_tall() - 108.0) / 2.0)
+    k.icon(mut v, "stateglyph", glyph, (wide - size) / 2.0, top, 32.0, ink)
+    k.ink(mut v, head, .Strong, k.text, ui.Rect.new(0.0, top + k.u(44.0), wide, k.u(20.0)), .Center)
     if under.is_empty() { return }
     let lines = k.wrap(mut v, under, .Body, wide - k.u(32.0), 4u64)
     for i in 0..lines.len() {
         let line = under[lines[i].from..lines[i].to].clone()
-        k.paint(mut v, line, .Body, k.text_quiet, ui.Rect.new(0.0, k.u(152.0) + i.to_f32() * k.u(20.0), wide, k.u(20.0)), .Center)
+        k.paint(mut v, line, .Body, k.text_quiet, ui.Rect.new(0.0, top + k.u(68.0) + i.to_f32() * k.u(20.0), wide, k.u(20.0)), .Center)
     }
 }
 
-priv fn preview_files(k: Kit, mut v: ui.View<PanelMsg>, text: str) {
+priv fn preview_files(k: Kit, mut v: ui.View<PanelMsg>, p: Layout, text: str) {
     let at: u64 = 0u64
     for raw in text.split("\n") {
         let path: str = raw.clone()
         if path.is_empty() { continue }
-        if at >= 7u64 {
-            k.ink(mut v, "and more", .Meta, k.text_quiet, ui.Rect.new(k.u(28.0), at.to_f32() * k.u(36.0) + k.u(4.0), k.u(320.0), k.u(16.0)))
+        if at >= std.num.max(1u64, (p.box_tall() / 36.0).to_u64()) {
+            k.ink(mut v, "and more", .Meta, k.text_quiet, ui.Rect.new(k.u(28.0), at.to_f32() * k.u(36.0) + k.u(4.0), k.u(p.box_wide() - 44.0), k.u(16.0)))
             break
         }
         let cut: u64 = path.rfind("/") ?? 0u64
@@ -65,8 +60,8 @@ priv fn preview_files(k: Kit, mut v: ui.View<PanelMsg>, text: str) {
         let folder = path[0u64..cut].clone()
         let top = at.to_f32() * k.u(36.0)
         k.icon(mut v, "file$at", .File, 0.0, top + k.u(8.0), 18.0, k.text_quiet)
-        k.ink(mut v, name, .Name, k.text, ui.Rect.new(k.u(28.0), top, k.u(336.0), k.u(20.0)))
-        k.ink(mut v, folder, .Meta, k.text_quiet, ui.Rect.new(k.u(28.0), top + k.u(18.0), k.u(336.0), k.u(16.0)))
+        k.ink(mut v, name, .Name, k.text, ui.Rect.new(k.u(28.0), top, k.u(p.box_wide() - 28.0), k.u(20.0)))
+        k.ink(mut v, folder, .Meta, k.text_quiet, ui.Rect.new(k.u(28.0), top + k.u(18.0), k.u(p.box_wide() - 28.0), k.u(16.0)))
         at += 1u64
     }
 }
@@ -100,9 +95,9 @@ priv fn nibble(b: u8) -> u64 {
     0u64
 }
 
-priv fn preview_content(k: Kit, s: State, mut v: ui.View<PanelMsg>, row: shunt.Row, look: shunt.desk.Look) {
-    let wide = k.u(BOX_WIDE)
-    let tall = k.u(BOX_TALL)
+priv fn preview_content(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, row: shunt.Row, look: shunt.desk.Look) {
+    let wide = k.u(p.box_wide())
+    let tall = k.u(p.box_tall())
     if row.kind is .Image {
         if s.pictures.shown(row.id, panel_preview_side(s)) is .Some(found) {
             let (image, pw, ph) = found
@@ -113,15 +108,15 @@ priv fn preview_content(k: Kit, s: State, mut v: ui.View<PanelMsg>, row: shunt.R
                 v.image("picture", ui.Size { w: w, h: h }, image)
             }
         } else if s.pictures.find(row.id, panel_preview_side(s)) is .Some(at) && s.pictures.held[at].failed {
-            preview_center(k, mut v, .Warn, "This picture could not be read", "", k.warn)
+            preview_center(k, mut v, p, .Warn, "This picture could not be read", "", k.warn)
         } else {
-            preview_center(k, mut v, .Working, "Loading", "", k.text_quiet)
+            preview_center(k, mut v, p, .Working, "Loading", "", k.text_quiet)
         }
         return
     }
     if row.kind is .Bundle {
         for i in 0..look.parts.len() {
-            if i >= 9u64 { break }
+            if i >= (p.box_tall() / 28.0).to_u64() { break }
             let part = look.parts[i]
             let top = i.to_f32() * k.u(28.0)
             k.icon(mut v, "part$i", if part.sensitive { .Shield } else { kind_glyph(part.kind) }, 0.0, top + k.u(5.0), 18.0, k.text_quiet)
@@ -133,15 +128,15 @@ priv fn preview_content(k: Kit, s: State, mut v: ui.View<PanelMsg>, row: shunt.R
     let text = if look.text is .Some(known) { known.clone() } else { row.preview.clone() }
     if row.kind is .Color {
         if parse_color(text) is .Some(color) {
-            k.place(mut v, "swatch", ui.Rect.new(0.0, 0.0, wide, k.u(180.0)), ui.Style { bg: .Some(color), radius: k.u(8.0), border_w: k.u(1.0), border: .Some(k.edge) }) { mut _ => }
+            k.place(mut v, "swatch", ui.Rect.new(0.0, 0.0, wide, tall - k.u(96.0)), ui.Style { bg: .Some(color), radius: k.u(8.0), border_w: k.u(1.0), border: .Some(k.edge) }) { mut _ => }
             let written: str = std.text.trim(text).clone()
-            k.ink(mut v, written, .Title, k.text, ui.Rect.new(0.0, k.u(196.0), wide, k.u(28.0)), .Center)
-            k.ink(mut v, color_values(color, text), .Code, k.text_quiet, ui.Rect.new(0.0, k.u(228.0), wide, k.u(20.0)), .Center)
+            k.ink(mut v, written, .Title, k.text, ui.Rect.new(0.0, tall - k.u(80.0), wide, k.u(28.0)), .Center)
+            k.ink(mut v, color_values(color, text), .Code, k.text_quiet, ui.Rect.new(0.0, tall - k.u(48.0), wide, k.u(20.0)), .Center)
             return
         }
     }
     if row.kind is .Files {
-        preview_files(k, mut v, text)
+        preview_files(k, mut v, p, text)
         return
     }
     if row.kind is .Link {
@@ -150,14 +145,14 @@ priv fn preview_content(k: Kit, s: State, mut v: ui.View<PanelMsg>, row: shunt.R
         let lines = k.wrap(mut v, url, .Code, wide, 10u64)
         for i in 0..lines.len() {
             let part = url[lines[i].from..lines[i].to].clone()
-            k.ink(mut v, part, .Code, k.text_quiet, ui.Rect.new(0.0, k.u(40.0) + i.to_f32() * k.u(20.0), wide, k.u(20.0)))
+            k.paint(mut v, part, .Code, k.text_quiet, ui.Rect.new(0.0, k.u(40.0) + i.to_f32() * k.u(20.0), wide, k.u(20.0)))
         }
         return
     }
     if looks_like_code(text) {
-        preview_lines(k, s, mut v, text, .Code, false, k.text)
+        preview_lines(k, s, mut v, p, text, .Code, false, k.text)
     } else {
-        preview_lines(k, s, mut v, text, .Body, true, k.text)
+        preview_lines(k, s, mut v, p, text, .Body, true, k.text)
     }
 }
 
@@ -189,12 +184,12 @@ priv fn preview_origin(s: State, row: shunt.Row) -> str {
     out
 }
 
-priv fn panel_preview(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
+priv fn panel_preview(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) {
     let .Some(index) = s.row_at(s.chosen) else { return }
     let row = s.listing.rows[index]
-    let area = ui.Rect.new(k.u(PREVIEW_LEFT), k.u(28.0), k.u(PREVIEW_WIDE), k.u(LIST_TALL))
+    let area = ui.Rect.new(k.u(p.pane_left()), k.u(28.0), k.u(p.pane()), k.u(p.tall))
     k.placed(mut v, "preview", area, ui.Style { clip_children: true }, { mut v =>
-        let box = ui.Rect.new(k.u(PREVIEW_GUTTER), k.u(18.0), k.u(BOX_WIDE), k.u(BOX_TALL))
+        let box = ui.Rect.new(k.u(PANE_INSET), k.u(18.0), k.u(p.box_wide()), k.u(p.box_tall()))
         let found = s.seen_at(row.id)
         let cut = if found is .Some(at) { if s.seen[at].look is .Some(look) { look.cut } else { false } } else { false }
         k.placed(mut v, "content", box, ui.Style { clip_children: true }, { mut v =>
@@ -202,19 +197,19 @@ priv fn panel_preview(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
                 if s.seen[at].look is .Some(look) {
                     if row.sensitive && !s.alt {
                         let reason = rule_sentence(look.clip.verdict.rule)
-                        preview_center(k, mut v, .Shield, reason, "Hold Alt to show it", k.warn)
+                        preview_center(k, mut v, p, .Shield, reason, "Hold Alt to show it", k.warn)
                     } else {
-                        preview_content(k, s, mut v, row, look)
+                        preview_content(k, s, mut v, p, row, look)
                     }
                 } else if s.seen[at].failed is .Some(why) {
-                    preview_center(k, mut v, .Warn, "Cannot show this clip", trouble_words(why), k.warn)
+                    preview_center(k, mut v, p, .Warn, "Cannot show this clip", trouble_words(why), k.warn)
                 }
             } else {
-                preview_center(k, mut v, .Working, "Loading", "", k.text_quiet)
+                preview_center(k, mut v, p, .Working, "Loading", "", k.text_quiet)
             }
         }) { mut _ => }
-        k.ink(mut v, preview_facts(s, row, cut), .Meta, k.text_quiet, ui.Rect.new(k.u(PREVIEW_GUTTER), k.u(306.0), k.u(BOX_WIDE), k.u(16.0)))
-        k.ink(mut v, preview_origin(s, row), .Meta, k.text_quiet, ui.Rect.new(k.u(PREVIEW_GUTTER), k.u(330.0), k.u(BOX_WIDE), k.u(16.0)))
+        k.ink(mut v, preview_facts(s, row, cut), .Meta, k.text_quiet, ui.Rect.new(k.u(PANE_INSET), k.u(p.tall - 58.0), k.u(p.box_wide()), k.u(16.0)))
+        k.ink(mut v, preview_origin(s, row), .Meta, k.text_quiet, ui.Rect.new(k.u(PANE_INSET), k.u(p.tall - 34.0), k.u(p.box_wide()), k.u(16.0)))
     }) { mut v =>
         v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down).with(.Up)) { move e =>
             match e.kind {

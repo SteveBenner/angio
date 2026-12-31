@@ -12,7 +12,7 @@ Shunt is written in [Blood](https://github.com/anomalyco/blood). It is young: re
 
 ## Platforms
 
-| System | State in 0.2.0 |
+| System | State in 0.3.0 |
 |---|---|
 | Ubuntu 26.04 with GNOME on Wayland | Used on one laptop, and checked in a separate desktop session without a screen |
 | macOS | Written and compiled, never run |
@@ -22,11 +22,11 @@ Sync was checked with several desktop sessions and a relay on one computer, neve
 
 ## Install on Ubuntu
 
-Download `shunt-0.2.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/shunt/releases), then:
+Download `shunt-0.3.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/shunt/releases), then:
 
 ```sh
-tar xzf shunt-0.2.0-linux-x86_64.tar.gz
-shunt-0.2.0/packaging/linux/install.sh install shunt-0.2.0/shunt
+tar xzf shunt-0.3.0-linux-x86_64.tar.gz
+shunt-0.3.0/packaging/linux/install.sh install shunt-0.3.0/shunt
 ~/.local/bin/shunt
 ```
 
@@ -42,8 +42,13 @@ shunt-0.2.0/packaging/linux/install.sh install shunt-0.2.0/shunt
 | Enter | Paste it into the app you came from |
 | Tab | Send to: an AI chat, another device, plain text, copy, a bundle for agents, pin, title, mark as sensitive or safe, delete |
 | Click, double-click | Select a clip, or copy it and close the panel |
+| Drag the search bar's edge or the footer | Move the panel |
+| Drag a bottom corner | Resize the panel |
+| Drag the line between the clips and the preview | Give one of them more room |
 | Hold Alt | Show a covered secret |
 | Escape | Close |
+
+Shunt remembers the panel's place, size, and divider on this device.
 
 The settings hold the size limit, mirrors, devices, snippets, ignored apps, and the theme. Deleting everything or a date range takes a 3 second hold, and letting go early keeps every clip.
 

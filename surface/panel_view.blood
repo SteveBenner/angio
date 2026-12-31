@@ -2,21 +2,19 @@ namespace shunt.window
 
 pub const WINDOW_WIDE: f32 = 880.0
 pub const WINDOW_TALL: f32 = 596.0
-priv const PANEL_WIDE: f32 = 800.0
 priv const BODY_TOP: f32 = 28.0
 priv const AGENTS_TALL: f32 = 24.0
 priv const FOOTER_TALL: f32 = 36.0
 priv const DOTS: str = "••••••••••••"
 pub const THUMB_NS: u64 = 900_000_000
 priv const LEAD_CHARS: u64 = 12
+priv const NUMBERS_WIDE: f32 = 300.0
 
-pub fn panel_size(s: State) -> ui.Size {
-    ui.Size { w: std.f32.round(WINDOW_WIDE * s.scale()), h: std.f32.round(WINDOW_TALL * s.scale()) }
-}
+pub fn panel_size(s: State) -> ui.Size { s.area_now() }
 
-pub fn panel_tall(s: State) -> f32 {
-    BODY_TOP + LIST_TALL + FOOTER_TALL + (if s.agents_see_all() { AGENTS_TALL } else { 0.0 })
-}
+priv fn sheet_bars(s: State) -> f32 { BODY_TOP + FOOTER_TALL + (if s.agents_see_all() { AGENTS_TALL } else { 0.0 }) }
+
+pub fn panel_tall(s: State) -> f32 { sheet_bars(s) + s.list_tall() }
 
 priv fn primary_mods() -> ui.Mods { ui.Mods { cmd: true } }
 
@@ -105,7 +103,7 @@ priv fn panel_placeholder(s: State) -> str {
 
 priv fn panel_field(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
     let empty = s.field.value.is_empty()
-    let wide = k.u(PANEL_WIDE)
+    let wide = k.u(s.layout().wide)
     k.icon(mut v, "mark", .Search, k.u(20.0), k.u(18.0), 20.0, k.text_quiet)
     let room = wide - k.u(54.0) - k.u(56.0)
     let ink = if empty { k.placeholder } else { k.text }
@@ -143,7 +141,7 @@ priv fn panel_text_button(k: Kit, mut v: ui.View<PanelMsg>, key: str, at: ui.Rec
     }
 }
 
-priv fn panel_filters(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
+priv fn panel_filters(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) {
     let x = k.u(12.0)
     for at in 0..FILTER_COUNT {
         let name = filter_name(at)
@@ -163,7 +161,7 @@ priv fn panel_filters(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
         }
         x += width + k.u(2.0)
     }
-    k.fill(mut v, ui.Rect.new(k.u(1.0), k.u(BODY_TOP) - k.u(1.0), k.u(PANEL_WIDE - 2.0), k.u(1.0)), k.hairline)
+    k.fill(mut v, ui.Rect.new(k.u(1.0), k.u(BODY_TOP) - k.u(1.0), k.u(p.wide - 2.0), k.u(1.0)), k.hairline)
 }
 
 priv fn row_age(s: State, row: shunt.Row) -> str {
@@ -376,14 +374,14 @@ priv fn row_marked_title(k: Kit, mut v: ui.View<PanelMsg>, shown: Shown, ink: ui
     }
 }
 
-priv fn panel_row(k: Kit, s: State, mut v: ui.View<PanelMsg>, at: u64, index: u64, top: f32) {
+priv fn panel_row(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, at: u64, index: u64, top: f32) {
     let row = s.listing.rows[index]
     let chosen = at == s.chosen
     let marked = s.is_marked(row.id)
     let ground = if chosen { k.selected } else { k.background }
     let ink = k.readable(k.text, ground)
     let quiet = k.readable(k.text_quiet, ground)
-    let numbered = s.listing.chunk == 0u64 && at < 9u64
+    let numbered = s.listing.chunk == 0u64 && at < 9u64 && p.list >= NUMBERS_WIDE
     let marking = !row.sensitive && !s.listing.found_for.is_empty()
     let shown = if marking { row_shown(row, clip_text(s.listing.found_for, 256u64)) } else {
         let none: Vec<Segment> = []
@@ -397,9 +395,9 @@ priv fn panel_row(k: Kit, s: State, mut v: ui.View<PanelMsg>, at: u64, index: u6
     } else {
         "$title, $second"
     }
-    k.placed(mut v, "row$at", ui.Rect.new(k.u(6.0), top, k.u(388.0), k.u(ROW_POINTS)), pick_style(k, chosen), { mut v =>
+    k.placed(mut v, "row$at", ui.Rect.new(k.u(6.0), top, k.u(p.list - 12.0), k.u(ROW_POINTS)), pick_style(k, chosen), { mut v =>
         panel_lead(k, s, mut v, row, marked, ground)
-        let right = k.u(376.0)
+        let right = k.u(p.list - 24.0)
         if numbered {
             let label = "Alt+${at + 1u64}"
             let width = k.cap_width(mut v, label)
@@ -441,8 +439,8 @@ priv fn panel_row(k: Kit, s: State, mut v: ui.View<PanelMsg>, at: u64, index: u6
     }
 }
 
-priv fn panel_list(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
-    let area = ui.Rect.new(0.0, k.u(BODY_TOP), k.u(400.0), k.u(LIST_TALL))
+priv fn panel_list(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) {
+    let area = ui.Rect.new(0.0, k.u(BODY_TOP), k.u(p.list), k.u(p.tall))
     k.placed(mut v, "list", area, ui.Style { clip_children: true }, { mut v =>
         let first = s.first_shown()
         let last = s.last_shown()
@@ -451,16 +449,16 @@ priv fn panel_list(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
             for at in first..last {
                 let .Some(index) = s.row_at(at) else { continue }
                 let top = 6.0 + at.to_f32() * ROW_POINTS - s.scroll
-                if top + ROW_POINTS <= 0.0 || top >= LIST_TALL { continue }
-                panel_row(k, s, mut v, at, index, k.u(top + above))
+                if top + ROW_POINTS <= 0.0 || top >= p.tall { continue }
+                panel_row(k, s, mut v, p, at, index, k.u(top + above))
             }
         }
         if s.scroll > 0.5 { k.fill(mut v, ui.Rect.new(0.0, 0.0, area.w, k.u(1.0)), k.hairline) }
         let content = panel_content(s)
-        if content > LIST_TALL && s.now_ns < s.scrolled_at + THUMB_NS && s.scrolled_at > 0u64 {
-            let tall = std.f32.max(32.0, LIST_TALL * LIST_TALL / content)
-            let part = s.scroll / (content - LIST_TALL)
-            k.fill(mut v, ui.Rect.new(k.u(395.0), k.u(part * (LIST_TALL - tall)), k.u(4.0), k.u(tall)), k.thumb, k.u(2.0))
+        if content > p.tall && s.now_ns < s.scrolled_at + THUMB_NS && s.scrolled_at > 0u64 {
+            let tall = std.f32.max(32.0, p.tall * p.tall / content)
+            let part = s.scroll / (content - p.tall)
+            k.fill(mut v, ui.Rect.new(k.u(p.list - 5.0), k.u(part * (p.tall - tall)), k.u(4.0), k.u(tall)), k.thumb, k.u(2.0))
         }
     }) { mut v =>
         v.on_input_masked(ui.InputMask.of(.Wheel).with(.Down).with(.Up)) { move e =>
@@ -504,8 +502,8 @@ priv fn footer_note(s: State) -> (str, bool) {
     ("", false)
 }
 
-priv fn panel_footer(k: Kit, s: State, mut v: ui.View<PanelMsg>, top: f32, covered: bool) {
-    let wide = k.u(PANEL_WIDE)
+priv fn panel_footer(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, top: f32, covered: bool) {
+    let wide = k.u(p.wide)
     k.fill(mut v, ui.Rect.new(k.u(1.0), top, wide - k.u(2.0), k.u(1.0)), k.hairline)
     panel_icon_button(k, mut v, "gear", ui.Rect.new(k.u(16.0), top + k.u(4.0), k.u(28.0), k.u(28.0)), .Sliders, "Settings", k.text_quiet, .Gear)
     let (note, bad) = if covered && s.note.is_empty() { ("", false) } else { footer_note(s) }
@@ -526,8 +524,8 @@ priv fn panel_footer(k: Kit, s: State, mut v: ui.View<PanelMsg>, top: f32, cover
     k.ink(mut v, note, .Meta, if bad { k.warn } else { k.text_quiet }, ui.Rect.new(k.u(54.0), top + k.u(10.0), k.u(300.0), k.u(16.0)))
 }
 
-priv fn panel_agents(k: Kit, mut v: ui.View<PanelMsg>, top: f32) {
-    k.fill(mut v, ui.Rect.new(k.u(1.0), top, k.u(PANEL_WIDE - 2.0), k.u(1.0)), k.hairline)
+priv fn panel_agents(k: Kit, mut v: ui.View<PanelMsg>, p: Layout, top: f32) {
+    k.fill(mut v, ui.Rect.new(k.u(1.0), top, k.u(p.wide - 2.0), k.u(1.0)), k.hairline)
     k.icon(mut v, "agents", .Warn, k.u(22.0), top + k.u(4.0), 16.0, k.warn)
     let words = "Agents can read every clip, passwords too."
     let across = std.f32.min(k.width(mut v, words, .Meta), k.u(600.0))
@@ -536,9 +534,9 @@ priv fn panel_agents(k: Kit, mut v: ui.View<PanelMsg>, top: f32) {
     panel_text_button(k, mut v, "agentsoff", ui.Rect.new(k.u(54.0) + across + k.u(6.0), top + k.u(2.0), button, k.u(20.0)), "Turn off", k.text, .TurnOffAgents)
 }
 
-priv fn panel_empty(k: Kit, mut v: ui.View<PanelMsg>, glyph: Glyph, head: str, under: str, button: str, move msg: PanelMsg) {
-    let wide = k.u(PANEL_WIDE)
-    let top = k.u(BODY_TOP) + k.u(104.0)
+priv fn panel_empty(k: Kit, mut v: ui.View<PanelMsg>, p: Layout, glyph: Glyph, head: str, under: str, button: str, move msg: PanelMsg) {
+    let wide = k.u(p.wide)
+    let top = k.u(BODY_TOP) + k.u((p.tall - 156.0) / 2.0)
     let size = k.u(32.0)
     k.icon(mut v, "emptyglyph", glyph, (wide - size) / 2.0, top, 32.0, k.text_quiet)
     k.ink(mut v, head, .Strong, k.text, ui.Rect.new(k.u(80.0), top + k.u(48.0), wide - k.u(160.0), k.u(20.0)), .Center)
@@ -558,15 +556,15 @@ priv fn panel_empty(k: Kit, mut v: ui.View<PanelMsg>, glyph: Glyph, head: str, u
     }
 }
 
-priv fn panel_empty_state(k: Kit, s: State, mut v: ui.View<PanelMsg>) -> bool {
+priv fn panel_empty_state(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) -> bool {
     if s.facts is .Some(facts) && facts.trouble is .Some(t) {
         match t {
             .Unsupported { what } if what.contains("clipboard") => {
-                panel_empty(k, mut v, .Warn, "Shunt cannot see the clipboard", "This desktop does not let Shunt read what you copy: $what", "Try again", .Retry)
+                panel_empty(k, mut v, p, .Warn, "Shunt cannot see the clipboard", "This desktop does not let Shunt read what you copy: $what", "Try again", .Retry)
                 return true
             }
             .Away { what } if what.contains("clipboard") => {
-                panel_empty(k, mut v, .Warn, "Shunt cannot see the clipboard", "$what is not running", "Try again", .Retry)
+                panel_empty(k, mut v, p, .Warn, "Shunt cannot see the clipboard", "$what is not running", "Try again", .Retry)
                 return true
             }
             _ => (),
@@ -575,24 +573,24 @@ priv fn panel_empty_state(k: Kit, s: State, mut v: ui.View<PanelMsg>) -> bool {
     if !s.listing.answered || !s.listing.rows.is_empty() { return false }
     if s.listing.trouble is .Some(t) {
         if t is .Broken { why } {
-            panel_empty(k, mut v, .Warn, why, "Nothing was changed.", "Restore from a mirror", .Restore)
+            panel_empty(k, mut v, p, .Warn, why, "Nothing was changed.", "Restore from a mirror", .Restore)
             return true
         }
-        panel_empty(k, mut v, .Warn, trouble_words(t), "", "Try again", .Retry)
+        panel_empty(k, mut v, p, .Warn, trouble_words(t), "", "Try again", .Retry)
         return true
     }
     if s.facts is .Some(facts) && facts.trouble is .Some(t) {
         if t is .Broken { why } {
-            panel_empty(k, mut v, .Warn, why, "Nothing was changed.", "Restore from a mirror", .Restore)
+            panel_empty(k, mut v, p, .Warn, why, "Nothing was changed.", "Restore from a mirror", .Restore)
             return true
         }
     }
     if s.empty_search() && s.filter == 0u64 {
-        panel_empty(k, mut v, .Clipboard, "Copy something, and it appears here", "", "", .Keep)
+        panel_empty(k, mut v, p, .Clipboard, "Copy something, and it appears here", "", "", .Keep)
     } else if s.filter != 0u64 {
-        panel_empty(k, mut v, .Search, "Nothing matches", "", "Search all kinds", .SearchAll)
+        panel_empty(k, mut v, p, .Search, "Nothing matches", "", "Search all kinds", .SearchAll)
     } else {
-        panel_empty(k, mut v, .Search, "Nothing matches", "", "", .Keep)
+        panel_empty(k, mut v, p, .Search, "Nothing matches", "", "", .Keep)
     }
     true
 }
@@ -602,27 +600,29 @@ pub fn draw_panel(s: State, mut v: ui.View<PanelMsg>) {
     let root = v.open_stack("panel", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill })
     defer v.end(move root)
     v.on_click(.Away)
-    let across = k.u(PANEL_WIDE)
-    let field = ui.Rect.new(k.u(40.0), k.u(28.0), across, k.u(56.0))
-    k.surface(mut v, "field", field, { mut v => panel_field(k, s, mut v) }) { mut v => v.on_click(PanelMsg.Keep) }
+    let p = s.layout()
+    let across = k.u(p.wide)
+    let field = ui.Rect.new(p.x, p.y, across, k.u(FIELD_TALL))
+    k.surface(mut v, "field", field, { mut v => panel_field(k, s, mut v) }) { mut v => hold_listen(mut v, s, .Place) }
     let tall = k.u(panel_tall(s))
-    let at = ui.Rect.new(k.u(40.0), k.u(92.0), across, tall)
+    let at = ui.Rect.new(p.x, p.y + k.u(FIELD_TALL + FIELD_GAP), across, tall)
     k.surface(mut v, "sheet", at, { mut v =>
-        panel_filters(k, s, mut v)
-        let covered = panel_empty_state(k, s, mut v)
+        panel_filters(k, s, mut v, p)
+        let covered = panel_empty_state(k, s, mut v, p)
         if !covered {
-            panel_list(k, s, mut v)
-            k.fill(mut v, ui.Rect.new(k.u(400.0), k.u(BODY_TOP), k.u(1.0), k.u(LIST_TALL)), k.hairline)
-            if s.editor.open { panel_editor(k, s, mut v) } else { panel_preview(k, s, mut v) }
+            panel_list(k, s, mut v, p)
+            if s.editor.open { panel_editor(k, s, mut v, p) } else { panel_preview(k, s, mut v, p) }
+            panel_split(k, s, mut v, p, k.u(BODY_TOP))
         } else if s.editor.open {
-            panel_editor(k, s, mut v)
+            panel_editor(k, s, mut v, p)
         }
-        let bottom = k.u(BODY_TOP + LIST_TALL)
+        let bottom = k.u(BODY_TOP + p.tall)
         if s.agents_see_all() {
-            panel_agents(k, mut v, bottom)
+            panel_agents(k, mut v, p, bottom)
             bottom += k.u(AGENTS_TALL)
         }
-        panel_footer(k, s, mut v, bottom, covered)
-        if s.menu.open { panel_menu(k, s, mut v) }
-    }) { mut v => v.on_click(PanelMsg.Keep) }
+        panel_footer(k, s, mut v, p, bottom, covered)
+        if s.menu.open { panel_menu(k, s, mut v, p) }
+    }) { mut v => hold_listen(mut v, s, .Place) }
+    panel_corners(k, s, mut v, at)
 }

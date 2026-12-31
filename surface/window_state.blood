@@ -159,6 +159,10 @@ pub enum PanelMsg {
     Restore
     Away
     Keep
+    Grab { grip: Grip, x: f32, y: f32 }
+    Drag { x: f32, y: f32 }
+    Drop
+    Over { grip: Option<Grip> }
     MenuStay
     MenuFilter { change: ui.FieldChange }
     MenuStep { by: i64 }
@@ -186,6 +190,11 @@ pub struct State {
     pub zone_s: i64 = 0
     pub system_dark: bool = true
     pub room: f32 = ROOM_FREE
+    pub area: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub shape: Option<shunt.PanelShape> = .None
+    pub shape_due: bool = false
+    pub hold: Option<Pull> = .None
+    pub over: Option<Grip> = .None
     pub opacity: f32 = 1.0
     pub facts: Option<shunt.desk.Facts> = .None
     pub errands: Vec<Errand>

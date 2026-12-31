@@ -4,7 +4,6 @@ priv const NOTE_NS: u64 = 4_000_000_000
 priv const LEAVE_NS: u64 = 1_500_000_000
 priv const SEEN_MAX: u64 = 8
 priv const BODY_MAX: u64 = 1_048_576
-pub const LIST_TALL: f32 = 364.0
 pub const FILTER_COUNT: u64 = 8
 
 pub struct MenuItem {
@@ -209,7 +208,7 @@ priv fn panel_floor(s: State) -> f32 {
 pub fn panel_content(s: State) -> f32 { 12.0 + s.held_end().to_f32() * ROW_POINTS }
 
 priv fn panel_clamp(mut s: State) {
-    let most = std.f32.max(0.0, panel_content(s) - LIST_TALL)
+    let most = std.f32.max(0.0, panel_content(s) - s.list_tall())
     s.scroll = std.f32.max(std.f32.min(panel_floor(s), most), std.f32.min(s.scroll, most))
 }
 
@@ -217,7 +216,8 @@ priv fn panel_reveal(mut s: State) {
     let top = s.chosen.to_f32() * ROW_POINTS
     let low = top + ROW_POINTS + 12.0
     if top < s.scroll { s.scroll = top }
-    if low > s.scroll + LIST_TALL { s.scroll = low - LIST_TALL }
+    let tall = s.list_tall()
+    if low > s.scroll + tall { s.scroll = low - tall }
     panel_clamp(mut s)
 }
 
@@ -227,13 +227,13 @@ pub fn State.first_shown(s: State) -> u64 {
 }
 
 pub fn State.last_shown(s: State) -> u64 {
-    let at = (std.f32.max(0.0, s.scroll + LIST_TALL - 6.0) / ROW_POINTS).to_u64()
+    let at = (std.f32.max(0.0, s.scroll + s.list_tall() - 6.0) / ROW_POINTS).to_u64()
     std.num.min(at + 1u64, s.held_end())
 }
 
 priv fn panel_more(mut s: State) {
     if !s.listing.answered || !(s.listing.waiting is .Nothing) { return }
-    let below = (std.f32.max(0.0, s.scroll + LIST_TALL - 6.0) / ROW_POINTS).to_u64()
+    let below = (std.f32.max(0.0, s.scroll + s.list_tall() - 6.0) / ROW_POINTS).to_u64()
     if !s.listing.done && s.held_end() <= below + ASK_AHEAD {
         let next = s.listing.chunk + s.listing.sizes.len()
         if next < s.listing.cursors.len() {
@@ -256,8 +256,6 @@ priv fn panel_picture(mut s: State, id: str, side: u32) {
 }
 
 pub fn panel_thumb_side(s: State) -> u32 { std.f32.round(40.0 * s.scale()).to_u32() }
-
-pub fn panel_preview_side(s: State) -> u32 { std.num.min(std.f32.round(364.0 * s.scale()).to_u32(), 1456u32) }
 
 priv fn panel_want(mut s: State) {
     let side = panel_thumb_side(s)
@@ -617,6 +615,8 @@ priv fn panel_reset(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
     s.close_at = 0u64
     s.settings_wanted = false
     s.pending = []
+    let _ = hold_end(mut s)
+    s.over = .None
     s.errands.push(Errand.Facts)
     panel_search(mut s)
     cmds.focus(panel_field_id())
@@ -895,6 +895,10 @@ priv fn panel_apply(mut s: State, move msg: PanelMsg, mut cmds: ui.Cmds<PanelMsg
         .Keep => {
             if s.menu.open { panel_close_menu(mut s, mut cmds) } else { panel_refocus(s, mut cmds) }
         }
+        .Grab { grip, x, y } => hold_start(mut s, grip, x, y),
+        .Drag { x, y } => hold_move(mut s, x, y),
+        .Drop => if hold_end(mut s) { panel_return(s, mut cmds) } else { panel_apply(mut s, .Keep, mut cmds) },
+        .Over { grip } => s.over = grip,
         .MenuStay => {
             if s.menu.open { cmds.focus(panel_menu_id()) }
         }
@@ -994,8 +998,13 @@ priv fn panel_apply(mut s: State, move msg: PanelMsg, mut cmds: ui.Cmds<PanelMsg
     }
 }
 
+priv fn panel_return(s: State, mut cmds: ui.Cmds<PanelMsg>) {
+    if s.menu.open { cmds.focus(panel_menu_id()) } else { panel_refocus(s, mut cmds) }
+}
+
 pub fn panel_window_work(mut s: State, mut w: ui.Window) -> Option<PanelMsg> needs { ui.WindowHost } {
     let drawn = s.pictures.settle(mut w)
+    let _ = w.set_cursor(if s.grips(.Split) { .ResizeEW } else { .Default })
     if s.alt && !w.panel_has_key_focus() { return .Some(.Alt { down: false }) }
     if s.paste_wanted {
         s.paste_wanted = false

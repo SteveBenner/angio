@@ -5,6 +5,10 @@ const CARDINAL_ATOM: u32 = 6
 const ROOT_EVENTS: u32 = 0x180000
 const CHILDREN_MAX: u64 = 4_096
 const TITLE_WORDS: u32 = 64
+const SHAPE_SET: u8 = 0
+const SHAPE_INPUT: u8 = 2
+const SHAPE_RECTANGLES: u8 = 1
+const EDGE_MAX: i64 = 32_767
 
 fn text_of(mut c: shunt.x11.Conn, window: u32, name: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
     match c.property(window, name, 0, TITLE_WORDS)? {
@@ -119,6 +123,29 @@ fn with_window(env: std.sys.EnvMap, title: str, pid: u32, deed: (mut shunt.x11.C
 
 pub fn dress(env: std.sys.EnvMap, title: str, pid: u32, bare: bool) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let done: Result<bool, shunt.Trouble> = try with_window(env, title, pid, { mut c, window => try dress_window(mut c, window, bare) })
+    done is .Ok(true)
+}
+
+fn shape_clicks(mut c: shunt.x11.Conn, window: u32, x: i64, y: i64, wide: i64, tall: i64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let major = c.extension("SHAPE")?.major
+    let body: Vec<u8> = []
+    body.push(SHAPE_SET)
+    body.push(SHAPE_INPUT)
+    body.push(0)
+    body.push(0)
+    shunt.x11.put32(mut body, window)
+    shunt.x11.put32(mut body, 0)
+    for edge in [x, y, wide, tall] { shunt.x11.put16(mut body, std.num.clamp(edge, 0, EDGE_MAX).to_u64()) }
+    let _ = c.request(major, SHAPE_RECTANGLES, body.view_of())?
+    c.sync()?
+}
+
+pub fn take_clicks(env: std.sys.EnvMap, title: str, pid: u32, x: f32, y: f32, wide: f32, tall: f32) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let left = std.f32.floor(x).to_i64()
+    let top = std.f32.floor(y).to_i64()
+    let across = std.f32.ceil(wide).to_i64()
+    let down = std.f32.ceil(tall).to_i64()
+    let done: Result<bool, shunt.Trouble> = try with_window(env, title, pid, { mut c, window => try shape_clicks(mut c, window, left, top, across, down) })
     done is .Ok(true)
 }
 

@@ -1,7 +1,6 @@
 namespace shunt.window
 
 priv const MENU_WIDE: f32 = 280.0
-priv const PANEL_MENU_LEFT: f32 = 508.0
 priv const ITEM_TALL: f32 = 26.0
 priv const ITEMS_SHOWN: u64 = 11
 
@@ -39,15 +38,15 @@ priv fn menu_item_row(k: Kit, mut v: ui.View<PanelMsg>, item: MenuItem, at: u64,
     }
 }
 
-priv fn panel_menu(k: Kit, s: State, mut v: ui.View<PanelMsg>) {
+priv fn panel_menu(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) {
     let items = panel_menu_items(s)
     let count = items.len()
     let confirming = s.menu.confirming
-    let shown = std.num.min(count, ITEMS_SHOWN)
+    let shown = std.num.min(count, std.num.min(ITEMS_SHOWN, ((p.tall - 56.0) / ITEM_TALL).to_u64()))
     let start = if s.menu.chosen >= shown && shown > 0u64 { s.menu.chosen + 1u64 - shown } else { 0u64 }
     let list = if confirming { 88.0 } else if shown == 0u64 { ITEM_TALL } else { shown.to_f32() * ITEM_TALL }
     let tall = 6.0 + 32.0 + 6.0 + list + 6.0
-    let at = ui.Rect.new(k.u(PANEL_MENU_LEFT), k.u(34.0), k.u(MENU_WIDE), k.u(tall))
+    let at = ui.Rect.new(k.u(p.wide - MENU_WIDE - 12.0), k.u(34.0), k.u(MENU_WIDE), k.u(tall))
     let face = ui.Style {
         radius: k.u(10.0)
         bg: .Some(k.popover)

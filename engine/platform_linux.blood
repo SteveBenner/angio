@@ -328,6 +328,8 @@ pub layer shunt.host.Front.Linux(move env: std.sys.EnvMap, move program: str, mo
 
     fn take_keyboard(title: str) { let _ = shunt.x11.panel.take_keyboard(env, title, std.sys.Process.pid()) }
 
+    fn take_clicks(title: str, at: ui.Rect) { let _ = shunt.x11.panel.take_clicks(env, title, std.sys.Process.pid(), at.x, at.y, at.w, at.h) }
+
     fn own_name() -> str { host_name() }
 
     fn leave() {

@@ -4,8 +4,8 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 | | |
 |---|---|
-| Registry for | 0.2.0 |
-| Last audited | 2026-12-30 |
+| Registry for | 0.3.0 |
+| Last audited | 2026-12-31 |
 | Coverage | Complete |
 | Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Installed on no computer yet |
 
@@ -35,7 +35,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 ## 2. Find and send
 
 ### 2.1 · Panel and search
-**✅ Shipped · ⚫ No runtime path · —** One shortcut opens the panel over the app in use. Typing searches the whole history, and more rows load as the list is scrolled.
+**✅ Shipped · ⚫ No runtime path · —** One shortcut opens the panel over the app in use. Typing searches the whole history, and more rows load as the list is scrolled. The panel moves by its search bar and its free areas, resizes at both bottom corners, and has a divider that drags sideways. Place, size, and divider survive a restart.
 
 ### 2.2 · Paste into the app in use
 **✅ Shipped · ⚫ No runtime path · —** Enter puts the clip into the app you came from. Checked with a GTK text window, foot, and WezTerm. Terminals get Shift+Insert for text and Ctrl+V for images. Without the permission to press keys, Enter copies and the panel says so.

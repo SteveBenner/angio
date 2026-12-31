@@ -1,0 +1,234 @@
+namespace shunt.window
+
+pub const FIELD_TALL: f32 = 56.0
+pub const FIELD_GAP: f32 = 8.0
+pub const PANE_INSET: f32 = 17.0
+priv const LEAST_WIDE: f32 = 640.0
+priv const LEAST_TALL: f32 = 240.0
+priv const LEAST_LIST: f32 = 240.0
+priv const LEAST_PANE: f32 = 300.0
+priv const EDGE: f32 = 8.0
+priv const REST_ABOVE: f32 = 28.0
+priv const REST_AROUND: f32 = 232.0
+priv const TOP_SHARE: f32 = 0.36
+priv const HOLD_POINTS: f32 = 4.0
+priv const CORNER: f32 = 20.0
+priv const CORNER_OUT: f32 = 6.0
+priv const SPLIT_WIDE: f32 = 9.0
+priv const PICTURE_SIDE: f32 = 364.0
+priv const PICTURE_STEP: f32 = 182.0
+
+@derive(std.Eq, Copy, std.Show)
+pub enum Grip { Place, Left, Right, Split }
+
+@derive(Copy)
+pub struct Layout {
+    pub scale: f32
+    pub x: f32
+    pub y: f32
+    pub wide: f32
+    pub tall: f32
+    pub list: f32
+    pub all: f32
+}
+
+@derive(Copy)
+pub struct Pull {
+    pub grip: Grip
+    pub from_x: f32
+    pub from_y: f32
+    pub start: Layout
+    pub moves: bool = false
+}
+
+pub fn Layout.pane(p: Layout) -> f32 { p.wide - p.list - 1.0 }
+
+pub fn Layout.pane_left(p: Layout) -> f32 { p.list + 1.0 }
+
+pub fn Layout.box_wide(p: Layout) -> f32 { p.pane() - 35.0 }
+
+pub fn Layout.box_tall(p: Layout) -> f32 { p.tall - 88.0 }
+
+pub fn State.shape_now(s: State) -> shunt.PanelShape {
+    if s.shape is .Some(shape) { return shape }
+    if s.facts is .Some(facts) { return facts.settings.panel }
+    shunt.PanelShape {}
+}
+
+pub fn State.area_now(s: State) -> ui.Size {
+    if s.area.w > 0.0 && s.area.h > 0.0 { return s.area }
+    ui.Size { w: std.f32.round(WINDOW_WIDE * s.scale()), h: std.f32.round(WINDOW_TALL * s.scale()) }
+}
+
+priv fn fitted(value: f32, low: f32, high: f32) -> f32 { std.f32.max(low, std.f32.min(value, high)) }
+
+priv fn chrome_tall(s: State) -> f32 { FIELD_TALL + FIELD_GAP + sheet_bars(s) }
+
+priv fn free_room(area: f32, taken: f32, scale: f32) -> f32 { std.f32.max(0.0, area - taken - 2.0 * EDGE * scale) }
+
+pub fn State.layout(s: State) -> Layout {
+    let shape = s.shape_now()
+    let scale = s.scale()
+    let area = s.area_now()
+    let chrome = chrome_tall(s)
+    let wide = fitted(shape.wide.to_f32(), LEAST_WIDE, area.w / scale - 2.0 * EDGE)
+    let tall = fitted(shape.tall.to_f32(), LEAST_TALL, area.h / scale - 2.0 * EDGE - chrome)
+    let all = chrome + tall
+    let x = match shape.x {
+        .Some(share) => EDGE * scale + share.to_f32() * free_room(area.w, wide * scale, scale),
+        .None => (area.w - wide * scale) / 2.0,
+    }
+    let y = match shape.y {
+        .Some(share) => EDGE * scale + share.to_f32() * free_room(area.h, all * scale, scale),
+        .None => {
+            let above = REST_ABOVE * scale + TOP_SHARE * std.f32.max(0.0, area.h - (tall + REST_AROUND) * scale)
+            std.f32.min(above, area.h - all * scale)
+        }
+    }
+    let list = fitted(std.f32.round(shape.list.to_f32() * wide), LEAST_LIST, wide - 1.0 - LEAST_PANE)
+    Layout { scale: scale, x: std.f32.round(std.f32.max(0.0, x)), y: std.f32.round(std.f32.max(0.0, y)), wide: wide, tall: tall, list: list, all: all }
+}
+
+pub fn State.list_tall(s: State) -> f32 { s.layout().tall }
+
+pub fn panel_preview_side(s: State) -> u32 {
+    let p = if s.hold is .Some(hold) { hold.start } else { s.layout() }
+    let long = std.f32.max(p.box_wide(), p.box_tall())
+    let steps = std.f32.ceil(long / PICTURE_STEP) * PICTURE_STEP
+    std.num.min(std.f32.round(std.f32.max(PICTURE_SIDE, steps) * s.scale()).to_u32(), 1456u32)
+}
+
+pub fn panel_ground(s: State) -> ui.Rect {
+    let p = s.layout()
+    let out = (CORNER_OUT + 2.0) * p.scale
+    ui.Rect.new(p.x - out, p.y - out, p.wide * p.scale + 2.0 * out, p.all * p.scale + 2.0 * out)
+}
+
+priv fn share_of(at: f32, area: f32, taken: f32, scale: f32) -> f64 {
+    let room = free_room(area, taken, scale)
+    if room <= 0.0 { return 0.0 }
+    fitted((at - EDGE * scale) / room, 0.0, 1.0).to_f64()
+}
+
+priv fn shape_placed(mut s: State, wide: f32, tall: f32, x: f32, y: f32) {
+    let area = s.area_now()
+    let scale = s.scale()
+    let next = s.shape_now()
+    next.wide = wide.to_f64()
+    next.tall = tall.to_f64()
+    next.x = .Some(share_of(x, area.w, wide * scale, scale))
+    next.y = .Some(share_of(y, area.h, (chrome_tall(s) + tall) * scale, scale))
+    s.shape = .Some(next)
+}
+
+pub fn hold_start(mut s: State, grip: Grip, x: f32, y: f32) {
+    s.hold = .Some(Pull { grip: grip, from_x: x, from_y: y, start: s.layout() })
+}
+
+pub fn hold_move(mut s: State, x: f32, y: f32) {
+    let .Some(hold) = s.hold else { return }
+    let dx = x - hold.from_x
+    let dy = y - hold.from_y
+    if !hold.moves && dx * dx + dy * dy < HOLD_POINTS * HOLD_POINTS { return }
+    s.hold = .Some(Pull { moves: true, ..hold })
+    let area = s.area_now()
+    let from = hold.start
+    let scale = from.scale
+    if hold.grip is .Place {
+        let next = s.shape_now()
+        next.x = .Some(share_of(from.x + dx, area.w, from.wide * scale, scale))
+        next.y = .Some(share_of(from.y + dy, area.h, from.all * scale, scale))
+        s.shape = .Some(next)
+        return
+    }
+    if hold.grip is .Split {
+        let next = s.shape_now()
+        let list = fitted(from.list + dx / scale, LEAST_LIST, from.wide - 1.0 - LEAST_PANE)
+        next.list = (list / from.wide).to_f64()
+        s.shape = .Some(next)
+        return
+    }
+    let below = area.h / scale - EDGE - from.y / scale - (from.all - from.tall)
+    let tall = fitted(from.tall + dy / scale, LEAST_TALL, below)
+    if hold.grip is .Right {
+        let wide = fitted(from.wide + dx / scale, LEAST_WIDE, (area.w - from.x) / scale - EDGE)
+        shape_placed(mut s, wide, tall, from.x, from.y)
+    } else {
+        let right = from.x + from.wide * scale
+        let wide = fitted(from.wide - dx / scale, LEAST_WIDE, right / scale - EDGE)
+        shape_placed(mut s, wide, tall, right - wide * scale, from.y)
+    }
+    panel_clamp(mut s)
+}
+
+pub fn hold_end(mut s: State) -> bool {
+    let .Some(hold) = s.hold else { return false }
+    s.hold = .None
+    if hold.moves { s.shape_due = true }
+    hold.moves
+}
+
+pub fn State.grips(s: State, grip: Grip) -> bool {
+    if s.hold is .Some(hold) { return hold.grip == grip }
+    s.over is .Some(over) && over == grip
+}
+
+pub fn hold_listen(mut v: ui.View<PanelMsg>, s: State, grip: Grip) {
+    let mask = ui.InputMask.of(.Move).with(.Leave).with(.Down).with(.Up).with(.Cancel)
+    let held = s.hold.is_some()
+    let over = s.over is .Some(known) && known == grip
+    let marks = !(grip is .Place)
+    v.on_input_masked(mask) { move e =>
+        match e.kind {
+            .Down { button, .. } => if button is .Left { .Send(PanelMsg.Grab { grip: grip, x: e.rect.x + e.x, y: e.rect.y + e.y }) } else { .Take },
+            .Move => {
+                if held {
+                    .Send(PanelMsg.Drag { x: e.rect.x + e.x, y: e.rect.y + e.y })
+                } else if marks && !over {
+                    .Send(PanelMsg.Over { grip: .Some(grip) })
+                } else {
+                    .Pass
+                }
+            }
+            .Up { .. } | .Cancel => .Send(PanelMsg.Drop),
+            .Leave => if marks && over && !held { .Send(PanelMsg.Over { grip: .None }) } else { .Pass },
+            _ => .Pass,
+        }
+    }
+}
+
+priv fn panel_split(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, top: f32) {
+    let lit = s.grips(.Split)
+    let left = (SPLIT_WIDE - 1.0) / 2.0
+    k.placed(mut v, "split", ui.Rect.new(k.u(p.list - left), top, k.u(SPLIT_WIDE), k.u(p.tall)), ui.Style {}, { mut v =>
+        if lit {
+            k.fill(mut v, ui.Rect.new(k.u(left - 1.0), 0.0, k.u(3.0), k.u(p.tall)), k.focus)
+        } else {
+            k.fill(mut v, ui.Rect.new(k.u(left), 0.0, k.u(1.0), k.u(p.tall)), k.hairline)
+        }
+    }) { mut v =>
+        hold_listen(mut v, s, .Split)
+        v.describe_label("Divider between the clips and the preview")
+    }
+}
+
+priv fn panel_corners(k: Kit, s: State, mut v: ui.View<PanelMsg>, sheet: ui.Rect) {
+    for right in [false, true] {
+        let grip: Grip = if right { .Right } else { .Left }
+        let lit = s.grips(grip)
+        let x = if right { sheet.x + sheet.w - k.u(CORNER - CORNER_OUT) } else { sheet.x - k.u(CORNER_OUT) }
+        let at = ui.Rect.new(x, sheet.y + sheet.h - k.u(CORNER - CORNER_OUT), k.u(CORNER), k.u(CORNER))
+        k.placed(mut v, if right { "cornerright" } else { "cornerleft" }, at, ui.Style {}, { mut v =>
+            let ink = if lit { k.focus } else { k.thumb }
+            for n in 0..3u64 {
+                let away: f32 = if n == 0u64 { 4.0 } else if n == 1u64 { 7.0 } else { 11.0 }
+                let rise: f32 = if n == 0u64 { 11.0 } else if n == 1u64 { 7.0 } else { 4.0 }
+                let across = if right { CORNER - CORNER_OUT - away } else { CORNER_OUT + away }
+                k.fill(mut v, ui.Rect.new(k.u(across - 1.0), k.u(CORNER - CORNER_OUT - rise - 1.0), k.u(2.0), k.u(2.0)), ink, k.u(1.0))
+            }
+        }) { mut v =>
+            hold_listen(mut v, s, grip)
+            v.describe_label(if right { "Resize from the bottom right corner" } else { "Resize from the bottom left corner" })
+        }
+    }
+}

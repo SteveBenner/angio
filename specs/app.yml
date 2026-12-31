@@ -1,7 +1,7 @@
 schema: bstack.app/v1
 app: shunt
 display_name: Shunt
-version: 0.2.0
+version: 0.3.0
 repository_environment: public
 launcher: shunt
 language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"
@@ -87,6 +87,9 @@ requirements:
     R-X1b: "A new combination works at once and without a second question. Shunt reports a shortcut as ready only when the keys that the desktop stores are the chosen ones. System tools are run from /usr/bin and never through PATH."
     R-X1c: "The shortcut's own keys never type into the search field. The panel shows at once and takes the keyboard when the keys come up. Without a shortcut service there is no message for that, and it waits 0.4 seconds."
     R-X2: "Enter pastes the selected clip into the app in use. Shift+Enter pastes it as plain text. Alt+1 to Alt+9 paste the newest nine. One click on a clip only selects it. A double click copies it and closes the panel."
+    R-X2a: "The panel moves by dragging the rim of the search bar, the free part of the filter row, or the footer. It resizes at the bottom left and bottom right corner, and the opposite top corner stays where it is. The divider between the clips and the preview drags sideways. A press that moves less than 4 points is a click."
+    R-X2b: "The panel stays whole on the display it opened on. The smallest size is 640 by 240 points of clips, with at least 240 points for the clips and 300 for the preview. Place, size, and divider are kept per device as shares of the display, are not synced, and hold after a restart. Dragging never takes the keyboard away from the search field for good."
+    R-X2c: "The window covers the display's work area and only the panel is drawn, so a drag cannot jitter. On Linux it takes clicks only where the panel is, so a click beside it closes the panel and reaches the app below."
     R-X3: "If the system does not allow pasting, the clip is copied and the footer says to press Ctrl+V."
     R-X4: "Tab opens Send to: devices, the open AI chat, a bundle, and the latest target first. One more key sends."
     R-X5: "A clip sent to a device arrives on top of its history and on its clipboard, with a notice that names the sender."

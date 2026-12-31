@@ -401,23 +401,25 @@ pub struct Fixes {
     pub first_event: u8
 }
 
-pub fn Conn.xfixes(mut c: Conn) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let name = "XFIXES"
+pub fn Conn.extension(mut c: Conn, name: str) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
     let body: Vec<u8> = []
     put16(mut body, name.len)
     put16(mut body, 0)
     body.push_bytes(std.bytes.of_str(name))
     let seq = c.request(98, 0, body.view_of())?
     let found = c.reply(seq)?
-    if found[8] == 0 { fail shunt.Trouble.Unsupported { what: "an X server without XFIXES" } }
-    let major = found[9]
-    let first_event = found[10]
+    if found[8] == 0 { fail shunt.Trouble.Unsupported { what: "an X server without $name" } }
+    Fixes { major: found[9], first_event: found[10] }
+}
+
+pub fn Conn.xfixes(mut c: Conn) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+    let fixes = c.extension("XFIXES")?
     let version: Vec<u8> = []
     put32(mut version, 5)
     put32(mut version, 0)
-    let asked = c.request(major, 0, version.view_of())?
+    let asked = c.request(fixes.major, 0, version.view_of())?
     let _ = c.reply(asked)?
-    Fixes { major, first_event }
+    fixes
 }
 
 pub fn Conn.watch_selection(mut c: Conn, fixes: Fixes, window: u32, selection: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {

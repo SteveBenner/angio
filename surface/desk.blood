@@ -95,6 +95,7 @@ pub enum Wish {
     Shortcut { keys: str }
     Theme { name: str }
     Scale { value: f64 }
+    Shape { shape: shunt.PanelShape }
     StartAtLogin { on: bool }
     ReadImages { on: bool }
     ReaderAsked

@@ -386,6 +386,11 @@ fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt
             next.scale = value
             keep_settings(c, next, false)?
         }
+        .Shape { shape } => {
+            let next = c.settings()
+            next.panel = shape
+            keep_settings(c, next, false)?
+        }
         .StartAtLogin { on } => {
             shunt.Hands.start_at_login(on)?
             let next = c.settings()

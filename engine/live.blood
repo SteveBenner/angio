@@ -211,6 +211,21 @@ fn dress_up(mut f: Face) needs { Front } {
     if f.settings_shown && !f.settings_dressed { f.settings_dressed = Front.dress(SETTINGS_TITLE, false) }
 }
 
+fn mind_clicks(mut f: Face) needs { Front } {
+    if !f.shown {
+        f.ground = .None
+        return
+    }
+    if !f.dressed || f.panel.hold.is_some() { return }
+    let ground = shunt.window.panel_ground(f.panel)
+    let dense = f.dense
+    let next = ui.Rect.new(ground.x * dense, ground.y * dense, ground.w * dense, ground.h * dense)
+    if f.ground is .Some(known) && known == next { return }
+    if f.ground.is_some() { f.nudged = !f.nudged }
+    f.ground = .Some(next)
+    Front.take_clicks(PANEL_TITLE, next)
+}
+
 fn wait_for_release(mut f: Face, wait_ns: u64) {
     if !f.shown || f.had_focus { return }
     f.keyboard_tries = 0
@@ -264,6 +279,11 @@ fn carry(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<
         hide(mut f)
         core.window_closed()
     }
+    if f.panel.shape_due {
+        f.panel.shape_due = false
+        quiet(mail, .Shape { shape: f.panel.shape_now() })
+    }
+    mind_clicks(mut f)
     send_errands(mail, mut f)
     if f.settings_shown && f.settings.closed { close_settings(core, mut f) }
     if !f.shown {

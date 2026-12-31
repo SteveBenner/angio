@@ -1,6 +1,6 @@
 namespace shunt
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 pub const CONTRACT: u32 = 1
 pub const CLIP_MAX_BYTES: u64 = 67_108_864
 pub const INLINE_MAX_BYTES: u64 = 4_096
@@ -203,6 +203,15 @@ pub struct MirrorReport {
     note: str
 }
 
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub struct PanelShape {
+    wide: f64 = 800.0
+    tall: f64 = 364.0
+    list: f64 = 0.5
+    x: Option<f64> = .None
+    y: Option<f64> = .None
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct Settings {
     schema: u32 = 1
@@ -212,6 +221,7 @@ pub struct Settings {
     shortcut: str = ""
     theme: str = "auto"
     scale: f64 = 1.0
+    panel: PanelShape = PanelShape {}
     start_at_login: bool = false
     read_images: bool = true
     reader_asked: bool = false

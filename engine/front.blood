@@ -33,6 +33,7 @@ pub shareable service Front {
     fn keys(spoken: str)
     fn dress(title: str, bare: bool) -> bool
     fn take_keyboard(title: str)
+    fn take_clicks(title: str, at: ui.Rect)
     fn open_file(path: str) fails { shunt.Trouble }
     fn own_name() -> str
     fn leave()

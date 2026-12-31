@@ -2,6 +2,17 @@
 
 This project follows semantic versioning.
 
+## [0.3.0] - 2026-12-31
+
+### Added
+- Move the panel by dragging the rim of the search bar, the free part of the filter row, or the footer.
+- Resize the panel at its bottom left and bottom right corners. The clip list, the preview, the snippet editor, and the Send to menu follow the size.
+- Drag the line between the clips and the preview sideways.
+- Shunt remembers the place, the size, and the divider on each device.
+
+### Fixed
+- A wrapped line in the preview could end in "…" after a start, although it fit.
+
 ## [0.2.0] - 2026-12-31
 
 The first public version. Until 0.1.2 the app was called Perfuse.

@@ -155,6 +155,8 @@ pub layer shunt.host.Front.Mac(move env: std.sys.EnvMap): shunt.host.Front needs
 
     fn take_keyboard(_title: str) {}
 
+    fn take_clicks(_title: str, _at: ui.Rect) {}
+
     fn open_file(path: str) fails { shunt.Trouble } {
         let .Some(output) = ran([OPEN.clone(), path.clone()]) else { fail shunt.Trouble.Missing { what: OPEN } }
         if !output.ok() { fail shunt.Trouble.Refused { why: "the file could not be opened" } }
