@@ -116,6 +116,10 @@ pub fn face_declare(f: Face, mut sh: ui.app.Shell<Win, Msg>) {
         if angio.window.panel_opens(f.panel) { sh.every("opening", std.time.millis(angio.window.SETTINGS_FRAME_MS), .Tick) }
         if f.keyboard_at > 0 { sh.at("release", f.keyboard_at, .Tick) }
         if f.panel.note_until > 0 { sh.at("note", f.panel.note_until, .Tick) }
+        if f.panel.demo.is_some() && f.drawn {
+            let turn = angio.window.demo_turns_at(f.panel)
+            if f.panel.now_ns < turn { sh.at("demo", turn, .Tick) }
+        }
         if f.panel.close_at > 0 { sh.at("close", f.panel.close_at, .Tick) }
         let thumb = f.panel.scrolled_at + angio.window.THUMB_NS
         if f.panel.scrolled_at > 0 && f.panel.now_ns < thumb { sh.at("thumb", thumb, .Tick) }

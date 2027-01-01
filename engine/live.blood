@@ -14,6 +14,7 @@ fn hide(mut f: Face) {
     f.keyboard_at = 0
     f.panel.closed = false
     f.panel.close_at = 0
+    f.panel.demo = .None
 }
 
 fn placed(mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
@@ -36,7 +37,16 @@ fn show(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<W
     f.keyboard_at = 0
     f.shown_at = f.panel.now_ns
     f.drawn = false
+    f.panel.demo = .None
     let _ = r.send(mut f, .Panel, .Panel { msg: .Opened }, { mut s, move msg, mut cmds => face_update(mut s, move msg, mut cmds) })
+}
+
+fn show_demo(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
+    if f.shown && f.panel.demo.is_none() { return }
+    let opening = f.settings.look.opening
+    show(mail, core, mut f, mut r)
+    f.panel.demo = .Some(opening)
+    f.keyboard_tries = 0
 }
 
 fn open_settings(core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, first: bool) needs { ui.WindowHost, std.sys.Clock } {
@@ -226,7 +236,7 @@ fn mind_clicks(mut f: Face) needs { Front } {
     if !f.dressed || f.panel.hold.is_some() { return }
     let ground = angio.window.panel_ground(f.panel)
     let dense = f.dense
-    let next = ui.Rect.new(ground.x * dense, ground.y * dense, ground.w * dense, ground.h * dense)
+    let next = if f.panel.demo.is_some() { ui.Rect.new(0.0, 0.0, 0.0, 0.0) } else { ui.Rect.new(ground.x * dense, ground.y * dense, ground.w * dense, ground.h * dense) }
     if f.ground is .Some(known) && known == next { return }
     if f.ground.is_some() { f.nudged = !f.nudged }
     f.stirred = true
@@ -274,6 +284,7 @@ fn carry(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<
     if f.shown && !f.drawn {
         f.drawn = true
         f.panel.opened_at = f.panel.now_ns
+        if f.panel.demo.is_some() { f.panel.close_at = angio.window.demo_ends_at(f.panel) }
     }
     dress_up(mut f)
     if f.mail_due {
@@ -293,6 +304,10 @@ fn carry(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<
     if f.settings_shown && f.settings.panel_wanted {
         f.settings.panel_wanted = false
         show(mail, core, mut f, mut r)
+    }
+    if f.settings_shown && f.settings.demo_wanted {
+        f.settings.demo_wanted = false
+        show_demo(mail, core, mut f, mut r)
     }
     if f.shown && f.panel.closed {
         hide(mut f)

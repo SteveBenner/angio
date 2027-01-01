@@ -2,6 +2,11 @@
 
 This project follows semantic versioning.
 
+## [0.8.1] - 2027-01-01
+
+### Added
+- Clicking an opening in Settings, Appearance plays it with the real panel: it comes in, stays for 1.5 seconds, and goes out the same way. The arrow keys do the same.
+
 ## [0.8.0] - 2027-01-01
 
 ### Added

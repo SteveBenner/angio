@@ -1,7 +1,7 @@
 schema: bstack.app/v1
 app: angio
 display_name: Angio
-version: 0.8.0
+version: 0.8.1
 repository_environment: public
 launcher: angio
 language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"
@@ -116,6 +116,7 @@ requirements:
     R-L5: "The appearance belongs to one device and is not synced. Theme and size from before 0.6.0 are taken over, and an older version can still read them."
     R-L6: "With reduced motion in the system, every opening except None becomes a fade. Closing has no effect of its own, because pasting must not wait."
     R-L7: "On Linux the panel is a utility window. GNOME then adds no effect of its own over the chosen opening, and sends no notice that Angio is ready. The opening starts with the first drawn frame, not with the key press."
+    R-L8: "Choosing an opening, by click or by arrow key, plays it with the real panel: in, 1.5 seconds at rest, and the same motion backwards. The demo never takes the keyboard, and on Linux clicks go through it to the settings. Another choice starts it again, and the shortcut turns it into a normal opening. Only the demo has a closing motion, see R-L6. The user asked for this on 2027-01-01."
   resources:
     R-U1: "Every part sleeps until something changes. At rest with a window server and no relay: under 0.05 percent of one core. With a relay: under 0.1 percent."
     R-U1a: "An open window draws only after something changed. Measured on 2027-01-01 with the settings open: 0.5 to 0.7 percent of one core, where 0.5.0 used a whole core."

@@ -192,6 +192,7 @@ pub struct SettingsState {
     pub look: angio.Appearance = angio.Appearance {}
     pub ap: LookDesk = LookDesk {}
     pub panel_wanted: bool = false
+    pub demo_wanted: bool = false
     pub name_field: ui.TextField
     pub relay_field: ui.TextField
     pub range: bool = false

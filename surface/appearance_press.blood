@@ -179,6 +179,7 @@ pub fn look_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<Sett
         .Tile { ix } => {
             look_remember(mut s)
             s.look.opening = appearance_opening_of(ix)
+            s.demo_wanted = true
             look_keep(mut s)
         }
         .ColorButton { role } => look_popover_open(mut s, role, false),

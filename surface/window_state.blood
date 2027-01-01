@@ -200,6 +200,7 @@ pub struct State {
     pub paints: LookPictures = LookPictures {}
     pub reduced: bool = false
     pub opened_at: u64 = 0
+    pub demo: Option<angio.Opening> = .None
     pub facts: Option<angio.desk.Facts> = .None
     pub errands: Vec<Errand>
     pub field: ui.TextField
