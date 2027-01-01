@@ -17,14 +17,16 @@ linear struct State {
     keys: str
     bound: str
     settled: bool
+    reopens: Option<angio.mac.window.Reopens>
 }
 
 fn new_state() -> std.sync.Mutex<State> {
-    std.sync.Mutex.new(State { tray: .None, listener: .None, mood: angio.tray_app.Mood {}, keys: "", bound: "", settled: false })
+    std.sync.Mutex.new(State { tray: .None, listener: .None, mood: angio.tray_app.Mood {}, keys: "", bound: "", settled: false, reopens: .None })
 }
 
-fn end_state(move held: std.sync.Mutex<State>) needs { angio.mac.Sys, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon } {
-    let State { tray, listener, .. } = std.sync.Mutex.into_inner(move held)
+fn end_state(move held: std.sync.Mutex<State>) needs { angio.mac.Sys, angio.mac.window.Windows, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon } {
+    let State { tray, listener, reopens, .. } = std.sync.Mutex.into_inner(move held)
+    if move reopens is .Some(heard) { heard.end() }
     if move tray is .Some(shown) { shown.end() }
     if move listener is .Some(kept) { kept.end() }
 }
@@ -77,12 +79,15 @@ fn State.keys_turn(mut s: State, env: std.sys.EnvMap, mut out: Vec<angio.host.Si
     }
 }
 
-fn State.turn(mut s: State, env: std.sys.EnvMap) -> Vec<angio.host.Signal> needs { angio.mac.Sys, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon } {
+fn State.turn(mut s: State, env: std.sys.EnvMap) -> Vec<angio.host.Signal> needs { angio.mac.Sys, angio.mac.window.Windows, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon } {
     if !s.settled {
         s.settled = true
         let _ = angio.mac.Sys.set_activation_policy(angio.mac.application(), ACCESSORY)
+        let empty = std.mem.replace(mut s.reopens, angio.mac.window.hear_reopens())
+        if move empty is .Some(old) { old.end() }
     }
     let out: Vec<angio.host.Signal> = []
+    if s.reopens is .Some(heard) && heard.came() { out.push(.Chosen { choice: .Open }) }
     s.tray_turn(env, mut out)
     s.keys_turn(env, mut out)
     out
@@ -123,7 +128,7 @@ fn computer_name() -> str needs { std.sys.Process, std.sys.Clock } {
     ""
 }
 
-pub layer angio.host.Front.Mac(move env: std.sys.EnvMap): angio.host.Front needs { angio.mac.Sys, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon, std.sys.Process, std.sys.Clock } {
+pub layer angio.host.Front.Mac(move env: std.sys.EnvMap): angio.host.Front needs { angio.mac.Sys, angio.mac.window.Windows, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon, std.sys.Process, std.sys.Clock } {
     let held: std.sync.Mutex<State> = new_state()
     defer end_state(move held)
 
@@ -151,9 +156,9 @@ pub layer angio.host.Front.Mac(move env: std.sys.EnvMap): angio.host.Front needs
 
     fn leave() {}
 
-    fn dress(_title: str, _bare: bool) -> bool { true }
+    fn dress(_title: str, bare: bool) -> bool { !bare || angio.mac.window.clear_panel() }
 
-    fn take_keyboard(_title: str) {}
+    fn take_keyboard(title: str) { if title == angio.host.SETTINGS_TITLE { angio.mac.Sys.activate(angio.mac.application(), true) } }
 
     fn take_clicks(_title: str, _at: ui.Rect) {}
 

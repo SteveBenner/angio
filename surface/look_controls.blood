@@ -1,0 +1,181 @@
+namespace angio.window
+
+pub fn ctl_press(act: SettingsAct) -> SettingsMsg { SettingsMsg.Press { act: act } }
+
+pub fn ctl_ringed(s: SettingsState, act: SettingsAct) -> bool { s.ring && s.focus == act }
+
+pub fn ctl_sense(k: Kit, mut v: ui.View<SettingsMsg>, w: f32, h: f32) {
+    v.rect("sense", ui.Box { w: ui.Sizing.Fixed { pt: k.u(w) }, h: ui.Sizing.Fixed { pt: k.u(h) } })
+}
+
+pub fn ctl_tip(k: Kit, mut v: ui.View<SettingsMsg>, tip: str, w: f32, h: f32, act: SettingsAct) {
+    ctl_sense(k, mut v, w, h)
+    v.on_click(ctl_press(act))
+    let mask = ui.InputMask.of(ui.InputMask.Flag.Move).with(ui.InputMask.Flag.Leave)
+    v.on_input_masked(mask) { move event =>
+        match event.kind {
+            .Move => .Send(SettingsMsg.Hover { tip: tip.clone(), at: event.rect }),
+            .Leave => .Send(SettingsMsg.Leave { tip: tip.clone() }),
+            _ => .Pass,
+        }
+    }
+}
+
+pub fn ctl_dragged(mut v: ui.View<SettingsMsg>, act: SettingsAct, inset: f32) {
+    v.on_drag({ event =>
+        let room = event.rect.w * (1.0 - 2.0 * inset)
+        let rx = std.f32.clamp((event.x - event.rect.x - event.rect.w * inset) / room, 0.0, 1.0)
+        let ry = std.f32.clamp((event.y - event.rect.y) / event.rect.h, 0.0, 1.0)
+        match event.kind {
+            .Start => .Some(SettingsMsg.Drag { act, rx, ry, phase: .Start }),
+            .Move => .Some(SettingsMsg.Drag { act, rx, ry, phase: .Move }),
+            .End | .Cancel => .Some(SettingsMsg.Drag { act, rx, ry, phase: .End }),
+        }
+    })
+}
+
+pub fn look_group(k: Kit, mut v: ui.View<SettingsMsg>, y: f32, title: str) -> f32 {
+    ctl_text(k, mut v, title, .Strong, k.text, 0.0, y + 24.0, 400.0, .Left)
+    y + 52.0
+}
+
+pub fn look_strip(k: Kit, mut v: ui.View<SettingsMsg>, y: f32, text: str, text_width: f32) {
+    ctl_fill(k, mut v, 0.0, y, 672.0, 36.0, k.control, 6.0)
+    ctl_text(k, mut v, text, .Body, k.text, 36.0, y + 8.0, text_width, .Left)
+}
+
+pub fn look_segments(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, which: SettingsSeg, labels: [str], selected: u64, x: f32, y: f32, each: f32) {
+    let w = each * labels.len.to_f32() + 4.0
+    ctl_focus(s, k, mut v, SettingsAct.Segment { which, ix: 0 }, x, y, w, 28.0, 6.0)
+    ctl_box(k, mut v, x, y, w, 28.0, k.control, k.control_edge, 1.0, 6.0)
+    for i in 0..labels.len {
+        let act = SettingsAct.Segment { which, ix: i }
+        let chosen = i == selected
+        let label = labels[i].clone()
+        ctl_place(k, mut v, "$act", x + 2.0 + each * i.to_f32(), y + 2.0, each, 24.0, ui.Style {}) { mut v =>
+            let hovered = ctl_hit(mut v, act)
+            if chosen { ctl_fill(k, mut v, 0.0, 0.0, each, 24.0, ctl_selected(k, k.control), 4.0) }
+            let face: Face = if chosen { .Name } else { .Body }
+            let ink = if chosen || hovered { k.text } else { k.text_quiet }
+            ctl_text(k, mut v, label, face, ink, 0.0, 2.0, each, .Center)
+            v.describe_label(label)
+            v.describe_radio(chosen)
+        }
+    }
+}
+
+pub fn look_slider(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, which: SettingsSlider, label: str, part: f32, shown: str, right: f32, y: f32) {
+    let act = SettingsAct.Slide { which }
+    let box_x = right - 56.0
+    let track = box_x - 16.0 - 240.0
+    let at = std.f32.clamp(part, 0.0, 1.0)
+    ctl_focus(s, k, mut v, act, track - 8.0, y, 256.0, 28.0, 6.0)
+    ctl_place(k, mut v, "$act", track - 8.0, y, 256.0, 28.0, ui.Style {}) { mut v =>
+        ctl_dragged(mut v, act, 1.0 / 32.0)
+        ctl_fill(k, mut v, 8.0, 12.0, 240.0, 4.0, k.control_edge, 2.0)
+        ctl_fill(k, mut v, 8.0, 12.0, 240.0 * at, 4.0, k.accent, 2.0)
+        ctl_fill(k, mut v, 240.0 * at, 6.0, 16.0, 16.0, k.accent, 8.0)
+        v.describe_label("$label, $shown")
+        v.describe_range(at, 0.0, 1.0, true, true)
+    }
+    ctl_box(k, mut v, box_x, y, 56.0, 28.0, k.control, k.control_edge, 1.0, 6.0)
+    ctl_text(k, mut v, shown, .Body, k.text, box_x, y + 4.0, 48.0, .Right)
+}
+
+pub fn ctl_tile(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, chosen: bool, x: f32, y: f32, w: f32) {
+    ctl_focus(s, k, mut v, act, x, y, w, 36.0, 6.0)
+    ctl_place(k, mut v, "$act", x, y, w, 36.0, ui.Style {}) { mut v =>
+        let hovered = ctl_hit(mut v, act)
+        let fill = if chosen { ctl_selected(k, k.control) } else if hovered { ctl_hover(k, k.control) } else { k.control }
+        ctl_fill(k, mut v, 0.0, 0.0, w, 36.0, fill, 6.0)
+        let face: Face = if chosen { .Name } else { .Body }
+        ctl_text(k, mut v, label, face, k.text, 12.0, 8.0, w - 40.0, .Left)
+        if chosen { ctl_icon(k, mut v, "check", .Check, w - 26.0, 11.0, 14.0, k.text) }
+        v.describe_label(label)
+        v.describe_radio(chosen)
+    }
+}
+
+pub fn look_input(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, field: ui.TextField, placeholder: str, x: f32, y: f32, w: f32, face: Face, invalid: bool, path: str) {
+    let focused = s.focus == act
+    let edge = if focused { k.focus } else if invalid { k.danger } else { k.control_edge }
+    let width: f32 = if focused { 1.5 } else { 1.0 }
+    ctl_box(k, mut v, x, y, w, 28.0, k.control, edge, width, 6.0)
+    let ink = if field.value.is_empty() { k.placeholder } else { k.text }
+    ctl_place(k, mut v, path, x + 8.0, y, w - 16.0, 28.0, ui.Style {}) { mut v =>
+        let clear = ui.Color.clear()
+        let style = v.style(ui.Style { pad: ui.Insets.zero(), bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), color: .Some(ink), caret_ink: .Some(k.text) })
+        v.text_field("input", placeholder, field, ui.FieldSpec { w: ui.Sizing.Fixed { pt: k.u(w - 16.0) }, h: ui.Sizing.Fixed { pt: k.u(28.0) }, font: .Some(k.font(face)), style: style }) { move change =>
+            SettingsMsg.Typed { act: act, change: move change }
+        }
+        v.on_input_masked(ui.InputMask.focus_change()) { move event =>
+            match event.kind {
+                .Focus => .Send(SettingsMsg.FieldFocus { act: act }),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+pub fn draw_tip(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, wide: f32, tall: f32) {
+    let .Some(tip) = s.ap.tip else { return }
+    if !tip.shown { return }
+    let width = ctl_width(k, mut v, tip.text, .Meta) + 16.0
+    let x = std.f32.clamp(tip.at.x / k.scale, 8.0, std.f32.max(8.0, wide - width - 8.0))
+    let below = (tip.at.y + tip.at.h) / k.scale + 6.0
+    let y = if below + 24.0 <= tall - 8.0 { below } else { tip.at.y / k.scale - 30.0 }
+    let shape = ui.Style { overlay: true, radius: k.u(6.0), bg: .Some(k.popover), border_w: k.u(1.0), border: .Some(k.control_edge) }
+    ctl_place(k, mut v, "tip", x, y, width, 24.0, shape) { mut v =>
+        ctl_text(k, mut v, tip.text, .Meta, k.text, 8.0, 4.0, width - 16.0, .Left)
+    }
+}
+
+pub fn draw_appearance_page(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, column: f32, tall: f32) {
+    ctl_place(k, mut v, "pinned", column, 0.0, 672.0, APPEARANCE_PINNED, ui.Style {}) { mut v => draw_appearance_pinned(s, k, mut v) }
+    let height = std.f32.max(0.0, tall - APPEARANCE_PINNED)
+    let scroll = std.f32.min(s.ap.scroll, look_scroll_most(s))
+    k.cut(mut v, "scroll", ctl_rect(k, column - 8.0, APPEARANCE_PINNED, 688.0, height), 0.0, k.u(scroll)) { mut v =>
+        ctl_sense(k, mut v, 688.0, height + scroll)
+        v.on_input_masked(ui.InputMask.of(ui.InputMask.Flag.Wheel)) { move event =>
+            match event.kind {
+                .Wheel { dy, .. } => .Send(SettingsMsg.Wheel { dy: dy }),
+                _ => .Pass,
+            }
+        }
+        let content = std.f32.max(height, appearance_layout(s).height)
+        ctl_place(k, mut v, "content", 8.0, 0.0, 672.0, content, ui.Style {}) { mut v => draw_appearance(s, k, mut v) }
+    }
+}
+
+priv fn sample_row(k: Kit, mut v: ui.View<SettingsMsg>, glyph: Glyph, title: str, age: str, y: f32, chosen: bool) {
+    let ink = if chosen { k.readable(k.text, k.selected) } else { k.text }
+    let quiet = if chosen { k.readable(k.text_quiet, k.selected) } else { k.text_quiet }
+    if chosen { ctl_fill(k, mut v, 6.0, y, 308.0, 36.0, k.selected, 6.0) }
+    ctl_icon(k, mut v, "row$y", glyph, 16.0, y + 10.0, 16.0, quiet)
+    ctl_text(k, mut v, title, if chosen { .Name } else { .Body }, ink, 44.0, y + 8.0, 200.0, .Left)
+    ctl_text(k, mut v, age, .Meta, quiet, 244.0, y + 10.0, 58.0, .Right)
+}
+
+pub fn draw_sample(s: SettingsState, r: Roles, scale: f32, mut v: ui.View<SettingsMsg>) {
+    let k = Kit.of(r, scale)
+    let across = k.u(640.0)
+    let image = if r.gradient { s.ap.pictures.shown("sample") } else { Option<ui.ImageId>.None }
+    let sheet = Sheet.of(k, r, image, k.u(EDITOR_SAMPLE_WIDE.to_f32()), k.u(EDITOR_SAMPLE_TALL.to_f32()))
+    k.surface(mut v, "sample field", ui.Rect.new(0.0, 0.0, across, k.u(48.0)), sheet, { mut v =>
+        ctl_icon(k, mut v, "find", .Search, 18.0, 15.0, 18.0, k.text_quiet)
+        ctl_text(k, mut v, "invoice", .Field, k.text, 50.0, 12.0, 200.0, .Left)
+        let typed = ctl_width(k, mut v, "invoice", .Field)
+        ctl_fill(k, mut v, 51.0 + typed, 12.0, 1.5, 24.0, k.match_mark, 0.0)
+        let _ = k.cap(mut v, "cap", "enter", k.u(604.0), k.u(14.0), true)
+    }) { mut _ => }
+    sheet.shift = k.u(56.0)
+    k.surface(mut v, "sample sheet", ui.Rect.new(0.0, k.u(56.0), across, k.u(108.0)), sheet, { mut v =>
+        sample_row(k, mut v, .Text, "Invoice 2041 is paid", "2 min", 14.0, true)
+        sample_row(k, mut v, .Link, "example.org/invoice/2041", "1 h", 54.0, false)
+        ctl_fill(k, mut v, 320.0, 1.0, 1.0, 106.0, k.hairline, 0.0)
+        ctl_text(k, mut v, "Invoice 2041 is paid", .Body, k.text, 336.0, 14.0, 290.0, .Left)
+        ctl_text(k, mut v, "Text, copied from Mail", .Meta, k.text_quiet, 336.0, 36.0, 290.0, .Left)
+        ctl_fill(k, mut v, 336.0, 66.0, 84.0, 26.0, k.raised, 6.0)
+        ctl_text(k, mut v, "Send to", .Name, k.text, 336.0, 69.0, 84.0, .Center)
+    }) { mut _ => }
+}

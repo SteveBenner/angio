@@ -1,0 +1,432 @@
+namespace angio.window
+
+priv const LOOK_HISTORY_MAX: u64 = 20
+priv const LOOK_TIP_MS: i64 = 500
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsSeg { Theme, EditTheme, Shape }
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsSlider { Size, Opacity, Radius }
+
+@derive(std.Eq, Copy, std.Show)
+pub enum SettingsDrag { Start, Move, End }
+
+pub struct SettingsTip {
+    text: str
+    at: ui.Rect
+    stamp: u64
+    shown: bool = false
+}
+
+pub struct SettingsPopover {
+    role: u64
+    h: f64
+    s: f64
+    v: f64
+    a: f64
+    before: Option<str> = .None
+    before_opacity: f64 = 1.0
+    bad_hex: bool = false
+    well: bool = false
+}
+
+pub struct LookDesk {
+    pub edit_dark: Option<bool> = .None
+    pub stop_sel: u64 = 0
+    pub stop_moved: bool = false
+    pub popover: Option<SettingsPopover> = .None
+    pub hex: ui.TextField = ui.TextField {}
+    pub pictures: LookPictures = LookPictures {}
+    pub history: Vec<angio.Appearance> = []
+    pub preset_name: ui.TextField = ui.TextField {}
+    pub rename: Option<u64> = .None
+    pub rename_field: ui.TextField = ui.TextField {}
+    pub confirm: Option<SettingsAct> = .None
+    pub size_drag: Option<f64> = .None
+    pub scroll: f32 = 0.0
+    pub tip: Option<SettingsTip> = .None
+    pub stamp: u64 = 0
+    pub held: bool = false
+    pub sent: u64 = 0
+}
+
+pub fn look_is_ours(act: SettingsAct) -> bool {
+    match act {
+        .ContrastFix | .ContrastSwitch | .OpenPanel | .Segment { .. } | .Slide { .. } | .Tile { .. } => true,
+        .ColorButton { .. } | .ColorReset { .. } | .ResetColors | .Gradient | .Swap | .Spread => true,
+        .Stop { .. } | .StopColor | .StopRemove | .StopBar | .Angle | .Center => true,
+        .Preset { .. } | .PresetDelete { .. } | .PresetRename { .. } | .PresetName | .PresetSave => true,
+        .Undo | .ResetAll | .ConfirmYes | .ConfirmNo => true,
+        .PopBody | .PopField | .PopHue | .PopAlpha | .PopBefore | .PopHex | .PopSave | .PopSwatch { .. } | .PopClose => true,
+        _ => false,
+    }
+}
+
+pub fn look_stop_of(act: SettingsAct) -> SettingsAct {
+    match act {
+        .Segment { which, .. } => SettingsAct.Segment { which, ix: 0 },
+        _ => act,
+    }
+}
+
+pub fn look_leave_page(mut s: SettingsState) {
+    s.ap.scroll = 0.0
+    s.ap.popover = .None
+    s.ap.rename = .None
+    s.ap.confirm = .None
+    s.ap.size_drag = .None
+    s.ap.tip = .None
+    s.ap.held = false
+}
+
+pub fn look_field_id(act: SettingsAct) -> Option<ui.Id> {
+    let content = ui.key(HOST_KEY).child("settings").child("scroll").child("at").child("x").child("y").child("in").child("content").child("at")
+    match act {
+        .PresetName => .Some(content.child("preset name").child("at").child("input")),
+        .PresetRename { ix } => .Some(content.child("preset $ix").child("at").child("rename").child("at").child("input")),
+        .PopHex => .Some(ui.key(HOST_KEY).child("settings").child("color cover").child("color box").child("at").child("hex").child("at").child("input")),
+        _ => .None,
+    }
+}
+
+pub fn look_scroll_most(s: SettingsState) -> f32 { std.f32.max(0.0, appearance_layout(s).height - (SETTINGS_TALL - APPEARANCE_PINNED)) }
+
+priv fn look_stamp(mut s: SettingsState) -> u64 {
+    s.ap.stamp += 1u64
+    s.ap.stamp
+}
+
+priv fn look_keep(mut s: SettingsState) {
+    let look = s.look.clone()
+    s.ap.sent = settings_send(mut s, .Look { look: move look })
+}
+
+pub fn look_heard(mut s: SettingsState) {
+    if s.ap.sent != 0u64 || s.ap.held { return }
+    let .Some(facts) = s.facts else { return }
+    let next = facts.settings.appearance()
+    if next != s.look { s.look = move next }
+}
+
+priv fn look_remember(mut s: SettingsState) {
+    s.ap.history.push(s.look.clone())
+    if s.ap.history.len() > LOOK_HISTORY_MAX {
+        let kept: Vec<angio.Appearance> = []
+        for i in 1..s.ap.history.len() { kept.push(s.ap.history[i].clone()) }
+        s.ap.history = kept
+    }
+}
+
+priv fn look_drop_last(mut s: SettingsState) {
+    let _ = s.ap.history.pop() ?? angio.Appearance {}
+}
+
+priv fn look_confirm(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.ap.confirm = .Some(act)
+    let stamp = look_stamp(mut s)
+    cmds.after(std.time.millis(SETTINGS_CONFIRM_MS), SettingsMsg.LookExpire { stamp })
+}
+
+priv fn look_yes(mut s: SettingsState) {
+    let .Some(act) = s.ap.confirm else { return }
+    s.ap.confirm = .None
+    match act {
+        .PresetSave => look_save_preset(mut s),
+        .PresetDelete { ix } => {
+            let name = appearance_preset_name(s, ix)
+            look_remember(mut s)
+            if delete_preset(mut s.look, name) {
+                look_keep(mut s)
+                s.focus = SettingsAct.Preset { ix: ix - 1 }
+            } else {
+                look_drop_last(mut s)
+            }
+        }
+        .ResetAll => {
+            look_remember(mut s)
+            reset_look(mut s.look)
+            look_keep(mut s)
+        }
+        _ => {}
+    }
+}
+
+priv fn look_focus_on(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.ring = true
+    if s.ap.popover is .None { look_reveal_focus(mut s, act) }
+    settings_focus_to(mut s, act, mut cmds)
+}
+
+pub fn look_reveal_focus(mut s: SettingsState, act: SettingsAct) {
+    let .Some(range) = appearance_span(s, act) else { return }
+    let height = SETTINGS_TALL - APPEARANCE_PINNED
+    let scroll = s.ap.scroll
+    if range.0 - 8.0 < scroll {
+        scroll = range.0 - 8.0
+    } else if range.1 + 8.0 > scroll + height {
+        scroll = range.1 + 8.0 - height
+    }
+    s.ap.scroll = std.f32.clamp(scroll, 0.0, look_scroll_most(s))
+}
+
+pub fn look_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
+    if act != .ConfirmYes && act != .ConfirmNo { s.ap.confirm = .None }
+    match act {
+        .OpenPanel => s.panel_wanted = true,
+        .ContrastFix => look_fix(mut s),
+        .Segment { which, ix } => look_segment(mut s, which, ix),
+        .Tile { ix } => {
+            look_remember(mut s)
+            s.look.opening = appearance_opening_of(ix)
+            look_keep(mut s)
+        }
+        .ColorButton { role } => look_popover_open(mut s, role, false),
+        .ColorReset { role } => {
+            look_remember(mut s)
+            let _ = reset_role(mut s.look, appearance_dark(s), appearance_role_key(role))
+            look_keep(mut s)
+            s.focus = SettingsAct.ColorButton { role }
+        }
+        .ResetColors => {
+            look_remember(mut s)
+            reset_colors(mut s.look, appearance_dark(s))
+            look_keep(mut s)
+        }
+        .Gradient => look_gradient(mut s),
+        .ContrastSwitch => {
+            look_remember(mut s)
+            s.look.contrast_check = !s.look.contrast_check
+            look_keep(mut s)
+        }
+        .Swap => look_swap(mut s),
+        .Spread => look_spread(mut s),
+        .Stop { ix } => s.ap.stop_sel = ix,
+        .StopColor => {
+            let count = appearance_roles(s).blend.stops.len()
+            look_popover_open(mut s, EDITOR_STOP_ROLE + editor_selected(s, count), true)
+        }
+        .StopRemove => look_stop_remove(mut s, editor_selected(s, appearance_roles(s).blend.stops.len())),
+        .Preset { ix } => {
+            if s.ap.rename != .Some(ix) {
+                look_remember(mut s)
+                let name = appearance_preset_name(s, ix)
+                if use_preset(mut s.look, name, s.system_dark) {
+                    s.ap.edit_dark = .None
+                    look_keep(mut s)
+                } else {
+                    look_drop_last(mut s)
+                }
+            }
+        }
+        .PresetDelete { ix } => look_confirm(mut s, .PresetDelete { ix }, mut cmds),
+        .PresetRename { ix } => look_rename_start(mut s, ix, mut cmds),
+        .PresetSave => look_preset_press(mut s, mut cmds),
+        .Undo => look_undo(mut s),
+        .ResetAll => look_confirm(mut s, .ResetAll, mut cmds),
+        .ConfirmYes => look_yes(mut s),
+        .ConfirmNo => s.ap.confirm = .None,
+        .PopBefore => look_pop_before(mut s),
+        .PopSave => look_pop_save(mut s),
+        .PopSwatch { ix } => look_pop_swatch(mut s, ix),
+        .PopClose => look_popover_close(mut s),
+        _ => {}
+    }
+}
+
+priv fn look_bounded(ix: u64, by: i64, count: u64) -> u64 {
+    std.num.clamp(ix.to_i64() + by, 0, count.to_i64() - 1).to_u64()
+}
+
+pub fn look_arrow(mut s: SettingsState, dx: i64, dy: i64, big: bool, mut cmds: ui.Cmds<SettingsMsg>) {
+    s.ring = true
+    match s.focus {
+        .Segment { which, .. } => {
+            let count: u64 = if which == .Theme { 3 } else { 2 }
+            let now: u64 = match which {
+                .Theme => match s.look.theme {
+                    .Auto => 0,
+                    .Dark => 1,
+                    .Light => 2,
+                },
+                .EditTheme => if appearance_dark(s) { 0 } else { 1 },
+                .Shape => if appearance_paint(s).shape == .Radial { 1 } else { 0 },
+            }
+            let next = look_bounded(now, dx, count)
+            if next != now { look_segment(mut s, which, next) }
+        }
+        .Slide { which } => look_slider_step(mut s, which, if dx != 0 { dx } else { -dy }, big),
+        .Stop { ix } => {
+            let stops = editor_stops(s)
+            if ix >= stops.len() { return }
+            let step: f64 = if big { 0.1 } else { 0.01 }
+            look_remember(mut s)
+            let found = look_stop_place(mut s, ix, stops[ix].at + (dx - dy).to_f64() * step)
+            look_focus_on(mut s, .Stop { ix: found }, mut cmds)
+            look_keep(mut s)
+        }
+        .Angle => {
+            look_remember(mut s)
+            let turn: f64 = if big { 15.0 } else { 1.0 }
+            let angle = gradient_angle(appearance_paint(s)) + (dx - dy).to_f64() * turn
+            editor_turn(mut s, angle)
+            look_keep(mut s)
+        }
+        .Center => {
+            look_remember(mut s)
+            let step: f64 = if big { 0.1 } else { 0.01 }
+            let paint = appearance_paint(s)
+            editor_center(mut s, paint.center_x + dx.to_f64() * step, paint.center_y + dy.to_f64() * step)
+            look_keep(mut s)
+        }
+        .Tile { ix } => {
+            let next = look_bounded(ix, dx + dy * 4, 8)
+            look_focus_on(mut s, .Tile { ix: next }, mut cmds)
+            look_press(mut s, .Tile { ix: next }, mut cmds)
+        }
+        .ColorButton { role } => look_focus_on(mut s, .ColorButton { role: look_bounded(role, dx + dy * 2, 8) }, mut cmds),
+        .Preset { ix } => {
+            let count = s.look.presets.len() + 2
+            look_focus_on(mut s, .Preset { ix: look_bounded(ix, dx + dy * 4, count) }, mut cmds)
+        }
+        .PopSwatch { ix } => {
+            let saved = std.num.min(s.look.swatches.len(), angio.LOOK_SWATCHES_MAX)
+            if saved > 0 { look_focus_on(mut s, .PopSwatch { ix: look_bounded(ix, dx + dy * 8, saved) }, mut cmds) }
+        }
+        .PopField | .PopHue | .PopAlpha => look_popover_arrow(mut s, dx, dy, big),
+        _ => if s.ap.popover is .None { settings_step(mut s, dx + dy < 0i64, mut cmds) },
+    }
+}
+
+priv fn look_popover_arrow(mut s: SettingsState, dx: i64, dy: i64, big: bool) {
+    let .Some(p) = s.ap.popover.clone() else { return }
+    let step: f64 = if big { 0.1 } else { 0.01 }
+    look_remember(mut s)
+    if s.focus == .PopField {
+        p.s = std.f64.clamp(p.s + dx.to_f64() * step, 0.0, 1.0)
+        p.v = std.f64.clamp(p.v - dy.to_f64() * step, 0.0, 1.0)
+        look_popover_paint(mut s, p, true)
+    } else if s.focus == .PopHue {
+        let turn: f64 = if big { 10.0 } else { 1.0 }
+        p.h = std.f64.clamp(p.h + (dx - dy).to_f64() * turn, 0.0, 359.9)
+        let h = p.h
+        look_popover_paint(mut s, p, true)
+        look_popover_pictures(mut s, h)
+    } else if popover_alpha_is_opacity(p.role) {
+        let next = std.f64.clamp(s.look.opacity + (dx - dy).to_f64() * step, angio.LOOK_OPACITY_MIN, 1.0)
+        s.look.opacity = std.f64.round(next * 100.0) / 100.0
+    } else {
+        p.a = std.f64.round(std.f64.clamp(p.a + (dx - dy).to_f64() * step, 0.0, 1.0) * 100.0) / 100.0
+        look_popover_paint(mut s, p, true)
+    }
+    look_keep(mut s)
+}
+
+pub fn look_drag(mut s: SettingsState, act: SettingsAct, rx: f64, ry: f64, phase: SettingsDrag) {
+    s.ap.held = phase != .End
+    match act {
+        .Slide { which } => look_slider_drag(mut s, which, rx, phase),
+        .PopField | .PopHue | .PopAlpha => look_popover_drag(mut s, act, rx, ry, phase),
+        .StopBar => look_stop_drag(mut s, rx, phase),
+        .Angle | .Center => look_shape_drag(mut s, act, rx, ry, phase),
+        _ => {}
+    }
+}
+
+pub fn look_edge(mut s: SettingsState, last: bool) {
+    if s.focus is .Slide { which } { look_slider_step(mut s, which, if last { 200 } else { -200 }, false) }
+}
+
+pub fn look_delete(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    match s.focus {
+        .Preset { ix } => if ix >= 2 { look_confirm(mut s, .PresetDelete { ix }, mut cmds) },
+        .PopSwatch { ix } => look_pop_remove(mut s, ix),
+        .Stop { ix } => {
+            look_stop_remove(mut s, ix)
+            let at = s.ap.stop_sel
+            look_focus_on(mut s, .Stop { ix: at }, mut cmds)
+        }
+        _ => {}
+    }
+}
+
+pub fn look_rename_key(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.focus is .Preset { ix } { look_rename_start(mut s, ix, mut cmds) }
+}
+
+pub fn look_digit(mut s: SettingsState, ch: str, mut cmds: ui.Cmds<SettingsMsg>) {
+    let role = if s.focus is .ColorButton { role: found } { found } else { return }
+    look_popover_open(mut s, role, false)
+    s.ap.hex.set(if ch == "#" { "#" } else { "#$ch" })
+    settings_focus_to(mut s, .PopHex, mut cmds)
+}
+
+pub fn look_escape(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) -> bool {
+    s.ap.tip = .None
+    if s.ap.popover is .Some(_) {
+        look_popover_close(mut s)
+        let act = s.focus
+        settings_focus_to(mut s, act, mut cmds)
+        return true
+    }
+    if s.ap.rename is .Some(ix) {
+        s.ap.rename = .None
+        settings_focus_to(mut s, .Preset { ix }, mut cmds)
+        return true
+    }
+    if s.ap.confirm is .Some(_) {
+        s.ap.confirm = .None
+        return true
+    }
+    false
+}
+
+pub fn look_activate(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    match s.focus {
+        .PresetName => look_preset_press(mut s, mut cmds),
+        .PresetRename { .. } => look_rename_commit(mut s, mut cmds),
+        .PopHex => look_hex_typed(mut s),
+        .Segment { .. } | .Slide { .. } => {}
+        _ => {
+            let act = s.focus
+            look_press(mut s, act, mut cmds)
+            let now = s.focus
+            settings_focus_to(mut s, now, mut cmds)
+        }
+    }
+}
+
+pub fn look_typed(mut s: SettingsState, act: SettingsAct, move change: ui.FieldChange) {
+    match act {
+        .PresetName => {
+            let _ = s.ap.preset_name.apply_change(change)
+        }
+        .PresetRename { .. } => {
+            let _ = s.ap.rename_field.apply_change(change)
+        }
+        .PopHex => {
+            let before = s.ap.hex.value.clone()
+            let _ = s.ap.hex.apply_change(change)
+            if s.ap.hex.value != before { look_hex_typed(mut s) }
+        }
+        _ => {}
+    }
+}
+
+pub fn look_hover(mut s: SettingsState, tip: str, at: ui.Rect, mut cmds: ui.Cmds<SettingsMsg>) {
+    if s.ap.tip is .Some(current) && current.text == tip { return }
+    let stamp = look_stamp(mut s)
+    s.ap.tip = .Some(SettingsTip { text: tip.clone(), at, stamp })
+    cmds.after(std.time.millis(LOOK_TIP_MS), SettingsMsg.TipDue { stamp })
+}
+
+pub fn look_leave(mut s: SettingsState, tip: str) {
+    let same = if s.ap.tip is .Some(current) { current.text == tip } else { false }
+    if same { s.ap.tip = .None }
+}
+
+pub fn look_tip_due(mut s: SettingsState, stamp: u64) {
+    let .Some(tip) = std.mem.replace(mut s.ap.tip, .None) else { return }
+    if tip.stamp == stamp { tip.shown = true }
+    s.ap.tip = .Some(move tip)
+}

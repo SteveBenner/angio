@@ -6,7 +6,7 @@ pub enum SettingsMsg {
     Segment { act: SettingsAct, at: u64 }
     Step { back: bool }
     Activate
-    Arrow { dx: i64, dy: i64 }
+    Arrow { dx: i64, dy: i64, big: bool }
     Escape
     Go { at: u64 }
     Close
@@ -19,7 +19,6 @@ pub enum SettingsMsg {
     Recorded { key: str, mods: ui.Mods }
     Struck { keys: str }
     RecordCancel
-    Slide { part: f32, done: bool }
     HoldDown { act: SettingsAct, source: u64 }
     HoldUp { source: u64 }
     HoldOut
@@ -29,12 +28,20 @@ pub enum SettingsMsg {
     Wheel { dy: f32 }
     Expire { stamp: u64 }
     ReaderLook { stamp: u64 }
+    Drag { act: SettingsAct, rx: f32, ry: f32, phase: SettingsDrag }
+    Edge { last: bool }
+    Delete
+    Rename
+    UndoKey
+    Digit { ch: str }
+    Hover { tip: str, at: ui.Rect }
+    Leave { tip: str }
+    TipDue { stamp: u64 }
+    LookExpire { stamp: u64 }
 }
 
 pub const SETTINGS_CAPS: [u64; 9] = [33_554_432, 67_108_864, 134_217_728, 268_435_456, 536_870_912, 1_073_741_824, 2_147_483_648, 4_294_967_296, 0]
 pub const SETTINGS_CAP_NAMES: [str; 9] = ["32 MB", "64 MB", "128 MB", "256 MB", "512 MB", "1 GB", "2 GB", "4 GB", "No limit"]
-pub const SETTINGS_SCALE_LOW: f32 = 0.8
-pub const SETTINGS_SCALE_HIGH: f32 = 2.0
 
 priv const SETTINGS_ALL_MS: i64 = 9_223_372_036_854_775_807
 
@@ -129,9 +136,11 @@ pub fn settings_stops(s: SettingsState) -> Vec<SettingsAct> {
         }
         .Closed => {}
     }
+    if s.ap.popover is .Some(_) { return popover_stops(s) }
     out.push(.Nav { at: settings_page_index(s.page) })
     match s.page {
         .General => general_stops(s, mut out),
+        .Appearance => for act in appearance_stops(s) { out.push(act) },
         .History => history_stops(s, mut out),
         .Snippets => snippets_stops(s, mut out),
         .Devices => devices_stops(s, mut out),
@@ -162,6 +171,10 @@ pub fn settings_offer(s: SettingsState) -> Vec<str> {
 priv fn settings_focus_to(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<SettingsMsg>) {
     if s.focus == .SnipBody && act != .SnipBody { s.paste_wanted = false }
     s.focus = act
+    if look_field_id(act) is .Some(field) {
+        cmds.focus(field)
+        return
+    }
     let root: str = if s.first { "first" } else { "settings" }
     match act {
         .Delete => cmds.focus(ctl_id(root, ["page", "$act"])),
@@ -232,7 +245,7 @@ pub fn settings_show_page(mut s: SettingsState, page: SettingsPage, mut cmds: ui
     s.code = ""
     s.copied = false
     s.path_tag = 0u64
-    s.scale_drag = .None
+    look_leave_page(mut s)
     s.let_go_line = false
     s.deletion = .Idle
     settings_hold_reset(mut s)
@@ -256,13 +269,20 @@ priv fn settings_step(mut s: SettingsState, back: bool, mut cmds: ui.Cmds<Settin
     let count = stops.len()
     let at: Option<u64> = .None
     for i in 0..count {
-        if stops[i] == s.focus { at = .Some(i) }
+        if stops[i] == look_stop_of(s.focus) { at = .Some(i) }
     }
     let next: u64 = match at {
-        .Some(i) => if back { (i + count - 1u64) % count } else { (i + 1u64) % count },
+        .Some(i) => if s.ap.popover is .Some(_) && ((back && i == 0u64) || (!back && i + 1u64 == count)) {
+            look_press(mut s, .PopClose, mut cmds)
+            s.ring = true
+            let here = s.focus
+            settings_focus_to(mut s, here, mut cmds)
+            return
+        } else if back { (i + count - 1u64) % count } else { (i + 1u64) % count },
         .None => if back { count - 1u64 } else { 0u64 },
     }
     s.ring = true
+    if s.page == .Appearance && !s.first && s.ap.popover is .None { look_reveal_focus(mut s, stops[next]) }
     settings_focus_to(mut s, stops[next], mut cmds)
 }
 
@@ -557,23 +577,14 @@ priv fn settings_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds
         .ReaderSetup | .ReaderCopy | .ReaderInstall | .ReaderClose => reader_press(mut s, act, mut cmds),
         .FirstUse | .FirstSkip | .FirstSize | .FirstNext | .FirstCopy | .FirstSave | .FirstKept | .FirstDone => first_press(mut s, act, mut cmds),
         .FirstFresh | .FirstJoin | .FirstRestore | .FirstBack | .FirstFolder | .FirstAllow => first_press(mut s, act, mut cmds),
-        .Theme | .Scale | .DeviceName | .Mode | .Delete | .SnipTitle | .SnipFolder | .Relay | .DialogHold => settings_focus_to(mut s, act, mut cmds),
+        .DeviceName | .Mode | .Delete | .SnipTitle | .SnipFolder | .Relay | .DialogHold => settings_focus_to(mut s, act, mut cmds),
         .SetupCode | .JoinLine | .JoinAddress | .JoinCode | .RestoreCode => settings_focus_to(mut s, act, mut cmds),
+        _ => look_press(mut s, act, mut cmds),
     }
-}
-
-priv fn settings_scale_to(mut s: SettingsState, value: f32) {
-    let stepped = std.f32.ceil(std.f32.clamp(value, SETTINGS_SCALE_LOW, SETTINGS_SCALE_HIGH) * 20.0 - 0.5) / 20.0
-    s.scale_drag = .None
-    let _ = settings_send(mut s, .Scale { value: stepped.to_f64() })
 }
 
 priv fn settings_segment(mut s: SettingsState, act: SettingsAct, at: u64, mut cmds: ui.Cmds<SettingsMsg>) {
     match act {
-        .Theme => {
-            let name: str = if at == 0u64 { "auto" } else if at == 1u64 { "dark" } else { "light" }
-            let _ = settings_send(mut s, .Theme { name: name })
-        }
         .Mode => {
             s.range = at == 1u64
             settings_choice_changed(mut s)
@@ -596,20 +607,10 @@ priv fn settings_arrow(mut s: SettingsState, dx: i64, dy: i64, mut cmds: ui.Cmds
     }
     let step = dx + dy
     match s.focus {
-        .Theme => {
-            let current: i64 = if s.facts is .Some(facts) {
-                if facts.settings.theme == "dark" { 1i64 } else if facts.settings.theme == "light" { 2i64 } else { 0i64 }
-            } else {
-                0i64
-            }
-            let next = std.num.clamp(current + step, 0i64, 2i64)
-            if next != current { settings_segment(mut s, .Theme, next.to_u64(), mut cmds) }
-        }
         .Mode => {
             let next = std.num.clamp((if s.range { 1i64 } else { 0i64 }) + step, 0i64, 1i64)
             if (next == 1i64) != s.range { settings_segment(mut s, .Mode, next.to_u64(), mut cmds) }
         }
-        .Scale => settings_scale_to(mut s, s.scale() + step.to_f32() * 0.05),
         _ => settings_step(mut s, step < 0i64, mut cmds),
     }
 }
@@ -635,6 +636,7 @@ priv fn settings_escape(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
         settings_focus_to(mut s, .Ignore, mut cmds)
     } else if s.dialog {
         settings_press(mut s, .DialogKeep, mut cmds)
+    } else if look_escape(mut s, mut cmds) {
     } else if s.ask != .Nothing {
         settings_confirm(mut s, false, mut cmds)
     } else if s.snippet is .Some(_) {
@@ -860,6 +862,7 @@ priv fn settings_wished(mut s: SettingsState, tag: u64, move said: Result<angio.
         s.errands.push(.Facts)
         return
     }
+    if tag == s.ap.sent { s.ap.sent = 0u64 }
     let path = tag == s.path_tag && s.path_tag != 0u64
     if path { s.path_tag = 0u64 }
     match move said {
@@ -895,6 +898,7 @@ priv fn settings_heard(mut s: SettingsState, move answer: Answer, mut cmds: ui.C
     match move answer {
         .Facts { facts } => {
             settings_facts(mut s, move facts)
+            look_heard(mut s)
             reader_heard(mut s, mut cmds)
             if s.focus == .FirstAllow && (s.facts is .Some(known) && known.can_paste) { settings_focus_to(mut s, .FirstNext, mut cmds) }
         }
@@ -1008,7 +1012,7 @@ priv fn settings_typed(mut s: SettingsState, act: SettingsAct, move change: ui.F
             let _ = snippet.folder.apply_change(change)
             s.snippet = .Some(move snippet)
         }
-        _ => {}
+        _ => look_typed(mut s, act, move change),
     }
 }
 
@@ -1021,7 +1025,7 @@ priv fn settings_name_commit(mut s: SettingsState) {
 priv fn settings_activate(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
     match s.focus {
         .Delete | .DialogHold => {}
-        .Theme | .Mode | .Scale => {}
+        .Mode => {}
         .DeviceName => settings_name_commit(mut s),
         .Relay | .SetupCode => settings_press(mut s, .Connect, mut cmds),
         .JoinLine | .JoinAddress | .JoinCode => settings_press(mut s, .Join, mut cmds),
@@ -1029,7 +1033,7 @@ priv fn settings_activate(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) 
         .SnipTitle | .SnipFolder => settings_save_snippet(mut s, mut cmds),
         _ => {
             let act = s.focus
-            settings_press(mut s, act, mut cmds)
+            if look_is_ours(act) { look_activate(mut s, mut cmds) } else { settings_press(mut s, act, mut cmds) }
         }
     }
 }
@@ -1039,6 +1043,15 @@ pub fn settings_update(mut s: SettingsState, move msg: SettingsMsg, mut cmds: ui
         .Heard { answer } => settings_heard(mut s, move answer, mut cmds),
         .Press { act } => {
             s.ring = false
+            s.ap.tip = .None
+            if look_is_ours(act) {
+                if act != .PopClose && act != .PopBody && act != .ConfirmYes && act != .ConfirmNo { s.focus = look_stop_of(act) }
+                look_press(mut s, act, mut cmds)
+                let now = s.focus
+                settings_focus_to(mut s, now, mut cmds)
+                settings_pump(mut s, mut cmds)
+                return
+            }
             if s.focus == .DeviceName && act != .DeviceName { settings_name_commit(mut s) }
             if act != .Recorder { s.recording = false }
             s.focus = act
@@ -1054,9 +1067,9 @@ pub fn settings_update(mut s: SettingsState, move msg: SettingsMsg, mut cmds: ui
             settings_step(mut s, back, mut cmds)
         }
         .Activate => settings_activate(mut s, mut cmds),
-        .Arrow { dx, dy } => {
+        .Arrow { dx, dy, big } => {
             s.ring = true
-            settings_arrow(mut s, dx, dy, mut cmds)
+            if look_is_ours(s.focus) { look_arrow(mut s, dx, dy, big, mut cmds) } else { settings_arrow(mut s, dx, dy, mut cmds) }
         }
         .Escape => settings_escape(mut s, mut cmds),
         .Go { at } => {
@@ -1084,11 +1097,16 @@ pub fn settings_update(mut s: SettingsState, move msg: SettingsMsg, mut cmds: ui
             s.recording = false
             settings_focus_to(mut s, .Change, mut cmds)
         }
-        .Slide { part, done } => {
-            let value = SETTINGS_SCALE_LOW + std.f32.clamp(part, 0.0, 1.0) * (SETTINGS_SCALE_HIGH - SETTINGS_SCALE_LOW)
-            s.focus = .Scale
-            if done { settings_scale_to(mut s, value) } else { s.scale_drag = .Some(value) }
-        }
+        .Drag { act, rx, ry, phase } => look_drag(mut s, act, rx.to_f64(), ry.to_f64(), phase),
+        .Edge { last } => look_edge(mut s, last),
+        .Delete => look_delete(mut s, mut cmds),
+        .Rename => look_rename_key(mut s, mut cmds),
+        .UndoKey => look_press(mut s, .Undo, mut cmds),
+        .Digit { ch } => look_digit(mut s, ch, mut cmds),
+        .Hover { tip, at } => look_hover(mut s, tip, at, mut cmds),
+        .Leave { tip } => look_leave(mut s, tip),
+        .TipDue { stamp } => look_tip_due(mut s, stamp),
+        .LookExpire { stamp } => if stamp == s.ap.stamp { s.ap.confirm = .None },
         .HoldDown { act, source } => settings_hold_down(mut s, act, source),
         .HoldUp { source } => {
             if s.hold_source == source { settings_let_go(mut s) }
@@ -1104,6 +1122,10 @@ pub fn settings_update(mut s: SettingsState, move msg: SettingsMsg, mut cmds: ui
         }
         .Wheel { dy } => {
             let down = dy > 0.0
+            if s.page == .Appearance {
+                s.ap.tip = .None
+                s.ap.scroll = std.f32.clamp(s.ap.scroll + dy / s.scale(), 0.0, look_scroll_most(s))
+            }
             if s.page == .Snippets && s.snippet is .None {
                 if down && s.snippet_top + SETTINGS_SNIPPET_SHOWN < s.snippets.len() { s.snippet_top += 1u64 }
                 if !down && s.snippet_top > 0u64 { s.snippet_top -= 1u64 }

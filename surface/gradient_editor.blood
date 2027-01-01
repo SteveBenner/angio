@@ -1,0 +1,196 @@
+namespace angio.window
+
+pub const EDITOR_TALL: f32 = 392.0
+pub const EDITOR_STOP_ROLE: u64 = 9
+pub const EDITOR_SAMPLE_WIDE: f64 = 640.0
+pub const EDITOR_SAMPLE_TALL: f64 = 464.0
+pub const EDITOR_TILE_WIDE: f64 = 146.0
+pub const EDITOR_TILE_TALL: f64 = 24.0
+priv const EDITOR_STRIP_WIDE: f32 = 672.0
+priv const EDITOR_BAR_X: f32 = 8.0
+priv const EDITOR_BAR_WIDE: f32 = 656.0
+priv const EDITOR_GRAB: f64 = 9.0
+priv const EDITOR_DIAL: f32 = 88.0
+priv const EDITOR_PAD_WIDE: f32 = 132.0
+priv const EDITOR_PAD_TALL: f32 = 96.0
+priv const EDITOR_SNAP: f64 = 4.0
+priv const EDITOR_PI: f64 = 3.141592653589793
+
+priv fn editor_bar_blend(blend: Blend) -> Blend {
+    let bar = gradient_copied(blend)
+    bar.radial = false
+    bar.angle = 90.0
+    bar
+}
+
+pub fn appearance_prepare(mut s: SettingsState) {
+    if s.first || s.page != .Appearance { return }
+    let checked = s.look.contrast_check
+    let shown = appearance_paint(s)
+    if shown.gradient {
+        let blend = theme_blend(shown, appearance_dark(s), checked)
+        s.ap.pictures.keep_gradient("sample", blend, EDITOR_SAMPLE_WIDE, EDITOR_SAMPLE_TALL)
+        s.ap.pictures.keep_gradient("stops", editor_bar_blend(blend), EDITOR_BAR_WIDE.to_f64(), 32.0)
+    }
+    for ix in 0..s.look.presets.len() {
+        let preset = s.look.presets[ix].clone()
+        if !preset.paint.gradient { continue }
+        let dark = match preset.base {
+            .Dark => true,
+            .Light => false,
+            .Auto => s.system_dark,
+        }
+        let blend = theme_blend(preset.paint, dark, checked)
+        s.ap.pictures.keep_gradient("tile${ix + 2}", blend, EDITOR_TILE_WIDE, EDITOR_TILE_TALL)
+    }
+}
+
+pub fn editor_picture(k: Kit, mut v: ui.View<SettingsMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, image: Option<ui.ImageId>, under: ui.Color) {
+    let clip = ui.Style { radius: k.u(radius), clip_children: true, bg: .Some(under) }
+    ctl_place(k, mut v, key, x, y, w, h, clip) { mut v =>
+        if image is .Some(id) { v.image("gradient", ui.Size { w: k.u(w), h: k.u(h) }, id) }
+    }
+}
+
+pub fn editor_selected(s: SettingsState, count: u64) -> u64 { std.num.min(s.ap.stop_sel, std.num.max(count, 1) - 1) }
+
+pub fn editor_stops(s: SettingsState) -> Vec<angio.PaintStop> {
+    let r = appearance_roles(s)
+    gradient_stops(appearance_paint(s), r.blend.stops[0].color, r.blend.stops[r.blend.stops.len() - 1].color)
+}
+
+pub fn editor_put(mut s: SettingsState, move paint: angio.Paint) {
+    if appearance_dark(s) { s.look.dark = move paint } else { s.look.light = move paint }
+}
+
+pub fn editor_put_stops(mut s: SettingsState, move stops: Vec<angio.PaintStop>) {
+    let paint = appearance_paint(s)
+    gradient_put(mut paint, move stops)
+    editor_put(mut s, move paint)
+}
+
+pub fn editor_turn(mut s: SettingsState, angle: f64) {
+    let paint = appearance_paint(s)
+    paint.angle = gradient_turn(angle)
+    editor_put(mut s, move paint)
+}
+
+pub fn editor_center(mut s: SettingsState, x: f64, y: f64) {
+    let paint = appearance_paint(s)
+    paint.center_x = std.f64.round(std.f64.clamp(x, 0.0, 1.0) * 100.0) / 100.0
+    paint.center_y = std.f64.round(std.f64.clamp(y, 0.0, 1.0) * 100.0) / 100.0
+    editor_put(mut s, move paint)
+}
+
+pub fn editor_dial_angle(rx: f64, ry: f64) -> Option<f64> {
+    let dx = rx - 0.5
+    let dy = ry - 0.5
+    if std.f64.abs(dx) < 0.04 && std.f64.abs(dy) < 0.04 { return .None }
+    let found = gradient_turn(std.f64.atan2(dx, 0.0 - dy) * 180.0 / EDITOR_PI)
+    let near = std.f64.round(found / 15.0) * 15.0
+    let angle = if std.f64.abs(found - near) <= EDITOR_SNAP { near } else { std.f64.round(found) }
+    .Some(gradient_turn(angle))
+}
+
+pub fn editor_bar_place(rx: f64) -> f64 { (rx * EDITOR_STRIP_WIDE.to_f64() - EDITOR_BAR_X.to_f64()) / EDITOR_BAR_WIDE.to_f64() }
+
+pub fn editor_near(blend: Blend, place: f64) -> (u64, bool) {
+    let best: u64 = 0
+    let gap: f64 = 1_000_000.0
+    for i in 0..blend.stops.len() {
+        let off = std.f64.abs(blend.stops[i].at - place) * EDITOR_BAR_WIDE.to_f64()
+        if off < gap {
+            gap = off
+            best = i
+        }
+    }
+    (best, gap <= EDITOR_GRAB)
+}
+
+priv fn editor_strip(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, blend: Blend, chosen: u64, y: f32) {
+    let image = s.ap.pictures.shown("stops")
+    ctl_place(k, mut v, "stop strip", 0.0, y, EDITOR_STRIP_WIDE, 52.0, ui.Style {}) { mut v =>
+        ctl_dragged(mut v, .StopBar, 0.0)
+        editor_picture(k, mut v, "stop colors", EDITOR_BAR_X, 0.0, EDITOR_BAR_WIDE, 32.0, 6.0, image, kit_color(blend.stops[0].color))
+        ctl_box(k, mut v, EDITOR_BAR_X, 0.0, EDITOR_BAR_WIDE, 32.0, ui.Color.clear(), k.control_edge, 1.0, 6.0)
+        for ix in 0..blend.stops.len() {
+            let x = EDITOR_BAR_X + blend.stops[ix].at.to_f32() * EDITOR_BAR_WIDE - 7.0
+            let edge = if ix == chosen { k.accent } else { k.control_edge }
+            let wide: f32 = if ix == chosen { 2.0 } else { 1.0 }
+            ctl_focus(s, k, mut v, SettingsAct.Stop { ix }, x, 36.0, 14.0, 14.0, 4.0)
+            ctl_box(k, mut v, x, 36.0, 14.0, 14.0, kit_color(blend.stops[ix].color), edge, wide, 4.0)
+            ctl_fill(k, mut v, x + 6.0, 32.0, 2.0, 4.0, edge, 0.0)
+        }
+    }
+}
+
+priv fn editor_chosen_row(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, blend: Blend, chosen: u64, y: f32) {
+    let count = blend.stops.len()
+    ctl_focus(s, k, mut v, .StopColor, 0.0, y, 44.0, 28.0, 6.0)
+    ctl_place(k, mut v, "stop color", 0.0, y, 44.0, 28.0, ui.Style {}) { mut v =>
+        let _ = ctl_hit(mut v, .StopColor)
+        ctl_box(k, mut v, 0.0, 0.0, 44.0, 28.0, kit_color(blend.stops[chosen].color), k.control_edge, 1.0, 6.0)
+    }
+    let percent = std.f64.round(blend.stops[chosen].at * 100.0).to_u64()
+    let words = if count <= GRADIENT_STOPS_MIN { "A gradient needs at least two colors." } else { "" }
+    ctl_text(k, mut v, "Color ${chosen + 1} of $count, at $percent%. $words", .Body, k.text, 56.0, y + 4.0, 500.0, .Left)
+    let _ = ctl_button_right(s, k, mut v, .StopRemove, "Remove", 668.0, y, .Quiet, count <= GRADIENT_STOPS_MIN, k.canvas)
+}
+
+priv fn editor_dial(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, blend: Blend, y: f32) {
+    let middle: f32 = EDITOR_DIAL / 2.0
+    let turn = (blend.angle * EDITOR_PI / 180.0).to_f32()
+    let ahead = std.f32.sin(turn)
+    let rise = 0.0 - std.f32.cos(turn)
+    ctl_focus(s, k, mut v, .Angle, 0.0, y, EDITOR_DIAL, EDITOR_DIAL, middle)
+    ctl_place(k, mut v, "dial", 0.0, y, EDITOR_DIAL, EDITOR_DIAL, ui.Style {}) { mut v =>
+        ctl_dragged(mut v, .Angle, 0.0)
+        ctl_box(k, mut v, 0.0, 0.0, EDITOR_DIAL, EDITOR_DIAL, k.control, k.control_edge, 1.0, middle)
+        for dot in 0..6u64 {
+            let far = dot.to_f32() * 5.0
+            ctl_fill(k, mut v, middle + ahead * far - 2.0, middle + rise * far - 2.0, 4.0, 4.0, k.text_quiet, 2.0)
+        }
+        ctl_fill(k, mut v, middle + ahead * 32.0 - 7.0, middle + rise * 32.0 - 7.0, 14.0, 14.0, k.accent, 7.0)
+    }
+    let degrees = std.f64.round(blend.angle).to_u64() % 360
+    ctl_text(k, mut v, "Angle: $degrees°", .Body, k.text, 104.0, y + 24.0, 400.0, .Left)
+    ctl_text(k, mut v, "Drag the dial, or use the arrow keys.", .Meta, k.text_quiet, 104.0, y + 48.0, 400.0, .Left)
+}
+
+priv fn editor_pad(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, blend: Blend, y: f32) {
+    let image = s.ap.pictures.shown("sample")
+    ctl_focus(s, k, mut v, .Center, 0.0, y, EDITOR_PAD_WIDE, EDITOR_PAD_TALL, 6.0)
+    ctl_place(k, mut v, "center pad", 0.0, y, EDITOR_PAD_WIDE, EDITOR_PAD_TALL, ui.Style {}) { mut v =>
+        ctl_dragged(mut v, .Center, 0.0)
+        editor_picture(k, mut v, "center colors", 0.0, 0.0, EDITOR_PAD_WIDE, EDITOR_PAD_TALL, 6.0, image, kit_color(blend.stops[0].color))
+        ctl_box(k, mut v, 0.0, 0.0, EDITOR_PAD_WIDE, EDITOR_PAD_TALL, ui.Color.clear(), k.control_edge, 1.0, 6.0)
+        let x = blend.center_x.to_f32() * EDITOR_PAD_WIDE
+        let at = blend.center_y.to_f32() * EDITOR_PAD_TALL
+        ctl_box(k, mut v, x - 8.0, at - 8.0, 16.0, 16.0, ui.Color.clear(), ui.Color.from_rgb(0x000000, 0.6), 1.0, 8.0)
+        ctl_box(k, mut v, x - 7.0, at - 7.0, 14.0, 14.0, ui.Color.clear(), ui.Color.from_rgb(0xffffff, 1.0), 2.0, 7.0)
+    }
+    let across = std.f64.round(blend.center_x * 100.0).to_u64()
+    let down = std.f64.round(blend.center_y * 100.0).to_u64()
+    ctl_text(k, mut v, "Center: $across% across, $down% down", .Body, k.text, 148.0, y + 28.0, 400.0, .Left)
+    ctl_text(k, mut v, "Drag the dot, or use the arrow keys.", .Meta, k.text_quiet, 148.0, y + 52.0, 400.0, .Left)
+}
+
+pub fn draw_gradient_editor(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, layout: AppearanceLayout) {
+    let y = look_group(k, mut v, layout.gradient, "Gradient")
+    let paint = appearance_paint(s)
+    let _ = ctl_row(k, mut v, y, "Use a gradient", "Up to eight colors, in a line or a circle.", 500.0)
+    ctl_switch(s, k, mut v, .Gradient, "Use a gradient", paint.gradient, 636.0, y + 16.0, false, k.canvas)
+    if !paint.gradient { return }
+    let r = appearance_roles(s)
+    let blend = gradient_copied(r.blend)
+    let chosen = editor_selected(s, blend.stops.len())
+    let top = layout.gradient
+    let shape: u64 = if blend.radial { 1 } else { 0 }
+    look_segments(s, k, mut v, .Shape, ["Linear", "Radial"], shape, 0.0, top + 112.0, 80.0)
+    let left = ctl_button_right(s, k, mut v, .Swap, "Reverse", 668.0, top + 112.0, .Quiet, false, k.canvas)
+    let _ = ctl_button_right(s, k, mut v, .Spread, "Space evenly", left - 8.0, top + 112.0, .Quiet, false, k.canvas)
+    editor_strip(s, k, mut v, blend, chosen, top + 152.0)
+    editor_chosen_row(s, k, mut v, blend, chosen, top + 212.0)
+    ctl_text(k, mut v, "Press the bar to add a color. Drag a color to move it.", .Meta, k.text_quiet, 0.0, top + 252.0, 672.0, .Left)
+    if blend.radial { editor_pad(s, k, mut v, blend, top + 280.0) } else { editor_dial(s, k, mut v, blend, top + 280.0) }
+}

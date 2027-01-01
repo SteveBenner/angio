@@ -28,7 +28,7 @@ priv fn filter_kind(at: u64) -> Option<angio.Kind> {
     .None
 }
 
-pub fn panel_field_id() -> ui.Id { ui.key(HOST_KEY).child("panel").child("field").child("at").child("entry").child("at").child("query") }
+pub fn panel_field_id() -> ui.Id { ui.key(HOST_KEY).child("panel").child("field").child("at").child("span").child("at").child("x").child("y").child("in").child("entry").child("at").child("query") }
 
 pub fn panel_menu_id() -> ui.Id { ui.key(HOST_KEY).child("panel").child("sheet").child("at").child("menu").child("at").child("entry").child("at").child("filter") }
 
@@ -705,7 +705,12 @@ priv fn panel_heard(mut s: State, move answer: Answer, mut cmds: ui.Cmds<PanelMs
     match move answer {
         .Facts { facts } => {
             let older = if s.facts is .Some(known) { facts.serial < known.serial } else { false }
-            if !older { s.facts = .Some(move facts) }
+            if !older {
+                let look = facts.settings.appearance()
+                let dark = s.system_dark
+                s.dress(look, dark)
+                s.facts = .Some(move facts)
+            }
         }
         .Page { page } => panel_arrived(mut s, move page),
         .Looked { id, look } => {
@@ -790,7 +795,10 @@ pub fn State.tick(mut s: State) {
 
 priv fn panel_apply(mut s: State, move msg: PanelMsg, mut cmds: ui.Cmds<PanelMsg>) {
     match move msg {
-        .Opened => panel_reset(mut s, mut cmds),
+        .Opened => {
+            panel_reset(mut s, mut cmds)
+            s.opened_at = s.now_ns
+        }
         .Edit { change } => {
             let before = s.field.value.clone()
             let _ = s.field.apply_change(change)
@@ -1000,8 +1008,18 @@ priv fn panel_return(s: State, mut cmds: ui.Cmds<PanelMsg>) {
     if s.menu.open { cmds.focus(panel_menu_id()) } else { panel_refocus(s, mut cmds) }
 }
 
+priv fn panel_paint(mut s: State) {
+    if !s.worn.gradient || (s.hold is .Some(_) && s.paints.shown("panel") is .Some(_)) { return }
+    let p = s.layout()
+    let tall = (FIELD_TALL + FIELD_GAP + panel_tall(s)).to_f64()
+    let blend = gradient_copied(s.worn.blend)
+    s.paints.keep_gradient("panel", blend, p.wide.to_f64(), tall)
+}
+
 pub fn panel_window_work(mut s: State, mut w: ui.Window) -> Option<PanelMsg> needs { ui.WindowHost } {
-    let drawn = s.pictures.settle(mut w)
+    panel_paint(mut s)
+    let painted = s.paints.settle(mut w)
+    let drawn = s.pictures.settle(mut w) || painted
     let _ = w.set_cursor(if s.grips(.Split) { .ResizeEW } else { .Default })
     if s.alt && !w.panel_has_key_focus() { return .Some(.Alt { down: false }) }
     if s.paste_wanted {

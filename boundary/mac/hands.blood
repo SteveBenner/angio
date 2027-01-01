@@ -1,7 +1,7 @@
 namespace angio.mac.hands
 
 const FOCUS_WAIT_NS: u64 = 500_000_000
-const FOCUS_SETTLE_NS: u64 = 40_000_000
+const FOCUS_SETTLE_NS: u64 = 120_000_000
 const FOCUS_POLL_MS: i64 = 10
 const PICK_WAIT_S: f64 = 600.0
 const PICK_GUARD_NS: i64 = 610_000_000_000

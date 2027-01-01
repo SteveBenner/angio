@@ -3,8 +3,6 @@ namespace angio.window
 pub fn general_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
     if s.facts is .Some(facts) {
         out.push(if s.recording { SettingsAct.Recorder } else { SettingsAct.Change })
-        out.push(.Theme)
-        out.push(.Scale)
         out.push(.Login)
         out.push(if facts.can_read_images { SettingsAct.ReadImages } else { SettingsAct.ReaderSetup })
         out.push(.DeviceName)
@@ -66,18 +64,6 @@ pub fn draw_general(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
         let left = ctl_button_right(s, k, mut v, .Change, "Change", 672.0, y + 12.0, .Quiet, false, k.canvas)
         let _ = ctl_caps(k, mut v, keys, left - 12.0, y + 12.0)
     }
-    y = next
-    next = ctl_row(k, mut v, y, "Theme", "Auto follows the system.", 320.0)
-    let themes: [str; 3] = ["Auto", "Dark", "Light"]
-    let chosen: u64 = if set.theme == "dark" { 1u64 } else if set.theme == "light" { 2u64 } else { 0u64 }
-    let wide = ctl_segments_width(k, mut v, themes[0u64..3u64])
-    ctl_segments(s, k, mut v, .Theme, themes[0u64..3u64], chosen, 672.0 - wide, y + 12.0, wide, k.canvas)
-    y = next
-    next = ctl_row(k, mut v, y, "Interface size", "Everything in Angio grows or shrinks together.", 320.0)
-    let span = SETTINGS_SCALE_HIGH - SETTINGS_SCALE_LOW
-    let value: f32 = if s.scale_drag is .Some(dragged) { dragged } else { set.scale.to_f32() }
-    let percent = (value * 100.0 + 0.5).to_u64()
-    ctl_slider(s, k, mut v, .Scale, "Interface size", (value - SETTINGS_SCALE_LOW) / span, "$percent%", 672.0, y + 12.0)
     y = next
     next = ctl_row(k, mut v, y, "Start at login", "Angio waits in the background and keeps what you copy.", 560.0)
     ctl_switch(s, k, mut v, .Login, "Start at login", set.start_at_login, 636.0, y + 16.0, false, k.canvas)

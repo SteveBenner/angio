@@ -1,0 +1,71 @@
+namespace angio.window
+
+@derive(Copy)
+pub struct PanelPose {
+    scale: f32 = 1.0
+    field_alpha: f32 = 1.0
+    field_dy: f32 = 0.0
+    field_grown: f32 = 1.0
+    panel_alpha: f32 = 1.0
+    panel_dy: f32 = 0.0
+    panel_grown: f32 = 1.0
+}
+
+priv fn panel_ns(ms: u64) -> u64 { ms * 1_000_000 }
+
+priv fn panel_curve() -> motion.Ease { motion.Ease.Bezier { x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0 } }
+
+priv fn panel_opening_ms(opening: angio.Opening, reduced: bool) -> u64 {
+    if reduced && !(opening is .None) { return 110u64 }
+    match opening {
+        .None => 0u64,
+        .Fade => 110u64,
+        .Rise => 220u64,
+        .Focus => 190u64,
+        .Unfold | .Settle | .Spring => 340u64,
+        .Sweep => 300u64,
+    }
+}
+
+priv fn opening_span(age: u64, from: u64, length: u64, ease: motion.Ease) -> f32 {
+    motion.curve_window(age, panel_ns(from), panel_ns(length), ease)
+}
+
+priv fn opening_entered(opening: angio.Opening, age: u64) -> PanelPose {
+    let curve = panel_curve()
+    let alpha = opening_span(age, 0u64, 110u64, curve)
+    match opening {
+        .None => PanelPose {},
+        .Fade => PanelPose { field_alpha: alpha, panel_alpha: alpha },
+        .Rise => PanelPose {
+            field_alpha: alpha,
+            field_dy: 8.0 * (1.0 - opening_span(age, 0u64, 190u64, curve)),
+            panel_alpha: opening_span(age, 30u64, 110u64, curve),
+            panel_dy: 12.0 * (1.0 - opening_span(age, 30u64, 190u64, curve)),
+        },
+        .Focus => PanelPose { scale: 1.03 - 0.03 * opening_span(age, 0u64, 190u64, curve), field_alpha: alpha, panel_alpha: alpha },
+        .Unfold => PanelPose { field_alpha: alpha, panel_alpha: opening_span(age, 60u64, 110u64, curve), panel_grown: opening_span(age, 60u64, 280u64, curve) },
+        .Settle => {
+            let drop = -16.0 * (1.0 - opening_span(age, 0u64, 340u64, curve))
+            PanelPose { field_alpha: alpha, field_dy: drop, panel_alpha: alpha, panel_dy: drop }
+        },
+        .Sweep => PanelPose {
+            field_alpha: opening_span(age, 0u64, 60u64, curve),
+            field_grown: opening_span(age, 0u64, 240u64, curve),
+            panel_alpha: opening_span(age, 190u64, 110u64, curve),
+        },
+        .Spring => PanelPose { scale: 0.94 + 0.06 * opening_span(age, 0u64, 340u64, motion.Ease.BackOut), field_alpha: alpha, panel_alpha: alpha },
+    }
+}
+
+pub fn panel_pose(s: State) -> PanelPose {
+    let now = s.now_ns
+    let chosen = s.look.opening
+    let opening = if s.reduced && !(chosen is .None) { angio.Opening.Fade } else { chosen }
+    let age = if now > s.opened_at { now - s.opened_at } else { 0u64 }
+    opening_entered(opening, age)
+}
+
+pub fn panel_opens(s: State) -> bool {
+    s.opened_at > 0u64 && s.now_ns < s.opened_at + panel_ns(panel_opening_ms(s.look.opening, s.reduced))
+}

@@ -47,6 +47,7 @@ pub struct Face {
     pub ground: Option<ui.Rect> = .None
     pub dense: f32 = 1.0
     pub nudged: bool = false
+    pub stirred: bool = true
 }
 
 pub fn Face.new() -> Face {
@@ -82,7 +83,7 @@ fn look(f: Face, kind: ui.app.WindowKind, dark: bool) -> ui.app.WindowSpec {
 fn panel_kind(f: Face) -> ui.app.WindowKind {
     let size = angio.window.panel_size(f.panel)
     if f.nudged { size.h -= 1.0 }
-    ui.app.WindowKind.FloatingPanel { size, origin: .Some(f.spot), focus: ui.PanelFocus.Activating, visible: f.shown }
+    ui.app.WindowKind.FloatingPanel { size, origin: .Some(f.spot), focus: if std.os.target() is .MacOs { ui.PanelFocus.NonActivating } else { ui.PanelFocus.Activating }, visible: f.shown }
 }
 
 pub fn settings_size(s: angio.window.SettingsState) -> ui.Size {
@@ -111,6 +112,7 @@ pub fn face_declare(f: Face, mut sh: ui.app.Shell<Win, Msg>) {
     if f.shown {
         sh.every("age", std.time.seconds(AGE_SECONDS), .Tick)
         if f.keyboard_tries > 0 { sh.every("keyboard", std.time.millis(KEYBOARD_MS), .Tick) }
+        if angio.window.panel_opens(f.panel) { sh.every("opening", std.time.millis(angio.window.SETTINGS_FRAME_MS), .Tick) }
         if f.keyboard_at > 0 { sh.at("release", f.keyboard_at, .Tick) }
         if f.panel.note_until > 0 { sh.at("note", f.panel.note_until, .Tick) }
         if f.panel.close_at > 0 { sh.at("close", f.panel.close_at, .Tick) }
@@ -142,10 +144,12 @@ fn to_settings(mut f: Face, move msg: angio.window.SettingsMsg, mut cmds: ui.Cmd
     let inner = ui.Cmds.new<angio.window.SettingsMsg>()
     angio.window.settings_update(mut f.settings, move msg, mut inner)
     inner.drain(|move effect| { cmds.push(effect.map(wrap_settings)) })
+    if f.settings_shown && f.settings.facts is .Some(_) { f.panel.dress(f.settings.look, f.dark) }
 }
 
 pub fn face_update(mut f: Face, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { ui.WindowHost, std.sys.Clock } {
     f.clock()
+    f.stirred = true
     match move msg {
         .Panel { msg: one } => to_panel(mut f, move one, mut cmds)
         .Settings { msg: one } => to_settings(mut f, move one, mut cmds)

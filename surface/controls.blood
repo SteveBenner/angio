@@ -182,29 +182,6 @@ pub fn ctl_segments(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: 
     }
 }
 
-pub fn ctl_slider(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, label: str, part: f32, shown: str, right: f32, y: f32) {
-    let box_x = right - 56.0
-    let track = box_x - 16.0 - 240.0
-    let at = std.f32.clamp(part, 0.0, 1.0)
-    ctl_focus(s, k, mut v, act, track - 8.0, y, 256.0, 28.0, 6.0)
-    ctl_place(k, mut v, "$act", track - 8.0, y, 256.0, 28.0, ui.Style {}) { mut v =>
-        v.on_drag({ event =>
-            let rx = std.f32.clamp((event.x - event.rect.x - event.rect.w / 32.0) / (event.rect.w * 15.0 / 16.0), 0.0, 1.0)
-            match event.kind {
-                .Start | .Move => .Some(SettingsMsg.Slide { part: rx, done: false }),
-                .End | .Cancel => .Some(SettingsMsg.Slide { part: rx, done: true }),
-            }
-        })
-        ctl_fill(k, mut v, 8.0, 12.0, 240.0, 4.0, k.control_edge, 2.0)
-        ctl_fill(k, mut v, 8.0, 12.0, 240.0 * at, 4.0, k.accent, 2.0)
-        ctl_fill(k, mut v, 240.0 * at, 6.0, 16.0, 16.0, k.accent, 8.0)
-        v.describe_label("$label, $shown")
-        v.describe_range(at, 0.0, 1.0, true, true)
-    }
-    ctl_box(k, mut v, box_x, y, 56.0, 28.0, k.control, k.control_edge, 1.0, 6.0)
-    ctl_text(k, mut v, shown, .Body, k.text, box_x, y + 4.0, 48.0, .Right)
-}
-
 pub fn ctl_field(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act: SettingsAct, field: ui.TextField, placeholder: str, x: f32, y: f32, w: f32) {
     let focused = s.focus == act
     let edge = if focused { k.focus } else { k.control_edge }

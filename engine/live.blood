@@ -163,12 +163,14 @@ fn heed_signal(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.R
         .Chosen { choice } => heed_choice(mail, core, mut f, mut r, choice)
         .Dark { on } => {
             f.dark = on
-            f.panel.system_dark = on
+            let look = f.panel.look.clone()
+            f.panel.dress(look, on)
             f.settings.system_dark = on
         }
         .Reduced { on } => {
             f.reduced = on
             f.settings.reduced = on
+            f.panel.reduced = on
         }
         .Bound { keys } => {
             f.keys_custom = keys is .Custom
@@ -198,6 +200,10 @@ fn work_windows(mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHo
     let to_panel: Option<angio.window.PanelMsg> = .None
     let _ = r.with_window(.Panel) { mut w => to_panel = angio.window.panel_window_work(mut f.panel, mut w) }
     if move to_panel is .Some(msg) { let _ = r.send(mut f, .Panel, .Panel { msg: move msg }, { mut s, move one, mut cmds => face_update(mut s, move one, mut cmds) }) }
+    if f.settings_shown && !f.settings.first {
+        angio.window.appearance_prepare(mut f.settings)
+        let _ = r.with_window(.Settings) { mut w => { if f.settings.ap.pictures.settle(mut w) { f.stirred = true } } }
+    }
     if f.settings_shown && f.settings.paste_wanted {
         f.settings.paste_wanted = false
         let pasted: Option<str> = .None
@@ -222,6 +228,7 @@ fn mind_clicks(mut f: Face) needs { Front } {
     let next = ui.Rect.new(ground.x * dense, ground.y * dense, ground.w * dense, ground.h * dense)
     if f.ground is .Some(known) && known == next { return }
     if f.ground.is_some() { f.nudged = !f.nudged }
+    f.stirred = true
     f.ground = .Some(next)
     Front.take_clicks(PANEL_TITLE, next)
 }
@@ -268,12 +275,19 @@ fn carry(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<
         f.mail_due = false
         for letter in move mail.collect() { heed_letter(mail, core, mut f, mut r, move letter) }
     }
-    for signal in Front.turn() { heed_signal(mail, core, mut f, mut r, signal) }
+    for signal in Front.turn() {
+        f.stirred = true
+        heed_signal(mail, core, mut f, mut r, signal)
+    }
     work_windows(mut f, mut r)
     if f.panel.settings_wanted {
         f.panel.settings_wanted = false
         f.panel.closed = true
         open_settings(core, mut f, mut r, first_is_due(f))
+    }
+    if f.settings_shown && f.settings.panel_wanted {
+        f.settings.panel_wanted = false
+        show(mail, core, mut f, mut r)
     }
     if f.shown && f.panel.closed {
         hide(mut f)
@@ -293,7 +307,10 @@ fn carry(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<
     f.panel.missed = ""
     mind_ear(mut f)
     seek_keyboard(mut f)
-    r.invalidate_all()
+    if f.stirred {
+        f.stirred = false
+        r.invalidate_all()
+    }
     if f.leaving || core.is_closing() { r.request_quit() }
 }
 
@@ -361,7 +378,7 @@ fn work(mail: Mail, core: std.sync.Shared<angio.engine.Core>) needs { ui.WindowH
     }
 }
 
-pub fn live(move setup: angio.engine.Setup) needs { ui.WindowHost, Front, angio.engine.Sync, angio.Board, angio.Shots,angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { angio.Trouble } {
+pub fn live(move setup: angio.engine.Setup) needs { ui.WindowHost, Front, angio.engine.Sync, angio.Board, angio.Shots, angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { angio.Trouble } {
     let mail = Mail.open()?
     let core = angio.engine.open_core(move setup)
     provide { angio.desk.Desk.Live(core.share()) } { work(mail, core) }

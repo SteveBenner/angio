@@ -39,12 +39,12 @@ fn on_linux(move setup: angio.engine.Setup) needs { ui.WindowHost, angio.shots.N
     }
 }
 
-fn on_mac(move setup: angio.engine.Setup) needs { ui.WindowHost, angio.mac.shots.Marks,angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } fails { Trouble } {
+fn on_mac(move setup: angio.engine.Setup) needs { ui.WindowHost, angio.mac.shots.Marks, angio.mac.window.Windows, angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } fails { Trouble } {
     let env = angio.host.desk_env()
     provide { Board.Mac, Shots.Mac(env.clone()),Keyring.Keychain, Hands.Mac, angio.notice.Notices.Mac, ImageReader.Vision, angio.host.Front.Mac(env.clone()), angio.engine.Sync.Live } { angio.host.live(move setup)? }
 }
 
-fn sit_and_live() -> bool needs { ui.WindowHost, angio.shots.Notify, angio.mac.shots.Marks,angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } fails { Trouble } {
+fn sit_and_live() -> bool needs { ui.WindowHost, angio.shots.Notify, angio.mac.shots.Marks, angio.mac.window.Windows, angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } fails { Trouble } {
     let folder = angio.host.home_folder()?
     angio.host.adopt_earlier_name(folder)?
     let .Some(door) = angio.wire.socket_folder() else { fail .Missing { what: "XDG_RUNTIME_DIR" } }
@@ -59,7 +59,7 @@ fn sit_and_live() -> bool needs { ui.WindowHost, angio.shots.Notify, angio.mac.s
     true
 }
 
-fn run_here() -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.shots.Marks,angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } {
+fn run_here() -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.shots.Marks, angio.mac.window.Windows, angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } {
     let ended: Result<bool, Trouble> = try sit_and_live()
     match ended {
         .Ok(sat) => {
@@ -70,7 +70,7 @@ fn run_here() -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.shots.M
     }
 }
 
-fn obey(args: [str]) -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.shots.Marks,angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } {
+fn obey(args: [str]) -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.shots.Marks, angio.mac.window.Windows, angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } {
     if args.len() == 0 { return if std.os.target() is .MacOs && !angio.host.answers() { run_here() } else { open_or_start() } }
     if args.len() == 1 && args[0] == angio.host.RUN_WORD { return run_here() }
     if args.len() == 1 && args[0] == "start" { return start_quietly() }
@@ -78,5 +78,5 @@ fn obey(args: [str]) -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.
 }
 
 pub fn main() -> u8 needs { std.os.Libc } {
-    provide { ui.WindowHost, std.sys.Host, angio.shots.Notify, angio.mac.shots.Marks,std.tasks.PoolTasks, angio.store.Cypher, angio.PairingCrypto, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } { obey(std.os.args()) }
+    provide { ui.WindowHost, std.sys.Host, angio.shots.Notify, angio.mac.shots.Marks, angio.mac.window.Windows, std.tasks.PoolTasks, angio.store.Cypher, angio.PairingCrypto, angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.keyring.Chain, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, angio.mac.notice.Center, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon, angio.mac.image_reader.Sight } { obey(std.os.args()) }
 }

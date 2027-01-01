@@ -617,11 +617,31 @@ pub fn draw_panel(s: State, mut v: ui.View<PanelMsg>) {
     v.on_click(.Away)
     let p = s.layout()
     let across = k.u(p.wide)
-    let field = ui.Rect.new(p.x, p.y, across, k.u(FIELD_TALL))
-    k.surface(mut v, "field", field, { mut v => panel_field(k, s, mut v) }) { mut v => hold_listen(mut v, s, .Place) }
+    let pose = panel_pose(s)
     let tall = k.u(panel_tall(s))
-    let at = ui.Rect.new(p.x, p.y + k.u(FIELD_TALL + FIELD_GAP), across, tall)
-    k.surface(mut v, "sheet", at, { mut v =>
+    let below = k.u(FIELD_TALL + FIELD_GAP)
+    let image = if s.worn.gradient { s.paints.shown("panel") } else { Option<ui.ImageId>.None }
+    let least = k.u(160.0)
+    let grown = least + (across - least) * pose.field_grown
+    let shift = (across - grown) / 2.0
+    let bar = Sheet.of(k, s.worn, image, across, below + tall)
+    bar.across = shift
+    bar.alpha = pose.field_alpha
+    bar.scale = pose.scale
+    let field = ui.Rect.new(p.x + shift, std.f32.max(0.0, p.y + k.u(pose.field_dy)), grown, k.u(FIELD_TALL))
+    k.surface(mut v, "field", field, bar, { mut v =>
+        k.cut(mut v, "span", ui.Rect.new(0.0, 0.0, grown, k.u(FIELD_TALL)), shift, 0.0) { mut v => panel_field(k, s, mut v) }
+    }) { mut v => hold_listen(mut v, s, .Place) }
+    let whole = ui.Rect.new(p.x, p.y + below, across, tall)
+    let open = pose.panel_grown >= 1.0
+    let at = ui.Rect.new(p.x, whole.y + k.u(pose.panel_dy), across, if open { tall } else { std.f32.min(tall, k.u(56.0) + (tall - k.u(56.0)) * pose.panel_grown) })
+    let sheet = Sheet.of(k, s.worn, image, across, below + tall)
+    sheet.shift = below
+    sheet.alpha = pose.panel_alpha
+    sheet.scale = pose.scale
+    sheet.anchor_y = 0.0 - k.u(36.0) / at.h
+    sheet.clip = !open
+    k.surface(mut v, "sheet", at, sheet, { mut v =>
         panel_filters(k, s, mut v, p)
         let covered = panel_empty_state(k, s, mut v, p)
         if !covered {
@@ -639,5 +659,5 @@ pub fn draw_panel(s: State, mut v: ui.View<PanelMsg>) {
         panel_footer(k, s, mut v, p, bottom, covered)
         if s.menu.open { panel_menu(k, s, mut v, p) }
     }) { mut v => hold_listen(mut v, s, .Place) }
-    panel_corners(k, s, mut v, at)
+    if !panel_opens(s) { panel_corners(k, s, mut v, whole) }
 }

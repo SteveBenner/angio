@@ -93,8 +93,7 @@ pub enum Wish {
     IgnoreApp { app: str, on: bool }
     AgentsSeeAll { on: bool }
     Shortcut { keys: str }
-    Theme { name: str }
-    Scale { value: f64 }
+    Look { look: angio.Appearance }
     Shape { shape: angio.PanelShape }
     StartAtLogin { on: bool }
     ReadImages { on: bool }

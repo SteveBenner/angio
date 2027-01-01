@@ -213,6 +213,7 @@ priv fn panel_split(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, top: 
 }
 
 priv fn panel_corners(k: Kit, s: State, mut v: ui.View<PanelMsg>, sheet: ui.Rect) {
+    let inward = std.f32.max(0.0, s.worn.radius.to_f32() - 12.0) * 0.3
     for right in [false, true] {
         let grip: Grip = if right { .Right } else { .Left }
         let lit = s.grips(grip)
@@ -223,8 +224,8 @@ priv fn panel_corners(k: Kit, s: State, mut v: ui.View<PanelMsg>, sheet: ui.Rect
             for n in 0..3u64 {
                 let away: f32 = if n == 0u64 { 4.0 } else if n == 1u64 { 7.0 } else { 11.0 }
                 let rise: f32 = if n == 0u64 { 11.0 } else if n == 1u64 { 7.0 } else { 4.0 }
-                let across = if right { CORNER - CORNER_OUT - away } else { CORNER_OUT + away }
-                k.fill(mut v, ui.Rect.new(k.u(across - 1.0), k.u(CORNER - CORNER_OUT - rise - 1.0), k.u(2.0), k.u(2.0)), ink, k.u(1.0))
+                let across = if right { CORNER - CORNER_OUT - away - inward } else { CORNER_OUT + away + inward }
+                k.fill(mut v, ui.Rect.new(k.u(across - 1.0), k.u(CORNER - CORNER_OUT - rise - inward - 1.0), k.u(2.0), k.u(2.0)), ink, k.u(1.0))
             }
         }) { mut v =>
             hold_listen(mut v, s, grip)

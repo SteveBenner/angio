@@ -374,16 +374,10 @@ fn wish_done(c: Core, w: angio.desk.Wish) -> angio.desk.Said needs { Sync, angio
             next.shortcut = keys.clone()
             keep_settings(c, next, false)?
         }
-        .Theme { name } => {
-            if name.is_empty() || name.len() > NAME_MAX { fail .Refused { why: "not the name of a theme" } }
+        .Look { look } => {
+            if !look.fits() { fail .Refused { why: "this appearance has a value out of range" } }
             let next = c.settings()
-            next.theme = name.clone()
-            keep_settings(c, next, false)?
-        }
-        .Scale { value } => {
-            if !(value >= 0.5 && value <= 3.0) { fail .Refused { why: "the size is 50 to 300 percent" } }
-            let next = c.settings()
-            next.scale = value
+            next.wear(look)
             keep_settings(c, next, false)?
         }
         .Shape { shape } => {

@@ -1,0 +1,66 @@
+namespace angio.window
+
+pub struct LookPicture {
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+}
+
+priv struct LookHeld {
+    slot: str
+    mark: str
+    image: ui.ImageId
+}
+
+priv struct LookWaiting {
+    slot: str
+    mark: str
+    picture: LookPicture
+}
+
+pub struct LookPictures {
+    held: Vec<LookHeld> = []
+    waiting: Vec<LookWaiting> = []
+    old: Vec<ui.ImageId> = []
+}
+
+priv fn LookPictures.has(p: LookPictures, slot: str, mark: str) -> bool {
+    for i in 0..p.waiting.len() { if p.waiting[i].slot == slot { return p.waiting[i].mark == mark } }
+    for i in 0..p.held.len() { if p.held[i].slot == slot { return p.held[i].mark == mark } }
+    false
+}
+
+pub fn LookPictures.offer(mut p: LookPictures, slot: str, mark: str, move picture: LookPicture) {
+    let queued = std.mem.replace(mut p.waiting, [])
+    for one in move queued { if one.slot != slot { p.waiting.push(move one) } }
+    p.waiting.push(LookWaiting { slot: slot.clone(), mark: mark.clone(), picture: move picture })
+}
+
+pub fn LookPictures.keep_gradient(mut p: LookPictures, slot: str, blend: Blend, width: f64, height: f64) {
+    let mark = gradient_mark(blend, width, height)
+    if p.has(slot, mark) { return }
+    p.offer(slot, mark, gradient_picture(blend, width, height))
+}
+
+pub fn LookPictures.shown(p: LookPictures, slot: str) -> Option<ui.ImageId> {
+    for i in 0..p.held.len() { if p.held[i].slot == slot { return .Some(p.held[i].image) } }
+    .None
+}
+
+pub fn LookPictures.settle(mut p: LookPictures, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    for image in p.old { w.release_image(image) }
+    p.old = []
+    let changed = false
+    let queued = std.mem.replace(mut p.waiting, [])
+    for one in move queued {
+        let image = w.upload_image(one.picture.rgba.view_of(), one.picture.width.to_u64(), one.picture.height.to_u64())
+        if image.is_none() { continue }
+        changed = true
+        let before = std.mem.replace(mut p.held, [])
+        for item in move before {
+            if item.slot == one.slot { p.old.push(item.image) } else { p.held.push(move item) }
+        }
+        p.held.push(LookHeld { slot: one.slot.clone(), mark: one.mark.clone(), image })
+    }
+    changed
+}

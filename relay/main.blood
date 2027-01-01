@@ -1,6 +1,6 @@
 namespace angio_relay
 
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 pub const DEFAULT_CAP: u64 = 8_589_934_592
 pub const WORKERS: u64 = 128
 pub const CONNECTIONS: u64 = 256

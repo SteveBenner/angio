@@ -1,0 +1,410 @@
+namespace angio.window
+
+priv fn look_undo(mut s: SettingsState) {
+    if s.ap.history.is_empty() { return }
+    let look = s.ap.history.pop() ?? s.look.clone()
+    look.swatches = s.look.swatches.clone()
+    s.look = look
+    look_keep(mut s)
+    if s.ap.popover is .Some(p) {
+        if p.well && p.role - EDITOR_STOP_ROLE >= appearance_roles(s).blend.stops.len() { s.ap.popover = .None } else { look_popover_load(mut s, p.role, p.well) }
+    }
+}
+
+priv fn look_save_preset(mut s: SettingsState) {
+    let name = s.ap.preset_name.value.trim().clone()
+    if name.is_empty() { return }
+    look_remember(mut s)
+    if save_preset(mut s.look, name, s.system_dark) {
+        s.ap.preset_name.set("")
+        look_keep(mut s)
+    } else {
+        look_drop_last(mut s)
+    }
+}
+
+priv fn look_preset_press(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    let name = s.ap.preset_name.value.trim().clone()
+    if name.is_empty() { return }
+    for preset in s.look.presets {
+        if preset.name == name {
+            look_confirm(mut s, .PresetSave, mut cmds)
+            return
+        }
+    }
+    look_save_preset(mut s)
+}
+
+priv fn look_rename_start(mut s: SettingsState, ix: u64, mut cmds: ui.Cmds<SettingsMsg>) {
+    if ix < 2 || ix >= s.look.presets.len() + 2 { return }
+    s.ap.rename = .Some(ix)
+    s.ap.rename_field.set(appearance_preset_name(s, ix))
+    s.ap.rename_field.select_all()
+    settings_focus_to(mut s, .PresetRename { ix }, mut cmds)
+}
+
+priv fn look_rename_commit(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
+    let .Some(ix) = s.ap.rename else { return }
+    let from = appearance_preset_name(s, ix)
+    let to = s.ap.rename_field.value.trim().clone()
+    if to != from {
+        look_remember(mut s)
+        if !rename_preset(mut s.look, from, to) {
+            look_drop_last(mut s)
+            return
+        }
+        look_keep(mut s)
+    }
+    s.ap.rename = .None
+    settings_focus_to(mut s, .Preset { ix }, mut cmds)
+}
+
+priv fn look_popover_pictures(mut s: SettingsState, h: f64) {
+    s.ap.pictures.offer("picker field", "$h", popover_field_picture(h))
+}
+
+priv fn look_popover_load(mut s: SettingsState, role: u64, well: bool) {
+    let color = appearance_rgba(s, role)
+    let hsv = to_hsv(color)
+    let before = if role >= EDITOR_STOP_ROLE { Option<str>.Some(hex(color)) } else { appearance_chosen(appearance_paint(s), role) }
+    let opacity = s.look.opacity
+    s.ap.popover = .Some(SettingsPopover { role, h: hsv.h, s: hsv.s, v: hsv.v, a: color.a, before, before_opacity: opacity, well })
+    s.ap.hex.set(hex(color))
+    look_popover_pictures(mut s, hsv.h)
+    s.ap.pictures.offer("picker hue", "", popover_hue_picture())
+}
+
+priv fn look_popover_open(mut s: SettingsState, role: u64, well: bool) {
+    look_popover_load(mut s, role, well)
+    s.focus = .PopField
+}
+
+pub fn scene_open_color(mut s: SettingsState, role: u64) { look_popover_open(mut s, role, false) }
+
+priv fn look_popover_close(mut s: SettingsState) {
+    let .Some(p) = s.ap.popover.clone() else { return }
+    s.ap.popover = .None
+    s.focus = if p.well { SettingsAct.StopColor } else { SettingsAct.ColorButton { role: p.role } }
+}
+
+priv fn look_popover_paint(mut s: SettingsState, p: SettingsPopover, write_hex: bool) {
+    let alpha = if p.role == 4 || p.role == 6 { p.a } else { 1.0 }
+    let color = from_hsv(Hsv { h: p.h, s: p.s, v: p.v, a: alpha })
+    appearance_set(mut s.look, appearance_dark(s), p.role, .Some(hex(color)))
+    let next = p.clone()
+    if write_hex {
+        s.ap.hex.set(hex(color))
+        next.bad_hex = false
+    }
+    s.ap.popover = .Some(next)
+}
+
+priv fn look_popover_take(mut s: SettingsState, color: Rgba, write_hex: bool) {
+    let .Some(p) = s.ap.popover.clone() else { return }
+    let hsv = to_hsv(color)
+    let turned = hsv.h != p.h
+    p.h = hsv.h
+    p.s = hsv.s
+    p.v = hsv.v
+    p.a = color.a
+    p.bad_hex = false
+    look_popover_paint(mut s, p, write_hex)
+    if turned { look_popover_pictures(mut s, hsv.h) }
+}
+
+priv fn look_popover_drag(mut s: SettingsState, act: SettingsAct, rx: f64, ry: f64, phase: SettingsDrag) {
+    let .Some(p) = s.ap.popover.clone() else { return }
+    if phase == .Start {
+        look_remember(mut s)
+        s.focus = act
+        s.ring = false
+    }
+    match act {
+        .PopField => {
+            p.s = rx
+            p.v = 1.0 - ry
+            look_popover_paint(mut s, p, true)
+        },
+        .PopHue => {
+            p.h = std.f64.min(rx * 360.0, 359.9)
+            let h = p.h
+            look_popover_paint(mut s, p, true)
+            look_popover_pictures(mut s, h)
+        },
+        .PopAlpha => {
+            if popover_alpha_is_opacity(p.role) {
+                s.look.opacity = std.f64.round(theme_opacity_from(rx) * 100.0) / 100.0
+            } else {
+                p.a = std.f64.round(rx * 100.0) / 100.0
+                look_popover_paint(mut s, p, true)
+            }
+        },
+        _ => {},
+    }
+    if phase == .End { look_keep(mut s) }
+}
+
+priv fn look_size_value(rx: f64) -> f64 { std.f64.round(theme_scale_from(rx) * 20.0) / 20.0 }
+
+priv fn look_slider_drag(mut s: SettingsState, which: SettingsSlider, rx: f64, phase: SettingsDrag) {
+    if phase == .Start {
+        look_remember(mut s)
+        s.focus = SettingsAct.Slide { which }
+        s.ring = false
+    }
+    match which {
+        .Size => {
+            s.ap.size_drag = .Some(look_size_value(rx))
+            if phase == .End {
+                s.look.scale = look_size_value(rx)
+                s.ap.size_drag = .None
+            }
+        },
+        .Opacity => {
+            s.look.opacity = std.f64.round(theme_opacity_from(rx) * 100.0) / 100.0
+        },
+        .Radius => {
+            s.look.radius = std.f64.round(theme_radius_from(rx))
+        },
+    }
+    if phase == .End { look_keep(mut s) }
+}
+
+priv fn look_slider_step(mut s: SettingsState, which: SettingsSlider, steps: i64, big: bool) {
+    let by = steps.to_f64()
+    look_remember(mut s)
+    match which {
+        .Size => {
+            let step: f64 = if big { 0.1 } else { 0.05 }
+            let next = std.f64.clamp(s.look.scale + by * step, angio.LOOK_SCALE_MIN, angio.LOOK_SCALE_MAX)
+            s.look.scale = std.f64.round(next * 100.0) / 100.0
+        },
+        .Opacity => {
+            let step: f64 = if big { 0.05 } else { 0.01 }
+            let next = std.f64.clamp(s.look.opacity + by * step, angio.LOOK_OPACITY_MIN, 1.0)
+            s.look.opacity = std.f64.round(next * 100.0) / 100.0
+        },
+        .Radius => {
+            let step: f64 = if big { 5.0 } else { 1.0 }
+            s.look.radius = std.f64.clamp(s.look.radius + by * step, 0.0, angio.LOOK_RADIUS_MAX)
+        },
+    }
+    look_keep(mut s)
+}
+
+priv fn look_segment(mut s: SettingsState, which: SettingsSeg, ix: u64) {
+    match which {
+        .Theme => {
+            look_remember(mut s)
+            s.look.theme = match ix {
+                0 => .Auto,
+                1 => .Dark,
+                _ => .Light,
+            }
+            s.ap.edit_dark = .None
+            look_keep(mut s)
+        },
+        .EditTheme => s.ap.edit_dark = .Some(ix == 0),
+        .Shape => {
+            look_remember(mut s)
+            let paint = appearance_paint(s)
+            paint.shape = if ix == 0 { angio.GradientShape.Linear } else { angio.GradientShape.Radial }
+            editor_put(mut s, move paint)
+            look_keep(mut s)
+        },
+    }
+}
+
+priv fn look_gradient(mut s: SettingsState) {
+    look_remember(mut s)
+    let on = !appearance_paint(s).gradient
+    if appearance_dark(s) { s.look.dark.gradient = on } else { s.look.light.gradient = on }
+    look_keep(mut s)
+}
+
+priv fn look_swap(mut s: SettingsState) {
+    look_remember(mut s)
+    let stops = editor_stops(s)
+    let at = editor_selected(s, stops.len())
+    s.ap.stop_sel = stops.len() - 1 - at
+    editor_put_stops(mut s, gradient_reversed(stops))
+    look_keep(mut s)
+}
+
+priv fn look_spread(mut s: SettingsState) {
+    look_remember(mut s)
+    let stops = editor_stops(s)
+    editor_put_stops(mut s, gradient_spread(stops))
+    look_keep(mut s)
+}
+
+priv fn look_stop_place(mut s: SettingsState, ix: u64, at: f64) -> u64 {
+    let stops = editor_stops(s)
+    let (moved, found) = gradient_moved(stops, ix, at)
+    s.ap.stop_sel = found
+    editor_put_stops(mut s, move moved)
+    found
+}
+
+priv fn look_stop_remove(mut s: SettingsState, ix: u64) {
+    let stops = editor_stops(s)
+    if stops.len() <= GRADIENT_STOPS_MIN || ix >= stops.len() { return }
+    look_remember(mut s)
+    s.ap.stop_sel = std.num.min(ix, stops.len() - 2)
+    editor_put_stops(mut s, gradient_removed(stops, ix))
+    look_keep(mut s)
+}
+
+priv fn look_stop_drag(mut s: SettingsState, rx: f64, phase: SettingsDrag) {
+    let place = editor_bar_place(rx)
+    if phase == .Start {
+        let r = appearance_roles(s)
+        let (near, held) = editor_near(r.blend, place)
+        s.ap.stop_sel = near
+        s.ap.stop_moved = false
+        if !held && r.blend.stops.len() < angio.LOOK_STOPS_MAX {
+            let at = std.f64.clamp(place, 0.0, 1.0)
+            let color = hex(gradient_color_at(r.blend.stops, at))
+            look_remember(mut s)
+            s.ap.stop_moved = true
+            let stops = editor_stops(s)
+            let (longer, found) = gradient_added(stops, color, at)
+            s.ap.stop_sel = found
+            editor_put_stops(mut s, move longer)
+        }
+        s.focus = SettingsAct.Stop { ix: s.ap.stop_sel }
+        s.ring = false
+        return
+    }
+    if phase == .Move {
+        if !s.ap.stop_moved { look_remember(mut s) }
+        s.ap.stop_moved = true
+        let found = look_stop_place(mut s, s.ap.stop_sel, place)
+        s.focus = SettingsAct.Stop { ix: found }
+    }
+    if phase == .End && s.ap.stop_moved {
+        s.ap.stop_moved = false
+        look_keep(mut s)
+    }
+}
+
+priv fn look_shape_drag(mut s: SettingsState, act: SettingsAct, rx: f64, ry: f64, phase: SettingsDrag) {
+    if phase == .Start {
+        look_remember(mut s)
+        s.focus = act
+        s.ring = false
+    }
+    if act == .Center {
+        editor_center(mut s, rx, ry)
+    } else if editor_dial_angle(rx, ry) is .Some(angle) {
+        editor_turn(mut s, angle)
+    }
+    if phase == .End { look_keep(mut s) }
+}
+
+priv fn look_fix(mut s: SettingsState) {
+    let note = appearance_contrast(s)
+    let dark = appearance_dark(s)
+    look_remember(mut s)
+    match note.remedy {
+        .Nothing => {},
+        .Opacity { percent } => s.look.opacity = percent.to_f64() / 100.0,
+        .Shade => {
+            for pair in weak_pairs(appearance_roles(s)) {
+                for role in 0..8u64 {
+                    if appearance_role_key(role) == pair.role {
+                        appearance_set(mut s.look, dark, role, .Some(hex(pair.nearest)))
+                    }
+                }
+            }
+        },
+        .Soften => {
+            let stops = editor_stops(s)
+            let first = appearance_rgba(s, 0)
+            for step in 1..11u64 {
+                let part = step.to_f64() / 10.0
+                let softer: Vec<angio.PaintStop> = []
+                for i in 0..stops.len() {
+                    let from = parse_hex(stops[i].color.clone()) ?? first
+                    let mixed = Rgba { r: from.r + (first.r - from.r) * part, g: from.g + (first.g - from.g) * part, b: from.b + (first.b - from.b) * part, a: from.a }
+                    softer.push(angio.PaintStop { color: hex(mixed), at: stops[i].at })
+                }
+                editor_put_stops(mut s, move softer)
+                let still = false
+                for pair in weak_pairs(appearance_roles(s)) {
+                    if !pair.readable && pair.role.starts_with("text") { still = true }
+                }
+                if !still { break }
+            }
+        },
+    }
+    look_keep(mut s)
+}
+
+priv fn look_pop_swatch(mut s: SettingsState, ix: u64) {
+    let .Some(text) = popover_swatch(s, ix) else { return }
+    let .Some(color) = parse_hex(text) else { return }
+    look_remember(mut s)
+    look_popover_take(mut s, color, true)
+    look_keep(mut s)
+}
+
+priv fn look_pop_save(mut s: SettingsState) {
+    let .Some(p) = s.ap.popover else { return }
+    let color = hex(appearance_rgba(s, p.role))
+    let swatches = s.look.swatches.clone()
+    if swatches.contains(color) || swatches.len() >= angio.LOOK_SWATCHES_MAX { return }
+    s.look.swatches.push(color)
+    look_keep(mut s)
+}
+
+priv fn look_pop_remove(mut s: SettingsState, ix: u64) {
+    let swatches = s.look.swatches.clone()
+    if ix >= swatches.len() { return }
+    let drop = swatches.len() - 1 - ix
+    let kept: Vec<str> = []
+    for i in 0..swatches.len() {
+        if i != drop { kept.push(swatches[i].clone()) }
+    }
+    s.look.swatches = kept
+    look_keep(mut s)
+}
+
+priv fn look_pop_before(mut s: SettingsState) {
+    let .Some(p) = s.ap.popover.clone() else { return }
+    look_remember(mut s)
+    s.look.opacity = p.before_opacity
+    appearance_set(mut s.look, appearance_dark(s), p.role, p.before.clone())
+    look_keep(mut s)
+    let color = appearance_rgba(s, p.role)
+    let hsv = to_hsv(color)
+    p.h = hsv.h
+    p.s = hsv.s
+    p.v = hsv.v
+    p.a = color.a
+    p.bad_hex = false
+    s.ap.hex.set(hex(color))
+    s.ap.popover = .Some(p)
+    look_popover_pictures(mut s, hsv.h)
+}
+
+priv fn look_hex_typed(mut s: SettingsState) {
+    let .Some(p) = s.ap.popover.clone() else { return }
+    let text = s.ap.hex.value.trim().clone()
+    match parse_hex(text) {
+        .Some(color) => {
+            if hex(color) != hex(appearance_rgba(s, p.role)) {
+                look_remember(mut s)
+                look_popover_take(mut s, color, false)
+                look_keep(mut s)
+            } else {
+                p.bad_hex = false
+                s.ap.popover = .Some(p)
+            }
+        },
+        .None => {
+            p.bad_hex = true
+            s.ap.popover = .Some(p)
+        },
+    }
+}

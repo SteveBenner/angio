@@ -195,7 +195,11 @@ pub struct State {
     pub shape_due: bool = false
     pub hold: Option<Pull> = .None
     pub over: Option<Grip> = .None
-    pub opacity: f32 = 1.0
+    pub look: angio.Appearance = angio.Appearance {}
+    pub worn: Roles
+    pub paints: LookPictures = LookPictures {}
+    pub reduced: bool = false
+    pub opened_at: u64 = 0
     pub facts: Option<angio.desk.Facts> = .None
     pub errands: Vec<Errand>
     pub field: ui.TextField
@@ -228,6 +232,7 @@ pub struct State {
 pub fn State.new(system_dark: bool) -> State {
     State {
         system_dark: system_dark
+        worn: roles(angio.Appearance {}, system_dark)
         errands: []
         field: ui.TextField {}
         listing: Listing { rows: [], sizes: [], cursors: [""] }
@@ -245,20 +250,28 @@ pub fn State.clock(mut s: State, now_ns: u64, wall_ms: i64) {
     s.wall_ms = wall_ms
 }
 
-pub fn State.dark(s: State) -> bool {
-    if s.facts is .Some(facts) {
-        if facts.settings.theme == "dark" { return true }
-        if facts.settings.theme == "light" { return false }
+pub fn look_dark(look: angio.Appearance, system_dark: bool) -> bool {
+    match look.theme {
+        .Dark => true,
+        .Light => false,
+        .Auto => system_dark,
     }
-    s.system_dark
 }
 
-pub fn State.scale(s: State) -> f32 {
-    if s.facts is .Some(facts) { return std.f32.min(std.f64.clamp(facts.settings.scale, 0.8, 2.0).to_f32(), s.room) }
-    std.f32.min(1.0, s.room)
+pub fn look_scale(look: angio.Appearance, room: f32) -> f32 { std.f32.min(std.f64.clamp(look.scale, angio.LOOK_SCALE_MIN, angio.LOOK_SCALE_MAX).to_f32(), room) }
+
+pub fn State.dress(mut s: State, look: angio.Appearance, system_dark: bool) {
+    if s.look == look && s.system_dark == system_dark { return }
+    s.look = look.clone()
+    s.system_dark = system_dark
+    s.worn = roles(s.look, system_dark)
 }
 
-pub fn State.kit(s: State) -> Kit { Kit.new(s.dark(), s.scale(), s.opacity) }
+pub fn State.dark(s: State) -> bool { look_dark(s.look, s.system_dark) }
+
+pub fn State.scale(s: State) -> f32 { look_scale(s.look, s.room) }
+
+pub fn State.kit(s: State) -> Kit { Kit.of(s.worn, s.scale()) }
 
 pub fn State.take_errands(mut s: State) -> Vec<Errand> {
     let out = std.mem.replace(mut s.errands, [])

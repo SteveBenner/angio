@@ -1,6 +1,6 @@
 namespace angio
 
-pub const VERSION: str = "0.5.0"
+pub const VERSION: str = "0.6.0"
 pub const CONTRACT: u32 = 1
 pub const CLIP_MAX_BYTES: u64 = 67_108_864
 pub const INLINE_MAX_BYTES: u64 = 4_096
@@ -212,6 +212,107 @@ pub struct PanelShape {
     y: Option<f64> = .None
 }
 
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub enum ThemeChoice { Auto, Dark, Light }
+
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub enum Opening { None, Fade, Rise, Focus, Unfold, Settle, Sweep, Spring }
+
+@derive(std.Json, std.Eq, Copy, std.Show)
+pub enum GradientShape { Linear, Radial }
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PaintStop {
+    color: str
+    at: f64
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Paint {
+    background: Option<str> = .None
+    background_to: Option<str> = .None
+    gradient: bool = false
+    stops: Vec<PaintStop> = []
+    shape: GradientShape = GradientShape.Linear
+    angle: f64 = 180.0
+    center_x: f64 = 0.5
+    center_y: f64 = 0.5
+    raised: Option<str> = .None
+    border: Option<str> = .None
+    text: Option<str> = .None
+    text_quiet: Option<str> = .None
+    accent: Option<str> = .None
+    selected: Option<str> = .None
+    match_mark: Option<str> = .None
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PaintPreset {
+    name: str
+    base: ThemeChoice
+    paint: Paint
+    opacity: f64
+    radius: f64
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Appearance {
+    theme: ThemeChoice = ThemeChoice.Auto
+    scale: f64 = 1.0
+    opacity: f64 = 1.0
+    radius: f64 = 12.0
+    dark: Paint = Paint {}
+    light: Paint = Paint {}
+    opening: Opening = Opening.Rise
+    presets: Vec<PaintPreset> = []
+    swatches: Vec<str> = []
+    contrast_check: bool = true
+}
+
+pub const LOOK_SCALE_MIN: f64 = 0.8
+pub const LOOK_SCALE_MAX: f64 = 2.0
+pub const LOOK_OPACITY_MIN: f64 = 0.70
+pub const LOOK_RADIUS: f64 = 12.0
+pub const LOOK_RADIUS_MAX: f64 = 28.0
+pub const LOOK_PRESETS_MAX: u64 = 24
+pub const LOOK_SWATCHES_MAX: u64 = 16
+pub const LOOK_STOPS_MAX: u64 = 8
+pub const LOOK_NAME_BYTES: u64 = 64
+
+pub fn Settings.appearance(s: Settings) -> Appearance {
+    if s.look is .Some(look) { return look.clone() }
+    let theme: ThemeChoice = if s.theme == "dark" { .Dark } else if s.theme == "light" { .Light } else { .Auto }
+    Appearance { theme, scale: s.scale }
+}
+
+priv fn in_range(value: f64, low: f64, high: f64) -> bool { value >= low && value <= high }
+
+priv fn short_color(text: Option<str>) -> bool { if text is .Some(color) { color.len() <= 9 } else { true } }
+
+pub fn Paint.fits(p: Paint) -> bool {
+    for stop in p.stops { if stop.color.len() > 9 || !in_range(stop.at, 0.0, 1.0) { return false } }
+    p.stops.len() <= LOOK_STOPS_MAX && in_range(p.angle, 0.0, 360.0) && in_range(p.center_x, 0.0, 1.0) && in_range(p.center_y, 0.0, 1.0)
+        && short_color(p.background) && short_color(p.background_to) && short_color(p.raised) && short_color(p.border) && short_color(p.text)
+        && short_color(p.text_quiet) && short_color(p.accent) && short_color(p.selected) && short_color(p.match_mark)
+}
+
+pub fn Appearance.fits(a: Appearance) -> bool {
+    for one in a.presets { if one.name.len() > LOOK_NAME_BYTES || !one.paint.fits() { return false } }
+    for color in a.swatches { if color.len() > 9 { return false } }
+    in_range(a.scale, 0.5, 3.0) && in_range(a.opacity, LOOK_OPACITY_MIN, 1.0) && in_range(a.radius, 0.0, LOOK_RADIUS_MAX)
+        && a.presets.len() <= LOOK_PRESETS_MAX && a.swatches.len() <= LOOK_SWATCHES_MAX && a.dark.fits() && a.light.fits()
+}
+
+pub fn Settings.wear(mut s: Settings, look: Appearance) {
+    s.theme = match look.theme {
+        .Auto => "auto",
+        .Dark => "dark",
+        .Light => "light",
+    }
+    s.scale = look.scale
+    s.look = .Some(look.clone())
+}
+
 @derive(std.Json, std.Eq, std.Show)
 pub struct Settings {
     schema: u32 = 1
@@ -221,6 +322,7 @@ pub struct Settings {
     shortcut: str = ""
     theme: str = "auto"
     scale: f64 = 1.0
+    look: Option<Appearance> = .None
     panel: PanelShape = PanelShape {}
     start_at_login: bool = false
     read_images: bool = true

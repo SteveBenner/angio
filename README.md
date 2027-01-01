@@ -12,7 +12,7 @@ Angio is written in [Blood](https://github.com/anomalyco/blood). It is young: re
 
 ## Platforms
 
-| System | State in 0.5.0 |
+| System | State in 0.6.0 |
 |---|---|
 | Ubuntu 26.04 with GNOME on Wayland | Used on a laptop and a desktop computer, and checked in a separate desktop session without a screen |
 | macOS | Written and compiled, never run |
@@ -22,11 +22,11 @@ Sync runs between two real computers with a relay behind HTTPS. A new clip took 
 
 ## Install on Ubuntu
 
-Download `angio-0.5.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
+Download `angio-0.6.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
 
 ```sh
-tar xzf angio-0.5.0-linux-x86_64.tar.gz
-angio-0.5.0/packaging/linux/install.sh install angio-0.5.0/angio
+tar xzf angio-0.6.0-linux-x86_64.tar.gz
+angio-0.6.0/packaging/linux/install.sh install angio-0.6.0/angio
 ~/.local/bin/angio
 ```
 
@@ -52,7 +52,9 @@ Angio remembers the panel's place, size, and divider on this device.
 
 A new picture in `Pictures/Screenshots` becomes a clip by itself. Ubuntu's own screenshots are copied too and stay one clip. Turn this off with **Save new screenshots** in the settings.
 
-The settings hold the size limit, mirrors, devices, snippets, ignored apps, and the theme. Deleting everything or a date range takes a 3 second hold, and letting go early keeps every clip.
+**Settings, Appearance** sets how Angio looks: theme, size, opacity, corners, eight ways to open, every color, a gradient of up to eight colors, and your own presets. A preview shows each change at once, and Angio says when a text gets hard to read.
+
+The settings hold the size limit, mirrors, devices, snippets, ignored apps, and the appearance. Deleting everything or a date range takes a 3 second hold, and letting go early keeps every clip.
 
 ### The first start on GNOME
 

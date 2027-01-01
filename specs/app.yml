@@ -1,7 +1,7 @@
 schema: bstack.app/v1
 app: angio
 display_name: Angio
-version: 0.5.0
+version: 0.6.0
 repository_environment: public
 launcher: angio
 language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"
@@ -106,8 +106,16 @@ requirements:
     R-I1: "Text in images is read on the device: Vision on macOS, Tesseract on Ubuntu. Without Tesseract, the settings offer to set it up."
     R-I2: "A computer without Tesseract gets a dialog once: at the end of the first start, or the first time the user opens Angio. It shows the command for this system. On Ubuntu, Install runs the package manager after the system has asked for the password. On other Linux systems the command is shown to copy. Not now closes it for good, and Settings keeps a Set up button."
     R-I3: "Angio notices by itself when Tesseract is there, and then reads the images already in the history. macOS reads with Vision and never shows the dialog. A Windows app would use the reader that Windows has."
+  appearance:
+    R-L1: "Settings has an Appearance page with everything that the appearance tab of BloodType offers: theme, interface size from 80 to 200 percent, opacity from 70 to 100 percent, corner radius from 0 to 28 points, eight openings, eight colors for each theme, a linear or radial gradient of 2 to 8 colors, up to 24 own presets, 20 steps of undo, and a reset that asks first. The user asked for this on 2027-01-01."
+    R-L2: "A sample of the panel on half dark and half light ground stays in view and shows each change at once. The panel has the new look when it opens."
+    R-L3: "Angio checks the contrast of text, names the weakest pair, and offers a readable shade. It never changes a color that the user picked, and the check can be turned off."
+    R-L4: "The settings window follows the theme and the size, and no other part of the appearance, so it stays readable whatever the user picks."
+    R-L5: "The appearance belongs to one device and is not synced. Theme and size from before 0.6.0 are taken over, and an older version can still read them."
+    R-L6: "With reduced motion in the system, every opening except None becomes a fade. Closing has no effect of its own, because pasting must not wait."
   resources:
     R-U1: "Every part sleeps until something changes. At rest with a window server and no relay: under 0.05 percent of one core. With a relay: under 0.1 percent."
+    R-U1a: "An open window draws only after something changed. Measured on 2027-01-01 with the settings open: 0.5 to 0.7 percent of one core, where 0.5.0 used a whole core."
   sensitive:
     R-V1: "Rules only, no model and no network. Every clip gets clear, sensitive with the rule that matched, or unread with the reason."
     R-V2: "Agents get clear clips only. Sensitive and unread clips are missing from list, find, show, bundle, and copy."

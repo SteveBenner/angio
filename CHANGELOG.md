@@ -2,6 +2,21 @@
 
 This project follows semantic versioning.
 
+## [0.6.0] - 2027-01-01
+
+### Added
+- **Settings, Appearance**: theme, size, opacity, corner radius, eight ways to open, every color of the dark and the light theme, and a linear or radial gradient of up to eight colors.
+- A sample of the panel shows each change at once.
+- A contrast check names a text that is hard to read and offers a readable shade. It never changes a color by itself, and it can be turned off.
+- Save up to 24 looks as presets. Undo takes back 20 steps, and Reset appearance asks first.
+
+### Changed
+- Theme and Interface size moved from General to Appearance. Your choices are kept.
+
+### Fixed
+- An open window kept redrawing and could use a whole core. Now it draws when something changes, and sleeps otherwise.
+- macOS: faults that a first start would hit, in the look of the panel, in keeping the app in use in front, and in when the desktop is first read. They come from reading the code and a build on a Mac. Angio has still not been used on one.
+
 ## [0.5.0] - 2026-12-31
 
 ### Added

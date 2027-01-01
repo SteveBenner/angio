@@ -1,15 +1,16 @@
 namespace angio.window
 
-priv const VIEW_NAMES: [str; 7] = ["General", "History", "Snippets", "Devices", "Mirrors", "Agents and privacy", "About"]
+priv const VIEW_NAMES: [str; 8] = ["General", "Appearance", "History", "Snippets", "Devices", "Mirrors", "Agents and privacy", "About"]
 
 priv fn view_glyph(at: u64) -> Glyph {
     match at {
         0u64 => .Sliders,
-        1u64 => .Clipboard,
-        2u64 => .Snippet,
-        3u64 => .Device,
-        4u64 => .Folder,
-        5u64 => .Shield,
+        1u64 => .Swatch,
+        2u64 => .Clipboard,
+        3u64 => .Snippet,
+        4u64 => .Device,
+        5u64 => .Folder,
+        6u64 => .Shield,
         _ => .Text,
     }
 }
@@ -17,7 +18,7 @@ priv fn view_glyph(at: u64) -> Glyph {
 priv fn view_rail(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, tall: f32) {
     ctl_fill(k, mut v, 0.0, 0.0, 240.0, tall, k.rail, 0.0)
     let current = settings_page_index(s.page)
-    for i in 0..7u64 {
+    for i in 0..8u64 {
         let act = SettingsAct.Nav { at: i }
         let chosen = current == i
         let y = 12.0 + 36.0 * i.to_f32()
@@ -50,15 +51,32 @@ pub fn view_keys(s: SettingsState, mut v: ui.View<SettingsMsg>) {
     v.key(.Tab, shift, SettingsMsg.Step { back: true })
     v.key(.Enter, none, SettingsMsg.Activate)
     v.key(.Space, none, SettingsMsg.Activate)
-    v.key(.Left, none, SettingsMsg.Arrow { dx: -1i64, dy: 0i64 })
-    v.key(.Right, none, SettingsMsg.Arrow { dx: 1i64, dy: 0i64 })
-    v.key(.Up, none, SettingsMsg.Arrow { dx: 0i64, dy: -1i64 })
-    v.key(.Down, none, SettingsMsg.Arrow { dx: 0i64, dy: 1i64 })
+    for big in [false, true] {
+        let held = if big { shift } else { none }
+        v.key(.Left, held, SettingsMsg.Arrow { dx: -1i64, dy: 0i64, big: big })
+        v.key(.Right, held, SettingsMsg.Arrow { dx: 1i64, dy: 0i64, big: big })
+        v.key(.Up, held, SettingsMsg.Arrow { dx: 0i64, dy: -1i64, big: big })
+        v.key(.Down, held, SettingsMsg.Arrow { dx: 0i64, dy: 1i64, big: big })
+    }
     v.key(.Escape, none, SettingsMsg.Escape)
     v.key(ui.KeyIn.Char { ch: 119u32 }, main, SettingsMsg.Close)
     if s.first { return }
-    for i in 0..7u64 {
+    for i in 0..8u64 {
         v.key(ui.KeyIn.Char { ch: 49u32 + i.to_u32() }, main, SettingsMsg.Go { at: i })
+    }
+    if s.page != .Appearance { return }
+    v.key(.Home, none, SettingsMsg.Edge { last: false })
+    v.key(.End, none, SettingsMsg.Edge { last: true })
+    v.key(.Delete, none, SettingsMsg.Delete)
+    v.key(ui.KeyIn.F { n: 2 }, none, SettingsMsg.Rename)
+    v.key(ui.KeyIn.Char { ch: 122u32 }, main, SettingsMsg.UndoKey)
+    if s.focus is .ColorButton { .. } && s.ap.popover is .None {
+        let digits = "0123456789abcdef#"
+        for i in 0..digits.len() {
+            let ch = digits[i..i + 1].clone()
+            let bytes: [u8] = ch
+            v.key(ui.KeyIn.Char { ch: bytes[0].to_u32() }, none, SettingsMsg.Digit { ch: ch.clone() })
+        }
     }
 }
 
@@ -115,11 +133,18 @@ pub fn draw_settings(s: SettingsState, mut v: ui.View<SettingsMsg>) {
     let tall = v.height() / k.scale
     let root = v.open_stack("settings", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill })
     defer v.end(move root)
-    view_keys(s, mut v)
+    if s.ap.popover is .None { view_keys(s, mut v) }
     view_sink(k, mut v)
     ctl_fill(k, mut v, 240.0, 0.0, std.f32.max(0.0, wide - 240.0), tall, k.canvas, 0.0)
     view_rail(s, k, mut v, tall)
     let column = 240.0 + std.f32.max(24.0, (wide - 240.0 - 672.0) / 2.0)
+    if s.page == .Appearance {
+        draw_appearance_page(s, k, mut v, column, tall)
+        draw_color_popover(s, k, mut v, wide, tall)
+        draw_tip(s, k, mut v, wide, tall)
+        if s.reader { draw_reader_dialog(s, k, mut v, wide, tall) }
+        return
+    }
     ctl_place(k, mut v, "page", column, 0.0, 672.0, tall, ui.Style {}) { mut v =>
         v.on_input_masked(ui.InputMask.of(ui.InputMask.Flag.Wheel)) { move event =>
             match event.kind {
@@ -129,6 +154,7 @@ pub fn draw_settings(s: SettingsState, mut v: ui.View<SettingsMsg>) {
         }
         match s.page {
             .General => draw_general(s, k, mut v),
+            .Appearance => {}
             .History => draw_history(s, k, mut v),
             .Snippets => draw_snippets(s, k, mut v),
             .Devices => draw_devices(s, k, mut v),

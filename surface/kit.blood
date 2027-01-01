@@ -39,6 +39,7 @@ pub struct Kit {
     pub control: ui.Color
     pub control_edge: ui.Color
     pub popover: ui.Color
+    pub checked: bool = true
 }
 
 priv fn kit_hex(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
@@ -133,12 +134,78 @@ pub fn Kit.new(dark: bool, scale: f32, opacity: f32) -> Kit {
     }
 }
 
+priv fn kit_byte(c: f64) -> u8 { std.f64.round(std.f64.clamp(c, 0.0, 1.0) * 255.0).to_u8() }
+
+pub fn kit_color(c: Rgba) -> ui.Color { ui.Color.srgb(kit_byte(c.r), kit_byte(c.g), kit_byte(c.b), c.a.to_f32()) }
+
+pub fn Kit.of(r: Roles, scale: f32) -> Kit {
+    let raised = kit_color(r.raised)
+    let text = kit_color(r.text)
+    let plain = r.raised == r.control
+    Kit {
+        dark: r.dark
+        scale: scale
+        opacity: r.opacity.to_f32()
+        background: kit_color(r.background)
+        raised: raised
+        text: text
+        text_quiet: kit_color(r.text_quiet)
+        placeholder: kit_color(r.placeholder)
+        match_mark: kit_color(r.match_mark)
+        accent: kit_color(r.accent)
+        accent_contrast: kit_color(r.accent_contrast)
+        selected: kit_color(r.row_selected_solid)
+        row_hover: kit_color(r.row_hover)
+        row_pressed: kit_color(r.row_pressed)
+        hairline: kit_color(r.hairline)
+        edge: kit_color(r.edge)
+        thumb: kit_color(r.thumb)
+        focus: kit_color(r.focus)
+        ok: kit_color(r.ok)
+        warn: kit_color(r.warn)
+        danger: kit_color(r.danger)
+        rail: kit_color(r.rail)
+        canvas: kit_color(r.canvas)
+        control: raised
+        control_edge: if plain { kit_color(r.control_edge) } else { ui.Color.over_srgb(raised, text, 0.2) }
+        popover: kit_color(r.background)
+        checked: r.checked
+    }
+}
+
+@derive(Copy)
+pub struct Sheet {
+    pub fill: ui.Color
+    pub radius: f32
+    pub image: Option<ui.ImageId> = .None
+    pub opacity: f32 = 1.0
+    pub wide: f32 = 0.0
+    pub tall: f32 = 0.0
+    pub across: f32 = 0.0
+    pub shift: f32 = 0.0
+    pub alpha: f32 = 1.0
+    pub scale: f32 = 1.0
+    pub anchor_y: f32 = 0.5
+    pub clip: bool = false
+}
+
+pub fn Sheet.of(k: Kit, r: Roles, image: Option<ui.ImageId>, wide: f32, tall: f32) -> Sheet {
+    let fill = if !r.gradient {
+        k.background.with_alpha(k.opacity)
+    } else if image is .Some(_) {
+        if k.opacity < 1.0 { ui.Color.clear() } else { k.background }
+    } else {
+        kit_color(r.blend.stops[0].color).with_alpha(k.opacity)
+    }
+    Sheet { fill: fill, radius: k.u(r.radius.to_f32()), image: image, opacity: k.opacity, wide: wide, tall: tall }
+}
+
 pub fn Kit.u(k: Kit, points: f32) -> f32 { points * k.scale }
 
 pub fn Kit.row_radius(k: Kit) -> f32 { k.u(6.0) }
 
 pub fn Kit.readable(k: Kit, ink: ui.Color, ground: ui.Color) -> ui.Color {
-    if contrast_ratio(ink, ground) >= 4.5 { return ink }
+    if !k.checked || contrast_ratio(ink, ground) >= 4.5 { return ink }
     let white = kit_hex(0xffffffu32)
     let black = kit_hex(0x000000u32)
     let end = if contrast_ratio(white, ground) > contrast_ratio(black, ground) { white } else { black }
@@ -384,26 +451,48 @@ pub fn Kit.button<M: std.Storable>(k: Kit, mut v: ui.View<M>, key: str, at: ui.R
     v.end(move inner)
 }
 
-pub fn Kit.surface<M: std.Storable>(k: Kit, mut v: ui.View<M>, key: str, at: ui.Rect, body: (mut ui.View<M>) -> (), heard: (mut ui.View<M>) -> ()) {
-    let radius = k.u(12.0)
+pub fn Kit.surface<M: std.Storable>(k: Kit, mut v: ui.View<M>, key: str, at: ui.Rect, sheet: Sheet, body: (mut ui.View<M>) -> (), heard: (mut ui.View<M>) -> ()) {
+    let radius = sheet.radius
     let shade = ui.Style {
         radius: radius
         bg: .Some(ui.Color.clear())
         shadow_blur: k.u(8.0)
         shadow_dy: k.u(4.0)
         shadow_alpha: if k.dark { 0.24 } else { 0.08 }
+        opacity: sheet.alpha
+        scale: sheet.scale
+        anchor_y: sheet.anchor_y
     }
     k.place(mut v, "${key}shade", at, shade) { mut _ => }
     let face = ui.Style {
         radius: radius
-        bg: .Some(k.background.with_alpha(k.opacity))
+        bg: .Some(sheet.fill)
         border_w: k.u(1.0)
         border: .Some(k.edge)
         shadow_blur: k.u(32.0)
         shadow_dy: k.u(12.0)
         shadow_alpha: if k.dark { 0.36 } else { 0.12 }
+        opacity: sheet.alpha
+        scale: sheet.scale
+        anchor_y: sheet.anchor_y
+        clip_children: sheet.clip
     }
-    k.placed(mut v, key, at, face, body, heard)
+    k.placed(mut v, key, at, face, { mut v =>
+        k.picture(mut v, at, sheet)
+        body(mut v)
+    }, heard)
+}
+
+priv fn Kit.picture<M: std.Storable>(k: Kit, mut v: ui.View<M>, at: ui.Rect, sheet: Sheet) {
+    let .Some(image) = sheet.image else { return }
+    let whole = ui.Rect.new(0.0, 0.0, at.w, at.h)
+    let clip = ui.Style { radius: sheet.radius, clip_children: true, border_w: k.u(1.0), border: .Some(ui.Color.clear()) }
+    k.place(mut v, "paint", whole, clip) { mut v =>
+        k.cut(mut v, "slide", whole, sheet.across, sheet.shift) { mut v =>
+            let glass = v.style(ui.Style { opacity: sheet.opacity })
+            v.image_styled("gradient", ui.Size { w: sheet.wide, h: sheet.tall }, image, glass)
+        }
+    }
 }
 
 @derive(Copy)

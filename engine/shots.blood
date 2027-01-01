@@ -2,6 +2,7 @@ namespace angio.engine
 
 const SHOT_NEW_MS: i64 = 60_000
 const SHOTS_RETRY_MS: i64 = 600_000
+const SHOTS_WISH_MS: i64 = 1_000
 
 fn shot_at(path: str) -> Option<angio.Capture> needs { std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
     let found = try { std.sys.Fs.stat(path)? } catch { e => fail angio.store.io_trouble(e) }
@@ -15,9 +16,11 @@ fn shot_at(path: str) -> Option<angio.Capture> needs { std.sys.Fs, std.sys.Clock
     .Some(angio.Capture { payloads: [angio.Payload { mime, data }], app: "", link: "", secret_hint: false })
 }
 
+fn wants_shots(c: Core) -> bool { c.state.with { s => s.settings.shots && !s.first_start } }
+
 fn take_shot(c: Core, path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if c.is_closing() { return false }
-    if !(c.state.with { s => s.settings.shots && !s.first_start }) { return true }
+    if !wants_shots(c) { return true }
     match try shot_at(path) {
         .Ok(found) => { if move found is .Some(capture) { return queue_capture(c, move capture) } }
         .Err(e) => note(c, "screenshot not kept", trouble_name(e))
@@ -27,6 +30,10 @@ fn take_shot(c: Core, path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 
 fn shots_watched(c: Core) needs { angio.Shots, std.sys.Fs, std.sys.Clock } {
     while !c.is_closing() && !std.tasks.scope_cancelled() {
+        if !wants_shots(c) {
+            c.nap(SHOTS_WISH_MS)
+            continue
+        }
         let ended = try angio.Shots.watch { path => take_shot(c, path) }
         match ended {
             .Ok(_) => break

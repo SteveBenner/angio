@@ -1,0 +1,114 @@
+namespace angio.mac.window
+
+const APP_EVENTS: u32 = 0x61657674
+const REOPEN_EVENT: u32 = 0x72617070
+const DONE: i16 = 0
+const REOPENS_MAX: u64 = 8
+const WINDOWS_MAX: u64 = 64
+const VIEWS_MAX: u64 = 32
+
+pub shareable extern service Windows {
+    @target(os: "macos")
+    @objc_class("NSPanel")
+    fn panel_class() -> angio.mac.Obj
+    @target(os: "macos")
+    @objc_class("NSView")
+    fn view_class() -> angio.mac.Obj
+    @target(os: "macos")
+    @objc("windows")
+    fn all(app: angio.mac.Obj) -> angio.mac.Obj
+    @target(os: "macos")
+    @objc("contentView")
+    fn content(window: angio.mac.Obj) -> Option<angio.mac.Obj>
+    @target(os: "macos")
+    @objc("subviews")
+    fn parts(view: angio.mac.Obj) -> angio.mac.Obj
+    @target(os: "macos")
+    @objc("isKindOfClass:")
+    fn is_kind(obj: angio.mac.Obj, class: angio.mac.Obj) -> bool
+    @target(os: "macos")
+    @objc("isMemberOfClass:")
+    fn is_exactly(obj: angio.mac.Obj, class: angio.mac.Obj) -> bool
+    @target(os: "macos")
+    @objc("setHidden:")
+    fn set_hidden(view: angio.mac.Obj, on: bool)
+    @target(os: "macos")
+    @objc("setHasShadow:")
+    fn set_shadow(window: angio.mac.Obj, on: bool)
+    @target(os: "macos")
+    fn listen(class: u32, event: u32, handler: std.ffi.CFn<fn(u64, u64, u64) -> i16>, context: angio.mac.Obj, system: u8) -> i16 = "AEInstallEventHandler"
+    @target(os: "macos")
+    fn unlisten(class: u32, event: u32, handler: std.ffi.CFn<fn(u64, u64, u64) -> i16>, system: u8) -> i16 = "AERemoveEventHandler"
+    @target(os: "macos")
+    @c_symbol("angio_mac_reopen")
+    fn reopened() -> std.ffi.CFn<fn(u64, u64, u64) -> i16>
+}
+
+pub linear struct Reopens {
+    inbox: angio.mac.Obj
+}
+
+@target(os: "macos")
+@c_fn("angio_mac_reopen")
+pub fn app_reopened(_event: u64, _reply: u64, context: u64) -> i16 needs { angio.mac.Sys } {
+    if angio.mac.obj_of(context) is .Some(inbox) {
+        let pool = angio.mac.Sys.pool_push()
+        if angio.mac.Sys.count(inbox) < REOPENS_MAX {
+            angio.mac.Sys.push(inbox, angio.mac.Sys.null_value(angio.mac.Sys.null_class()))
+        }
+        angio.mac.Sys.pool_pop(pool)
+    }
+    DONE
+}
+
+pub fn hear_reopens() -> Option<Reopens> needs { angio.mac.Sys, Windows } {
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let inbox = angio.mac.Sys.retain(angio.mac.Sys.array_new(angio.mac.Sys.array_class()))
+    if Windows.listen(APP_EVENTS, REOPEN_EVENT, Windows.reopened(), inbox, 0u8) != DONE {
+        angio.mac.Sys.release(inbox)
+        return .None
+    }
+    .Some(Reopens { inbox })
+}
+
+pub fn Reopens.came(r: Reopens) -> bool needs { angio.mac.Sys } {
+    let some = angio.mac.Sys.count(r.inbox) > 0
+    if some { angio.mac.Sys.clear(r.inbox) }
+    some
+}
+
+pub fn Reopens.end(move r: Reopens) needs { angio.mac.Sys, Windows } {
+    let Reopens { inbox } = move r
+    let _ = Windows.unlisten(APP_EVENTS, REOPEN_EVENT, Windows.reopened(), 0u8)
+    angio.mac.Sys.release(inbox)
+}
+
+fn clear_one(window: angio.mac.Obj) -> bool needs { angio.mac.Sys, Windows } {
+    let .Some(content) = Windows.content(window) else { return false }
+    let parts = Windows.parts(content)
+    let plain = Windows.view_class()
+    let cleared = false
+    for i in 0..std.num.min(angio.mac.Sys.count(parts), VIEWS_MAX) {
+        let part = angio.mac.Sys.at(parts, i)
+        if Windows.is_exactly(part, plain) {
+            Windows.set_hidden(part, true)
+            cleared = true
+        }
+    }
+    if cleared { Windows.set_shadow(window, false) }
+    cleared
+}
+
+pub fn clear_panel() -> bool needs { angio.mac.Sys, Windows } {
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let windows = Windows.all(angio.mac.application())
+    let panel = Windows.panel_class()
+    let cleared = false
+    for i in 0..std.num.min(angio.mac.Sys.count(windows), WINDOWS_MAX) {
+        let window = angio.mac.Sys.at(windows, i)
+        if Windows.is_kind(window, panel) && clear_one(window) { cleared = true }
+    }
+    cleared
+}

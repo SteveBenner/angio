@@ -17,9 +17,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.5.0</string>
+    <string>0.6.0</string>
     <key>CFBundleVersion</key>
-    <string>0.5.0</string>
+    <string>0.6.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -29,7 +29,7 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSDesktopFolderUsageDescription</key>
-    <string>Angio reads files on the Desktop only when you copy them or choose a folder there.</string>
+    <string>Angio saves new screenshots from the Desktop into your history. You can turn that off in the settings.</string>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>Angio reads files in Documents only when you copy them or choose a folder there.</string>
     <key>NSDownloadsFolderUsageDescription</key>

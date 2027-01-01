@@ -4,8 +4,8 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 | | |
 |---|---|
-| Registry for | 0.5.0 |
-| Last audited | 2026-12-31 |
+| Registry for | 0.6.0 |
+| Last audited | 2027-01-01 |
 | Coverage | Complete |
 | Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Also installed on two real computers, where sync was checked |
 
@@ -13,10 +13,10 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 | Build | Deploy | Count | Share |
 |---|---|---:|---:|
-| ✅ Shipped | ⚫ No runtime path | 24 | 75% |
-| 🟡 Partial | ⚫ No runtime path | 5 | 16% |
+| ✅ Shipped | ⚫ No runtime path | 25 | 76% |
+| 🟡 Partial | ⚫ No runtime path | 5 | 15% |
 | ⚪ Planned | ⚫ No runtime path | 3 | 9% |
-| All | | 32 | 100% |
+| All | | 33 | 100% |
 
 ## 1. Capture
 
@@ -54,6 +54,9 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 ### 2.6 · Send to another device
 **✅ Shipped · ⚫ No runtime path · —** Pick a device in the Send to menu. The clip lands on its clipboard with a notice. A clip that arrives more than 10 minutes late goes into the history and leaves the clipboard alone.
+
+### 2.7 · Appearance
+**✅ Shipped · ⚫ No runtime path · —** Theme, size, opacity, corners, eight openings, every color, gradients, and own presets, with a live preview, undo, and a contrast check that offers a readable shade. Each device keeps its own. Everything was tried with the mouse, and colors, sliders, and openings also with the keyboard alone.
 
 ## 3. Agents
 
