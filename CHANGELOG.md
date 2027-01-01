@@ -2,6 +2,13 @@
 
 This project follows semantic versioning.
 
+## [0.5.0] - 2026-12-31
+
+### Added
+- A new picture in the screenshots folder becomes a clip by itself. Ubuntu copies its own screenshots, so those were saved before. This adds the pictures of tools that only write a file. The same picture never becomes two clips, and pictures that Syncthing brings from another computer are skipped.
+- **Save new screenshots** in Settings, General, turns this off. It is on by default.
+- The list shows a divider after every 128 clips, with the number of clips above it.
+
 ## [0.4.0] - 2026-12-31
 
 The app is now called Angio. In 0.2.0 and 0.3.0 it was called Shunt.

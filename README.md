@@ -12,21 +12,21 @@ Angio is written in [Blood](https://github.com/anomalyco/blood). It is young: re
 
 ## Platforms
 
-| System | State in 0.4.0 |
+| System | State in 0.5.0 |
 |---|---|
-| Ubuntu 26.04 with GNOME on Wayland | Used on one laptop, and checked in a separate desktop session without a screen |
+| Ubuntu 26.04 with GNOME on Wayland | Used on a laptop and a desktop computer, and checked in a separate desktop session without a screen |
 | macOS | Written and compiled, never run |
 | iPhone, Windows | Planned. See [ROADMAP.md](ROADMAP.md) |
 
-Sync was checked with several desktop sessions and a relay on one computer, never between two real computers. The browser extension was checked with stand-ins for the chat sites.
+Sync runs between two real computers with a relay behind HTTPS. A new clip took about one second each way, and clips added while the relay was stopped arrived within a minute of its return. The browser extension was checked with stand-ins for the chat sites.
 
 ## Install on Ubuntu
 
-Download `angio-0.4.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
+Download `angio-0.5.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
 
 ```sh
-tar xzf angio-0.4.0-linux-x86_64.tar.gz
-angio-0.4.0/packaging/linux/install.sh install angio-0.4.0/angio
+tar xzf angio-0.5.0-linux-x86_64.tar.gz
+angio-0.5.0/packaging/linux/install.sh install angio-0.5.0/angio
 ~/.local/bin/angio
 ```
 
@@ -49,6 +49,8 @@ angio-0.4.0/packaging/linux/install.sh install angio-0.4.0/angio
 | Escape | Close |
 
 Angio remembers the panel's place, size, and divider on this device.
+
+A new picture in `Pictures/Screenshots` becomes a clip by itself. Ubuntu's own screenshots are copied too and stay one clip. Turn this off with **Save new screenshots** in the settings.
 
 The settings hold the size limit, mirrors, devices, snippets, ignored apps, and the theme. Deleting everything or a date range takes a 3 second hold, and letting go early keeps every clip.
 

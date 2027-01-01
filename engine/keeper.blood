@@ -434,11 +434,12 @@ fn knocking(c: Core) needs { std.sys.Unix, std.sys.Net } {
     }
 }
 
-fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, angio.Board, angio.Hands, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, angio.Board, angio.Shots,angio.Hands, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     vault_start(c)
     note(c, "start", angio.VERSION)
     scope {
         let watch = fork { watch_lane(c) }
+        let shots = fork { shots_lane(c) }
         let adding = fork { adding_lane(c) }
         let judging = fork { judging_lane(c) }
         let images = fork { images_lane(c) }
@@ -460,6 +461,7 @@ fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, angio.Board, angio.
             std.os.exit(0u8)
         }
         std.tasks.Task.join_ok(move watch)
+        std.tasks.Task.join_ok(move shots)
         std.tasks.Task.join_ok(move adding)
         std.tasks.Task.join_ok(move judging)
         std.tasks.Task.join_ok(move images)
@@ -474,7 +476,7 @@ fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, angio.Board, angio.
     note(c, "stop", "")
 }
 
-pub fn run(move core: std.sync.Shared<Core>) needs { Sync, angio.Board, angio.Hands, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+pub fn run(move core: std.sync.Shared<Core>) needs { Sync, angio.Board, angio.Shots,angio.Hands, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     std.sync.Shared.with(core) { c => lanes(core, c) }
     drop_core(move core)
 }

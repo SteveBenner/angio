@@ -202,10 +202,10 @@ priv fn panel_reload(mut s: State) {
 }
 
 priv fn panel_floor(s: State) -> f32 {
-    if s.listing.chunk > 0u64 { s.listing.first.to_f32() * ROW_POINTS } else { 0.0 }
+    if s.listing.chunk > 0u64 { rows_tall(s.listing.first) } else { 0.0 }
 }
 
-pub fn panel_content(s: State) -> f32 { 12.0 + s.held_end().to_f32() * ROW_POINTS }
+pub fn panel_content(s: State) -> f32 { 12.0 + rows_tall(s.held_end()) }
 
 priv fn panel_clamp(mut s: State) {
     let most = std.f32.max(0.0, panel_content(s) - s.list_tall())
@@ -213,7 +213,7 @@ priv fn panel_clamp(mut s: State) {
 }
 
 priv fn panel_reveal(mut s: State) {
-    let top = s.chosen.to_f32() * ROW_POINTS
+    let top = row_top(s.chosen)
     let low = top + ROW_POINTS + 12.0
     if top < s.scroll { s.scroll = top }
     let tall = s.list_tall()
@@ -222,18 +222,16 @@ priv fn panel_reveal(mut s: State) {
 }
 
 pub fn State.first_shown(s: State) -> u64 {
-    let at = (std.f32.max(0.0, s.scroll - 6.0) / ROW_POINTS).to_u64()
-    std.num.max(at, s.listing.first)
+    std.num.max(row_under(s.scroll - 6.0), s.listing.first)
 }
 
 pub fn State.last_shown(s: State) -> u64 {
-    let at = (std.f32.max(0.0, s.scroll + s.list_tall() - 6.0) / ROW_POINTS).to_u64()
-    std.num.min(at + 1u64, s.held_end())
+    std.num.min(row_under(s.scroll + s.list_tall() - 6.0) + 1u64, s.held_end())
 }
 
 priv fn panel_more(mut s: State) {
     if !s.listing.answered || !(s.listing.waiting is .Nothing) { return }
-    let below = (std.f32.max(0.0, s.scroll + s.list_tall() - 6.0) / ROW_POINTS).to_u64()
+    let below = row_under(s.scroll + s.list_tall() - 6.0)
     if !s.listing.done && s.held_end() <= below + ASK_AHEAD {
         let next = s.listing.chunk + s.listing.sizes.len()
         if next < s.listing.cursors.len() {
@@ -242,7 +240,7 @@ priv fn panel_more(mut s: State) {
         }
         return
     }
-    let above = (std.f32.max(0.0, s.scroll) / ROW_POINTS).to_u64()
+    let above = row_under(s.scroll)
     if s.listing.chunk > 0u64 && above < s.listing.first + ASK_AHEAD {
         let cursor = s.listing.cursors[s.listing.chunk - 1u64].clone()
         panel_page(mut s, cursor, .Back)

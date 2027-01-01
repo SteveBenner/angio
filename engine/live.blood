@@ -327,7 +327,7 @@ fn leave_lanes(mail: Mail) needs { std.sys.Clock, std.os.Libc } {
     if still_there(mail) { std.os.exit(0u8) }
 }
 
-fn work(mail: Mail, core: std.sync.Shared<angio.engine.Core>) needs { ui.WindowHost, Front, angio.engine.Sync, angio.desk.Desk, angio.Board, angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+fn work(mail: Mail, core: std.sync.Shared<angio.engine.Core>) needs { ui.WindowHost, Front, angio.engine.Sync, angio.desk.Desk, angio.Board, angio.Shots, angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     scope {
         let engine = fork { angio.engine.run(core.share()) }
         let pulse = fork { pulse_lane(mail, core) }
@@ -361,7 +361,7 @@ fn work(mail: Mail, core: std.sync.Shared<angio.engine.Core>) needs { ui.WindowH
     }
 }
 
-pub fn live(move setup: angio.engine.Setup) needs { ui.WindowHost, Front, angio.engine.Sync, angio.Board, angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { angio.Trouble } {
+pub fn live(move setup: angio.engine.Setup) needs { ui.WindowHost, Front, angio.engine.Sync, angio.Board, angio.Shots,angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { angio.Trouble } {
     let mail = Mail.open()?
     let core = angio.engine.open_core(move setup)
     provide { angio.desk.Desk.Live(core.share()) } { work(mail, core) }

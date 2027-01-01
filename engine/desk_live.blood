@@ -405,6 +405,11 @@ fn wish_done(c: Core, w: angio.desk.Wish) -> angio.desk.Said needs { Sync, angio
                 for id in (c.shop.with { shop => unread_images(shop) }) { let _queued = c.images.send(id.clone()) }
             }
         }
+        .Shots { on } => {
+            let next = c.settings()
+            next.shots = on
+            keep_settings(c, next, false)?
+        }
         .ReaderAsked => {
             let next = c.settings()
             next.reader_asked = true

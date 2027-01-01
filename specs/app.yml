@@ -1,7 +1,7 @@
 schema: bstack.app/v1
 app: angio
 display_name: Angio
-version: 0.4.0
+version: 0.5.0
 repository_environment: public
 launcher: angio
 language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"
@@ -62,6 +62,9 @@ requirements:
     R-C3: "The same content again moves the existing clip to the top. Nothing is stored twice."
     R-C4: "The source app is recorded where the system tells it. A link is recorded when the browser offers one."
     R-C5: "Ignored apps and Pause stop capture. Pause lasts 15 minutes, 1 hour, or until resumed, and the tray icon shows it."
+    R-C7: "A new picture in the screenshots folder becomes a clip, also when nothing copied it. Save new screenshots in the settings is on by default. The user decided this on 2026-12-31. On Linux the folder is Screenshots in the pictures folder. On macOS it is the desktop, and only a file that the system marked as a screen capture counts."
+    R-C7a: "No doubles and no old pictures: the same picture from the clipboard and the folder stays one clip, a file that Syncthing brought in is skipped because its clip comes through the relay, and so is a file older than 60 seconds, a changed file, and a file that is not an image."
+    R-C7b: "On Linux Angio sleeps until the folder changes. On macOS it looks at the date of the desktop folder once a second."
     R-C6: "Angio never records what it put on the clipboard itself as a new clip."
   history:
     R-H1: "The store is ~/.angio, folder 0700, files 0600, all content and metadata encrypted."
@@ -79,6 +82,7 @@ requirements:
   search:
     R-S1: "Live fuzzy search over text, titles, source apps, links, file names, snippets, and text read from images."
     R-S2: "Pages of 60 load while scrolling, without end. A newer search replaces an older one at once."
+    R-S2a: "A thin divider follows every 128 clips and names how many clips are above it, in every filter and in search results. It is never selected, and the arrow keys pass over it."
     R-S3: "The newest part of the index stays in memory, at most 128 MiB. Older blocks are read when a search or the scroll position needs them."
     R-S4: "First results in under 30 ms for 100,000 clips, and under 1 second for a full search of 1,000,000."
   send:
@@ -147,8 +151,10 @@ native_use:
     - {what: "org.freedesktop.secrets, over D-Bus", why: "keeps the key in the login keyring"}
     - {what: "StatusNotifierItem, over D-Bus", why: "tray icon"}
     - {what: "tesseract", why: "text in images"}
+    - {what: "inotify", why: "wakes Angio when the screenshots folder changes. Blood has no folder watcher"}
   macos:
     - {what: "NSPasteboard, Keychain, Vision, NSOpenPanel, CGEvent", why: "clipboard, key, text in images, folder dialog, and pasting"}
+    - {what: "getxattr", why: "tells a screen capture from any other file on the desktop"}
   both:
     - {what: "curl", why: "HTTPS to the relay. Blood's own TLS is not audited"}
     - {what: "Monocypher 4.0.3", why: "XChaCha20-Poly1305, BLAKE2b, X25519, and Argon2id, audited by Cure53 in 2020. Blood's own cryptography is not audited"}

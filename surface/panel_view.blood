@@ -439,16 +439,31 @@ priv fn panel_row(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout, at: u64
     }
 }
 
+priv fn panel_divider(k: Kit, mut v: ui.View<PanelMsg>, p: Layout, count: u64, top: f32) {
+    let words = "$count clips"
+    let wide = k.width(mut v, words, .Meta)
+    let left = k.u(18.0)
+    let right = k.u(p.list - 18.0)
+    let middle = (left + right) / 2.0
+    k.placed(mut v, "divide$count", ui.Rect.new(0.0, top, k.u(p.list), k.u(DIVIDER_POINTS)), ui.Style {}, { mut v =>
+        let gap = wide / 2.0 + k.u(10.0)
+        k.fill(mut v, ui.Rect.new(left, k.u(12.0), std.f32.max(0.0, middle - gap - left), k.u(1.0)), k.hairline)
+        k.ink(mut v, words, .Meta, k.text_quiet, ui.Rect.new(middle - wide / 2.0, k.u(4.0), wide + k.u(2.0), k.u(16.0)))
+        k.fill(mut v, ui.Rect.new(middle + gap, k.u(12.0), std.f32.max(0.0, right - middle - gap), k.u(1.0)), k.hairline)
+    }) { mut v => v.describe_label(words) }
+}
+
 priv fn panel_list(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) {
     let area = ui.Rect.new(0.0, k.u(BODY_TOP), k.u(p.list), k.u(p.tall))
     k.placed(mut v, "list", area, ui.Style { clip_children: true }, { mut v =>
         let first = s.first_shown()
         let last = s.last_shown()
-        let above = std.f32.max(0.0, 0.0 - (6.0 + first.to_f32() * ROW_POINTS - s.scroll))
+        let above = std.f32.max(0.0, 0.0 - (6.0 + row_top(first) - s.scroll))
         k.cut(mut v, "rows", ui.Rect.new(0.0, 0.0, area.w, area.h), 0.0, k.u(above)) { mut v =>
             for at in first..last {
                 let .Some(index) = s.row_at(at) else { continue }
-                let top = 6.0 + at.to_f32() * ROW_POINTS - s.scroll
+                let top = 6.0 + row_top(at) - s.scroll
+                if ends_part(at) && at + 1u64 < s.held_end() { panel_divider(k, mut v, p, at + 1u64, k.u(top + ROW_POINTS + above)) }
                 if top + ROW_POINTS <= 0.0 || top >= p.tall { continue }
                 panel_row(k, s, mut v, p, at, index, k.u(top + above))
             }

@@ -5,9 +5,6 @@ Angio should carry any piece of context between devices, networks, services, and
 ## Next
 
 - A Mac: the code compiles and has never run there. It needs a signed app, and a run of capture, pasting, the shortcut, and text in images.
-- Sync between two real computers with a relay behind HTTPS.
-- New screenshots go into the history by themselves.
-- The list shows a divider after every 128 clips.
 
 ## iPhone
 

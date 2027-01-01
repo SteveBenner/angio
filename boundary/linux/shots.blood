@@ -1,0 +1,208 @@
+namespace angio.shots
+
+const CLOSE_ON_EXEC: i32 = 0x80000
+const WRITTEN: u32 = 0x8
+const MOVED_FROM: u32 = 0x40
+const MOVED_TO: u32 = 0x80
+const CREATED: u32 = 0x100
+const LOST_EVENTS: u32 = 0x4000
+const WATCH_ENDED: u32 = 0x8000
+const ONLY_FOLDERS: u32 = 0x0100_0000
+const IS_FOLDER: u32 = 0x4000_0000
+const INTERRUPTED: i32 = 4
+const ROOM: u64 = 16_384
+const HEAD: u64 = 16
+const FRESH_MAX: u64 = 64
+const SETTLE_NS: u64 = 500_000_000
+const SUBFOLDER: str = "Screenshots"
+
+pub shareable extern service Notify {
+    @target(os: "linux")
+    fn begin(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    @target(os: "linux")
+    fn add(fd: i32, path: std.ffi.CStr, mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
+    @target(os: "linux")
+    fn drop(fd: i32, watch: i32) -> i32 fails { std.os.Errno } = "inotify_rm_watch"
+    @target(os: "linux")
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read"
+    @target(os: "linux")
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+}
+
+pub struct Hub {
+    fd: i32 = -1
+    above: i32 = -1
+    folder: i32 = -1
+    over: bool = false
+}
+
+struct Heard {
+    watch: i32
+    mask: u32
+    cookie: u32
+    name: str
+}
+
+struct Seen {
+    fresh: Vec<str> = []
+    synced: Vec<u32> = []
+}
+
+pub fn hub() -> std.sync.Shared<std.sync.Mutex<Hub>> { std.sync.Shared.new_mutex(Hub {}) }
+
+pub fn release(move hub: std.sync.Shared<std.sync.Mutex<Hub>>) {
+    std.sync.Shared.release_mutex_with(move hub) { move _h => }
+}
+
+fn broken() -> angio.Trouble { angio.Trouble.Broken { why: "the screenshots folder cannot be watched" } }
+
+fn pictures(env: std.sys.EnvMap) -> str needs { std.sys.Fs } fails { angio.Trouble } {
+    let home = env.get("HOME") ?? ""
+    if !home.starts_with("/") { fail angio.Trouble.Missing { what: "the home folder" } }
+    let config = env.get("XDG_CONFIG_HOME") ?? ""
+    if !config.starts_with("/") { config = "$home/.config" }
+    let listed = (try angio.store.read_range("$config/user-dirs.dirs", 0, ROOM)).ok()
+    if listed is .Some(data) {
+        for line in std.text.from_utf8_lossy(data.view_of()).split("\n") {
+            let .Some(quoted) = (try line.trim().strip_prefix("XDG_PICTURES_DIR=")).ok() else { continue }
+            let value = quoted.trim().replace("\"", "")
+            if value.starts_with("/") { return value }
+            if (try value.strip_prefix("$$HOME/")).ok() is .Some(rest) { return "$home/$rest" }
+        }
+    }
+    "$home/Pictures"
+}
+
+fn heard(data: [u8]) -> Vec<Heard> {
+    let out: Vec<Heard> = []
+    let at: u64 = 0
+    while at + HEAD <= data.len() {
+        let long = angio.x11.get32(data, at + 12).to_u64()
+        let from = at + HEAD
+        if from + long > data.len() { break }
+        let end = from
+        while end < from + long && data[end] != 0u8 { end += 1 }
+        out.push(Heard {
+            watch: angio.x11.get32(data, at).to_i32()
+            mask: angio.x11.get32(data, at + 4)
+            cookie: angio.x11.get32(data, at + 8)
+            name: std.text.from_utf8_lossy(data[from..end])
+        })
+        at = from + long
+    }
+    out
+}
+
+fn came_by_sync(name: str) -> bool { name.starts_with(".syncthing.") || name.starts_with("~syncthing~") }
+
+fn has_content(path: str) -> bool needs { std.sys.Fs } { ((try angio.store.file_len(path)).ok() ?? 0) > 0 }
+
+fn finished(mut seen: Seen, e: Heard) -> bool {
+    if (e.mask & IS_FOLDER) != 0 || e.name.is_empty() { return false }
+    if (e.mask & MOVED_FROM) != 0 {
+        if came_by_sync(e.name) {
+            if seen.synced.len() >= FRESH_MAX { let _ = try seen.synced.remove(0) }
+            seen.synced.push(e.cookie)
+        }
+        return false
+    }
+    if (e.mask & MOVED_TO) != 0 { return !e.name.starts_with(".") && !seen.synced.contains(e.cookie) }
+    if e.name.starts_with(".") || came_by_sync(e.name) { return false }
+    if (e.mask & CREATED) != 0 {
+        if seen.fresh.len() >= FRESH_MAX { let _ = try seen.fresh.remove(0) }
+        seen.fresh.push(e.name.clone())
+        return false
+    }
+    (e.mask & WRITTEN) != 0 && seen.fresh.contains(e.name)
+}
+
+fn is_over(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> bool {
+    std.sync.Shared.with_mutex(hub) { mut h => h.over }
+}
+
+fn listen(fd: i32, path: str, mask: u32) -> i32 needs { Notify } fails { angio.Trouble } {
+    let added = provide { std.mem.Arena } {
+        let spelled = (try std.ffi.CStr.from_str(path)).ok()
+        if spelled is .Some(text) { (try Notify.add(fd, text, mask)).ok() ?? -1 } else { -1 }
+    }
+    if added < 0 { fail broken() }
+    added
+}
+
+fn watch_folder(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, fd: i32, folder: str) -> i32 needs { Notify } {
+    let added = (try listen(fd, folder, WRITTEN | MOVED_FROM | MOVED_TO | CREATED | ONLY_FOLDERS)).ok() ?? -1
+    std.sync.Shared.with_mutex(hub) { mut h => h.folder = added }
+    added
+}
+
+fn follow(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, fd: i32, above: str, take: (str) -> bool) needs { Notify, std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let folder = "$above/$SUBFOLDER"
+    let parent = listen(fd, above, CREATED | MOVED_TO | ONLY_FOLDERS)?
+    std.sync.Shared.with_mutex(hub) { mut h => h.above = parent }
+    let inner = watch_folder(hub, fd, folder)
+    let seen = Seen {}
+    let room = Vec.filled<u8>(ROOM, 0)
+    let poller = try { std.sys.Poll.open()? } catch { _ => fail broken() }
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let asked = try std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))
+    if asked is .Err(_) { fail broken() }
+    while !is_over(hub) {
+        let events: Vec<std.sys.PollEvent> = []
+        let waited = try std.sys.Poll.wait(mut poller, mut events, .None)
+        if waited is .Err(_) { fail broken() }
+        if events.is_empty() { continue }
+        let got = try { Notify.read(fd, mut room)? } catch { e => if e.code == INTERRUPTED { continue } else { fail broken() } }
+        if is_over(hub) { return }
+        for e in heard(room[0..got.to_u64()]) {
+            if (e.mask & LOST_EVENTS) != 0 { continue }
+            if e.watch == parent && e.name == SUBFOLDER && (e.mask & IS_FOLDER) != 0 {
+                inner = watch_folder(hub, fd, folder)
+                std.sys.Clock.sleep(std.time.nanos(SETTLE_NS))
+                for name in angio.store.names_in(folder)? {
+                    if !name.starts_with(".") && !came_by_sync(name) { if !take("$folder/$name") { return } }
+                }
+                continue
+            }
+            if e.watch != inner { continue }
+            if (e.mask & WATCH_ENDED) != 0 {
+                inner = -1
+                continue
+            }
+            if !finished(mut seen, e) { continue }
+            let path = "$folder/${e.name}"
+            if !has_content(path) { continue }
+            let rest: Vec<str> = []
+            for name in seen.fresh { if name != e.name { rest.push(name.clone()) } }
+            seen.fresh = rest
+            if !take(path) { return }
+        }
+    }
+}
+
+pub fn watch(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, env: std.sys.EnvMap, take: (str) -> bool) needs { Notify, std.sys.Fs, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let above = pictures(env)?
+    if !angio.store.exists(above) { fail angio.Trouble.Missing { what: "the pictures folder" } }
+    let fd = try { Notify.begin(CLOSE_ON_EXEC)? } catch { _ => fail broken() }
+    std.sync.Shared.with_mutex(hub) { mut h => h.fd = fd }
+    let ended: Result<(), angio.Trouble> = try follow(hub, fd, above, take)
+    std.sync.Shared.with_mutex(hub) { mut h =>
+        h.fd = -1
+        let _ = try Notify.close(fd)
+    }
+    if ended is .Err(e) { fail e.clone() }
+}
+
+pub fn leave(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) needs { Notify } {
+    std.sync.Shared.with_mutex(hub) { mut h =>
+        h.over = true
+        if h.fd >= 0 && h.above >= 0 { let _ = try Notify.drop(h.fd, h.above) }
+    }
+}
+
+pub layer angio.Shots.Inotify(move env: std.sys.EnvMap): angio.Shots needs { Notify, std.sys.Fs, std.sys.Poll, std.sys.Clock } {
+    let shared: std.sync.Shared<std.sync.Mutex<Hub>> = angio.shots.hub()
+    defer angio.shots.release(move shared)
+
+    fn watch(take: (str) -> bool) fails { angio.Trouble } { angio.shots.watch(shared, env, take)? }
+    fn leave() { angio.shots.leave(shared) }
+}

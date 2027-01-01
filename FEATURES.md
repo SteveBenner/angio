@@ -4,19 +4,19 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 | | |
 |---|---|
-| Registry for | 0.4.0 |
+| Registry for | 0.5.0 |
 | Last audited | 2026-12-31 |
 | Coverage | Complete |
-| Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Installed on no computer yet |
+| Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Also installed on two real computers, where sync was checked |
 
 **Build** says how far the code is: ✅ Shipped, 🟡 Partial, ⚪ Planned. **Deploy** says who can use it: ⚫ No runtime path means that it runs only in that separate session. **Blocker** names what it waits for: Access is a computer or a permission, Engineering is more work, Human is a decision, and a dash is nothing.
 
 | Build | Deploy | Count | Share |
 |---|---|---:|---:|
-| ✅ Shipped | ⚫ No runtime path | 23 | 74% |
+| ✅ Shipped | ⚫ No runtime path | 24 | 75% |
 | 🟡 Partial | ⚫ No runtime path | 5 | 16% |
-| ⚪ Planned | ⚫ No runtime path | 3 | 10% |
-| All | | 31 | 100% |
+| ⚪ Planned | ⚫ No runtime path | 3 | 9% |
+| All | | 32 | 100% |
 
 ## 1. Capture
 
@@ -32,10 +32,13 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 ### 1.4 · Text in images
 **✅ Shipped · ⚫ No runtime path · —** `tesseract` reads the text, so an image can be found by its words. Agents do not get an image before its text was read. When `tesseract` is missing, a dialog offers it once, shows the command, and installs it on Ubuntu after the system asks for the password. The flow was proven with a stand-in for the password window and the package manager.
 
+### 1.5 · Screenshots
+**✅ Shipped · ⚫ No runtime path · —** A new picture in the screenshots folder becomes a clip, also when nothing copied it. On by default, with a switch in the settings. A picture that was also copied stays one clip, and older or synced pictures are skipped. On macOS the code watches the desktop and was never run.
+
 ## 2. Find and send
 
 ### 2.1 · Panel and search
-**✅ Shipped · ⚫ No runtime path · —** One shortcut opens the panel over the app in use. Typing searches the whole history, and more rows load as the list is scrolled. The panel moves by its search bar and its free areas, resizes at both bottom corners, and has a divider that drags sideways. Place, size, and divider survive a restart.
+**✅ Shipped · ⚫ No runtime path · —** One shortcut opens the panel over the app in use. Typing searches the whole history, and more rows load as the list is scrolled. A thin divider after every 128 clips says how many are above it. The panel moves by its search bar and its free areas, resizes at both bottom corners, and has a divider that drags sideways. Place, size, and divider survive a restart.
 
 ### 2.2 · Paste into the app in use
 **✅ Shipped · ⚫ No runtime path · —** Enter puts the clip into the app you came from. Checked with a GTK text window, foot, and WezTerm. Terminals get Shift+Insert for text and Ctrl+V for images. Without the permission to press keys, Enter copies and the panel says so.
@@ -89,10 +92,10 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 ## 5. Several devices
 
 ### 5.1 · The relay
-**🟡 Partial · ⚫ No runtime path · Access** A small server that you host. It stores encrypted records and never has a key. It ran on one computer, and never behind a real HTTPS server.
+**🟡 Partial · ⚫ No runtime path · Access** A small server that you host. It stores encrypted records and never has a key. It runs on one of two real computers behind the HTTPS of Tailscale. No other HTTPS server was tried.
 
 ### 5.2 · Pairing and sync
-**✅ Shipped · ⚫ No runtime path · —** A code that works once adds a device, and its old clips come along. Changes merge without questions. Removing a device locks it out of later clips. Checked with two desktop sessions and a relay on one computer, never between two real computers.
+**✅ Shipped · ⚫ No runtime path · —** A code that works once adds a device, and its old clips come along. Changes merge without questions. Removing a device locks it out of later clips. Checked between two real computers: a new clip took about one second each way, and clips added while the relay was stopped arrived within a minute of its return. Removing a device was checked only with two desktop sessions on one computer.
 
 ## 6. System
 

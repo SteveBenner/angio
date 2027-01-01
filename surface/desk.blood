@@ -98,6 +98,7 @@ pub enum Wish {
     Shape { shape: angio.PanelShape }
     StartAtLogin { on: bool }
     ReadImages { on: bool }
+    Shots { on: bool }
     ReaderAsked
     LookForReader
     InstallReader

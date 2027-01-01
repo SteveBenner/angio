@@ -1,0 +1,20 @@
+namespace angio.window
+
+pub const ROWS_TOGETHER: u64 = 128
+pub const DIVIDER_POINTS: f32 = 24.0
+const PART_POINTS: f32 = ROWS_TOGETHER.to_f32() * ROW_POINTS + DIVIDER_POINTS
+
+pub fn row_top(at: u64) -> f32 { at.to_f32() * ROW_POINTS + (at / ROWS_TOGETHER).to_f32() * DIVIDER_POINTS }
+
+pub fn rows_tall(count: u64) -> f32 {
+    if count == 0u64 { return 0.0 }
+    row_top(count - 1u64) + ROW_POINTS
+}
+
+pub fn row_under(y: f32) -> u64 {
+    let part = (std.f32.max(0.0, y) / PART_POINTS).to_u64()
+    let inside = std.f32.max(0.0, y - part.to_f32() * PART_POINTS)
+    part * ROWS_TOGETHER + std.num.min((inside / ROW_POINTS).to_u64(), ROWS_TOGETHER - 1u64)
+}
+
+pub fn ends_part(at: u64) -> bool { (at + 1u64) % ROWS_TOGETHER == 0u64 }

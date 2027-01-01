@@ -8,6 +8,7 @@ pub fn general_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
         out.push(.Login)
         out.push(if facts.can_read_images { SettingsAct.ReadImages } else { SettingsAct.ReaderSetup })
         out.push(.DeviceName)
+        out.push(.Shots)
         if facts.paused_until_ms is .Some(_) {
             out.push(.Resume)
         } else {
@@ -97,6 +98,9 @@ pub fn draw_general(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
     ctl_focus(s, k, mut v, .DeviceName, 432.0, y + 12.0, 240.0, 28.0, 6.0)
     ctl_field(s, k, mut v, .DeviceName, s.name_field, "This computer", 432.0, y + 12.0, 240.0)
     y = ctl_group(k, mut v, next, "Capture")
+    next = ctl_row(k, mut v, y, "Save new screenshots", "A new picture in the screenshots folder becomes a clip, also when nothing copied it.", 560.0)
+    ctl_switch(s, k, mut v, .Shots, "Save new screenshots", set.shots, 636.0, y + 16.0, false, k.canvas)
+    y = next
     if facts.paused_until_ms is .Some(until) {
         let words = if until == std.i64.MAX { "Paused until you resume." } else { "Paused until ${calendar_clock(until, s.zone_s)}." }
         let _ = ctl_row(k, mut v, y, words, "Nothing you copy is saved.", 420.0)

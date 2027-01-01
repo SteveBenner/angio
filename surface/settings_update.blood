@@ -415,6 +415,10 @@ priv fn settings_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds
             let on = if s.facts is .Some(facts) { !facts.settings.read_images } else { false }
             let _ = settings_send(mut s, .ReadImages { on: on })
         }
+        .Shots => {
+            let on = if s.facts is .Some(facts) { !facts.settings.shots } else { false }
+            let _ = settings_send(mut s, .Shots { on: on })
+        }
         .Pause15 => {
             let _ = settings_send(mut s, .Pause { minutes: .Some(15u32) })
         }

@@ -1,6 +1,6 @@
 Package {
     name: "angio"
-    version: "0.4.0"
+    version: "0.5.0"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -13,6 +13,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "crypto_*",
+            "close", "getxattr", "inotify_add_watch", "inotify_init1", "inotify_rm_watch", "read",
             "AXIsProcessTrusted", "AXIsProcessTrustedWithOptions", "CFRelease", "CFRunLoopAddTimer", "CFRunLoopGetMain", "CFRunLoopTimerInvalidate", "CFRunLoopWakeUp",
             "CGEventCreateKeyboardEvent", "CGEventPost", "CGEventSetFlags", "CGEventSourceCreate",
             "GetApplicationEventTarget", "InstallEventHandler", "RegisterEventHotKey", "RemoveEventHandler", "UnregisterEventHotKey",

@@ -1,6 +1,6 @@
 namespace angio
 
-pub const VERSION: str = "0.4.0"
+pub const VERSION: str = "0.5.0"
 pub const CONTRACT: u32 = 1
 pub const CLIP_MAX_BYTES: u64 = 67_108_864
 pub const INLINE_MAX_BYTES: u64 = 4_096
@@ -224,6 +224,7 @@ pub struct Settings {
     panel: PanelShape = PanelShape {}
     start_at_login: bool = false
     read_images: bool = true
+    shots: bool = true
     reader_asked: bool = false
     relay: str = ""
     device_name: str = ""
@@ -256,6 +257,11 @@ pub shareable service Board {
     fn watch(take: (move Capture) -> bool) fails { Trouble }
     fn read_now() -> Capture fails { Trouble }
     fn put(move payloads: Vec<Payload>) fails { Trouble }
+    fn leave()
+}
+
+pub shareable service Shots {
+    fn watch(take: (str) -> bool) fails { Trouble }
     fn leave()
 }
 

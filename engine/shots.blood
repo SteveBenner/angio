@@ -1,0 +1,48 @@
+namespace angio.engine
+
+const SHOT_NEW_MS: i64 = 60_000
+const SHOTS_RETRY_MS: i64 = 600_000
+
+fn shot_at(path: str) -> Option<angio.Capture> needs { std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
+    let found = try { std.sys.Fs.stat(path)? } catch { e => fail angio.store.io_trouble(e) }
+    if !(found.kind is .File) || now_ms() - found.modified.ns / 1_000_000 > SHOT_NEW_MS { return .None }
+    if found.len > angio.CLIP_MAX_BYTES {
+        return .Some(angio.Capture { payloads: [], app: "", link: "", secret_hint: false, too_large: .Some(found.len) })
+    }
+    let data = angio.store.read_range(path, 0, found.len)?.into_vec()
+    let mime = mime_of(data)
+    if !mime.starts_with("image/") { return .None }
+    .Some(angio.Capture { payloads: [angio.Payload { mime, data }], app: "", link: "", secret_hint: false })
+}
+
+fn take_shot(c: Core, path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if c.is_closing() { return false }
+    if !(c.state.with { s => s.settings.shots && !s.first_start }) { return true }
+    match try shot_at(path) {
+        .Ok(found) => { if move found is .Some(capture) { return queue_capture(c, move capture) } }
+        .Err(e) => note(c, "screenshot not kept", trouble_name(e))
+    }
+    true
+}
+
+fn shots_watched(c: Core) needs { angio.Shots, std.sys.Fs, std.sys.Clock } {
+    while !c.is_closing() && !std.tasks.scope_cancelled() {
+        let ended = try angio.Shots.watch { path => take_shot(c, path) }
+        match ended {
+            .Ok(_) => break
+            .Err(e) => {
+                note(c, "screenshots not watched", trouble_name(e))
+                c.nap(SHOTS_RETRY_MS)
+            }
+        }
+    }
+}
+
+pub fn shots_lane(c: Core) needs { angio.Shots, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let watch = fork { shots_watched(c) }
+        c.over.wait()
+        std.tasks.Task.cancel(move watch)
+        angio.Shots.leave()
+    }
+}

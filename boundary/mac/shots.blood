@@ -1,0 +1,59 @@
+namespace angio.mac.shots
+
+const LOOK_NS: u64 = 1_000_000_000
+const MARK_BYTES: u64 = 64
+
+pub shareable extern service Marks {
+    @target(os: "macos")
+    fn read(path: std.ffi.CStr, name: std.ffi.CStr, mut value: [u8], position: u32, options: i32) -> i64 fails { std.os.Errno } = "getxattr"
+}
+
+pub fn over() -> std.sync.Shared<std.sync.Mutex<bool>> { std.sync.Shared.new_mutex(false) }
+
+pub fn release(move over: std.sync.Shared<std.sync.Mutex<bool>>) {
+    std.sync.Shared.release_mutex_with(move over) { move _o => }
+}
+
+fn is_screenshot(path: str) -> bool needs { Marks } {
+    let room = Vec.filled<u8>(MARK_BYTES, 0)
+    let long = provide { std.mem.Arena } {
+        let spelled = (try std.ffi.CStr.from_str(path)).ok()
+        if spelled is .Some(text) { (try Marks.read(text, c"com.apple.metadata:kMDItemIsScreenCapture", mut room, 0u32, 0)).ok() ?? -1 } else { -1 }
+    }
+    long > 0
+}
+
+fn changed_ns(folder: str) -> i64 needs { std.sys.Fs } {
+    let stat = (try std.sys.Fs.stat(folder)).ok()
+    if stat is .Some(found) { found.modified.ns } else { 0 }
+}
+
+pub fn watch(over: view std.sync.Shared<std.sync.Mutex<bool>>, env: std.sys.EnvMap, take: (str) -> bool) needs { Marks, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
+    let home = env.get("HOME") ?? ""
+    if !home.starts_with("/") { fail angio.Trouble.Missing { what: "the home folder" } }
+    let folder = "$home/Desktop"
+    let known: Set<str> = Set.new()
+    let looked = changed_ns(folder)
+    for name in angio.store.names_in(folder)? { let _ = known.insert(name.clone()) }
+    while !(std.sync.Shared.with_mutex(over) { mut o => o }) {
+        std.sys.Clock.sleep(std.time.nanos(LOOK_NS))
+        let now = changed_ns(folder)
+        if now == looked { continue }
+        looked = now
+        let there: Set<str> = Set.new()
+        for name in angio.store.names_in(folder)? {
+            let _ = there.insert(name.clone())
+            if known.contains(name) || name.starts_with(".") || !is_screenshot("$folder/$name") { continue }
+            if !take("$folder/$name") { return }
+        }
+        known = there
+    }
+}
+
+pub layer angio.Shots.Mac(move env: std.sys.EnvMap): angio.Shots needs { Marks, std.sys.Fs, std.sys.Clock } {
+    let shared: std.sync.Shared<std.sync.Mutex<bool>> = angio.mac.shots.over()
+    defer angio.mac.shots.release(move shared)
+
+    fn watch(take: (str) -> bool) fails { angio.Trouble } { angio.mac.shots.watch(shared, env, take)? }
+    fn leave() { std.sync.Shared.with_mutex(shared) { mut o => o = true } }
+}
