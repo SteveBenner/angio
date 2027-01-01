@@ -79,6 +79,7 @@ linear struct Watch {
 struct Wanted {
     atom: u32
     mime: str
+    spare: Vec<u32> = []
 }
 
 enum Taken {
@@ -226,6 +227,7 @@ fn choose(mut out: Vec<Wanted>, offered: [u32], names: [str], choices: [str], mi
 fn plan(offered: [u32], names: [str]) -> Vec<Wanted> {
     let out: Vec<Wanted> = []
     let text = choose(mut out, offered, names, [TEXT_MIME.clone(), UTF8_NAME.clone()], TEXT_MIME)
+    if text && index_of(names, UTF8_NAME) is .Some(i) { if out[0].atom != offered[i] { out[0].spare.push(offered[i]) } }
     let _ = choose(mut out, offered, names, ["text/html"], "")
     let _ = choose(mut out, offered, names, ["text/rtf"], "")
     let image = choose(mut out, offered, names, ["image/png", "image/jpeg", "image/webp", "image/tiff", "image/bmp"], "")
@@ -363,6 +365,11 @@ fn read_content(mut c: angio.x11.Conn, atoms: Atoms, window: u32, mut slot: u64,
         if newer_owner(mut c, fixes, own)? { return .Superseded }
         slot = (slot + 1) % SLOTS
         let got = try fetch(mut c, atoms, window, want.atom, atoms.data[slot], angio.CLIP_MAX_BYTES - total, until)
+        for other in want.spare {
+            if !(got is .Ok(.None)) { break }
+            slot = (slot + 1) % SLOTS
+            got = try fetch(mut c, atoms, window, other, atoms.data[slot], angio.CLIP_MAX_BYTES - total, until)
+        }
         match move got {
             .Ok(.Some(data)) => {
                 total += data.len()

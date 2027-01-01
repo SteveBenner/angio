@@ -628,13 +628,13 @@ pub fn draw_panel(s: State, mut v: ui.View<PanelMsg>) {
     bar.across = shift
     bar.alpha = pose.field_alpha
     bar.scale = pose.scale
-    let field = ui.Rect.new(p.x + shift, std.f32.max(0.0, p.y + k.u(pose.field_dy)), grown, k.u(FIELD_TALL))
+    let field = ui.Rect.new(p.x + shift + k.u(pose.field_dx), std.f32.max(0.0, p.y + k.u(pose.field_dy)), grown, k.u(FIELD_TALL))
     k.surface(mut v, "field", field, bar, { mut v =>
         k.cut(mut v, "span", ui.Rect.new(0.0, 0.0, grown, k.u(FIELD_TALL)), shift, 0.0) { mut v => panel_field(k, s, mut v) }
     }) { mut v => hold_listen(mut v, s, .Place) }
     let whole = ui.Rect.new(p.x, p.y + below, across, tall)
     let open = pose.panel_grown >= 1.0
-    let at = ui.Rect.new(p.x, whole.y + k.u(pose.panel_dy), across, if open { tall } else { std.f32.min(tall, k.u(56.0) + (tall - k.u(56.0)) * pose.panel_grown) })
+    let at = ui.Rect.new(p.x + k.u(pose.panel_dx), whole.y + k.u(pose.panel_dy), across, if open { tall } else { std.f32.min(tall, k.u(56.0) + (tall - k.u(56.0)) * pose.panel_grown) })
     let sheet = Sheet.of(k, s.worn, image, across, below + tall)
     sheet.shift = below
     sheet.alpha = pose.panel_alpha

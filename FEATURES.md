@@ -4,7 +4,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 | | |
 |---|---|
-| Registry for | 0.7.0 |
+| Registry for | 0.8.0 |
 | Last audited | 2027-01-01 |
 | Coverage | Complete |
 | Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Also installed on two real computers, where sync was checked |
@@ -21,7 +21,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 ## 1. Capture
 
 ### 1.1 · Everything you copy
-**✅ Shipped · ⚫ No runtime path · —** Every new clipboard content becomes a clip with the formats that the source offers. Text, links, colors, and PNG images were copied and recognized in the separate session. A source that hangs does not stop the next copy.
+**✅ Shipped · ⚫ No runtime path · —** Every new clipboard content becomes a clip with the formats that the source offers. Text, links, colors, and PNG images were copied and recognized in the separate session. A source that hangs does not stop the next copy. Copies from password managers are saved and hidden from agents, checked with a stand-in that copies the way 1Password does.
 
 ### 1.2 · Nothing twice, and a size limit
 **✅ Shipped · ⚫ No runtime path · —** The same content again moves the clip to the top. A clip holds at most 64 MiB, and Angio says when a larger one was not saved.
@@ -56,7 +56,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 **✅ Shipped · ⚫ No runtime path · —** Pick a device in the Send to menu. The clip lands on its clipboard with a notice. A clip that arrives more than 10 minutes late goes into the history and leaves the clipboard alone.
 
 ### 2.7 · Appearance
-**✅ Shipped · ⚫ No runtime path · —** Theme, size, opacity, corners, eight openings, every color, gradients, and own presets, with a live preview, undo, and a contrast check that offers a readable shade. Each device keeps its own. Everything was tried with the mouse, and colors, sliders, and openings also with the keyboard alone.
+**✅ Shipped · ⚫ No runtime path · —** Theme, size, opacity, corners, twelve openings, every color, gradients, and own presets, with a live preview, undo, and a contrast check that offers a readable shade. Each device keeps its own. Everything was tried with the mouse, and colors, sliders, and openings also with the keyboard alone.
 
 ## 3. Agents
 

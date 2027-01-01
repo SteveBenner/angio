@@ -41,6 +41,7 @@ pub struct Face {
     pub name_asked: bool = false
     pub keys_sent: str = ""
     pub shown_at: u64 = 0
+    pub drawn: bool = false
     pub keyboard_at: u64 = 0
     pub keys_custom: bool = false
     pub ear: bool = false

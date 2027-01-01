@@ -280,7 +280,7 @@ pub fn look_arrow(mut s: SettingsState, dx: i64, dy: i64, big: bool, mut cmds: u
             look_keep(mut s)
         }
         .Tile { ix } => {
-            let next = look_bounded(ix, dx + dy * 4, 8)
+            let next = look_bounded(ix, dx + dy * 4, APPEARANCE_OPENING_COUNT)
             look_focus_on(mut s, .Tile { ix: next }, mut cmds)
             look_press(mut s, .Tile { ix: next }, mut cmds)
         }

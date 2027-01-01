@@ -35,6 +35,7 @@ fn show(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<W
     f.keyboard_tries = KEYBOARD_TRIES
     f.keyboard_at = 0
     f.shown_at = f.panel.now_ns
+    f.drawn = false
     let _ = r.send(mut f, .Panel, .Panel { msg: .Opened }, { mut s, move msg, mut cmds => face_update(mut s, move msg, mut cmds) })
 }
 
@@ -270,6 +271,10 @@ fn send_errands(mail: Mail, mut f: Face) {
 
 fn carry(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Net, std.sys.Clock } {
     f.clock()
+    if f.shown && !f.drawn {
+        f.drawn = true
+        f.panel.opened_at = f.panel.now_ns
+    }
     dress_up(mut f)
     if f.mail_due {
         f.mail_due = false

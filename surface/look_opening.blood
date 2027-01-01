@@ -4,26 +4,26 @@ namespace angio.window
 pub struct PanelPose {
     scale: f32 = 1.0
     field_alpha: f32 = 1.0
+    field_dx: f32 = 0.0
     field_dy: f32 = 0.0
     field_grown: f32 = 1.0
     panel_alpha: f32 = 1.0
+    panel_dx: f32 = 0.0
     panel_dy: f32 = 0.0
     panel_grown: f32 = 1.0
 }
 
 priv fn panel_ns(ms: u64) -> u64 { ms * 1_000_000 }
 
-priv fn panel_curve() -> motion.Ease { motion.Ease.Bezier { x1: 0.22, y1: 1.0, x2: 0.36, y2: 1.0 } }
-
 priv fn panel_opening_ms(opening: angio.Opening, reduced: bool) -> u64 {
-    if reduced && !(opening is .None) { return 110u64 }
+    if reduced && !(opening is .None) { return 180u64 }
     match opening {
         .None => 0u64,
-        .Fade => 110u64,
-        .Rise => 220u64,
-        .Focus => 190u64,
-        .Unfold | .Settle | .Spring => 340u64,
-        .Sweep => 300u64,
+        .Fade => 180u64,
+        .Focus => 260u64,
+        .Rise | .Settle | .Glide => 320u64,
+        .Unfold | .Sweep | .Spring | .Meet => 400u64,
+        .Bounce | .Pour => 520u64,
     }
 }
 
@@ -31,30 +31,61 @@ priv fn opening_span(age: u64, from: u64, length: u64, ease: motion.Ease) -> f32
     motion.curve_window(age, panel_ns(from), panel_ns(length), ease)
 }
 
+priv fn opening_fall(part: f32) -> f32 {
+    if part < 0.5 { return 1.0 - 4.0 * part * part }
+    if part < 0.8 {
+        let at = (part - 0.65) / 0.15
+        return 0.16 * (1.0 - at * at)
+    }
+    let at = (part - 0.9) / 0.1
+    0.04 * (1.0 - at * at)
+}
+
 priv fn opening_entered(opening: angio.Opening, age: u64) -> PanelPose {
-    let curve = panel_curve()
-    let alpha = opening_span(age, 0u64, 110u64, curve)
+    let curve = motion.Ease.CubicOut
+    let alpha = opening_span(age, 0u64, 120u64, motion.Ease.Linear)
     match opening {
         .None => PanelPose {},
-        .Fade => PanelPose { field_alpha: alpha, panel_alpha: alpha },
+        .Fade => {
+            let slow = opening_span(age, 0u64, 180u64, motion.Ease.Linear)
+            PanelPose { field_alpha: slow, panel_alpha: slow }
+        },
         .Rise => PanelPose {
             field_alpha: alpha,
-            field_dy: 8.0 * (1.0 - opening_span(age, 0u64, 190u64, curve)),
-            panel_alpha: opening_span(age, 30u64, 110u64, curve),
-            panel_dy: 12.0 * (1.0 - opening_span(age, 30u64, 190u64, curve)),
+            field_dy: 48.0 * (1.0 - opening_span(age, 0u64, 260u64, curve)),
+            panel_alpha: opening_span(age, 60u64, 120u64, motion.Ease.Linear),
+            panel_dy: 72.0 * (1.0 - opening_span(age, 60u64, 260u64, curve)),
         },
-        .Focus => PanelPose { scale: 1.03 - 0.03 * opening_span(age, 0u64, 190u64, curve), field_alpha: alpha, panel_alpha: alpha },
-        .Unfold => PanelPose { field_alpha: alpha, panel_alpha: opening_span(age, 60u64, 110u64, curve), panel_grown: opening_span(age, 60u64, 280u64, curve) },
+        .Focus => PanelPose { scale: 1.14 - 0.14 * opening_span(age, 0u64, 260u64, curve), field_alpha: alpha, panel_alpha: alpha },
+        .Unfold => PanelPose { field_alpha: alpha, panel_alpha: opening_span(age, 80u64, 80u64, motion.Ease.Linear), panel_grown: opening_span(age, 80u64, 320u64, curve) },
         .Settle => {
-            let drop = -16.0 * (1.0 - opening_span(age, 0u64, 340u64, curve))
+            let drop = -72.0 * (1.0 - opening_span(age, 0u64, 320u64, curve))
             PanelPose { field_alpha: alpha, field_dy: drop, panel_alpha: alpha, panel_dy: drop }
         },
         .Sweep => PanelPose {
-            field_alpha: opening_span(age, 0u64, 60u64, curve),
-            field_grown: opening_span(age, 0u64, 240u64, curve),
-            panel_alpha: opening_span(age, 190u64, 110u64, curve),
+            field_alpha: opening_span(age, 0u64, 60u64, motion.Ease.Linear),
+            field_grown: opening_span(age, 0u64, 280u64, curve),
+            panel_alpha: opening_span(age, 240u64, 160u64, motion.Ease.Linear),
         },
-        .Spring => PanelPose { scale: 0.94 + 0.06 * opening_span(age, 0u64, 340u64, motion.Ease.BackOut), field_alpha: alpha, panel_alpha: alpha },
+        .Spring => PanelPose { scale: 0.78 + 0.22 * opening_span(age, 0u64, 400u64, motion.Ease.BackOut), field_alpha: alpha, panel_alpha: alpha },
+        .Glide => {
+            let slide = -160.0 * (1.0 - opening_span(age, 0u64, 320u64, curve))
+            PanelPose { field_alpha: alpha, field_dx: slide, panel_alpha: alpha, panel_dx: slide }
+        },
+        .Meet => {
+            let apart = 220.0 * (1.0 - opening_span(age, 0u64, 400u64, curve))
+            PanelPose { field_alpha: alpha, field_dx: 0.0 - apart, panel_alpha: alpha, panel_dx: apart }
+        },
+        .Bounce => {
+            let drop = -140.0 * opening_fall(opening_span(age, 0u64, 520u64, motion.Ease.Linear))
+            PanelPose { field_alpha: alpha, field_dy: drop, panel_alpha: alpha, panel_dy: drop }
+        },
+        .Pour => PanelPose {
+            field_alpha: opening_span(age, 0u64, 60u64, motion.Ease.Linear),
+            field_grown: opening_span(age, 0u64, 220u64, curve),
+            panel_alpha: opening_span(age, 180u64, 60u64, motion.Ease.Linear),
+            panel_grown: opening_span(age, 180u64, 340u64, curve),
+        },
     }
 }
 

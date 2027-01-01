@@ -1,6 +1,7 @@
 namespace angio.x11.panel
 
 const CLASS: str = "angio"
+const ATOM_ATOM: u32 = 4
 const CARDINAL_ATOM: u32 = 6
 const ROOT_EVENTS: u32 = 0x180000
 const CHILDREN_MAX: u64 = 4_096
@@ -72,6 +73,10 @@ fn dress_window(mut c: angio.x11.Conn, window: u32, bare: bool) needs { std.sys.
         angio.x11.put32(mut hints, 2)
         for _ in 0..4 { angio.x11.put32(mut hints, 0) }
         c.change_property(window, 0, motif, motif, 32, hints.view_of())?
+        let sort = c.atom("_NET_WM_WINDOW_TYPE")?
+        let utility: Vec<u8> = []
+        angio.x11.put32(mut utility, c.atom("_NET_WM_WINDOW_TYPE_UTILITY")?)
+        c.change_property(window, 0, sort, ATOM_ATOM, 32, utility.view_of())?
         let user_time = c.atom("_NET_WM_USER_TIME")?
         let quiet: Vec<u8> = []
         angio.x11.put32(mut quiet, 0)

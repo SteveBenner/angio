@@ -2,7 +2,8 @@ namespace angio.window
 
 pub const APPEARANCE_PINNED: f32 = 304.0
 
-priv const APPEARANCE_OPENINGS: [str; 8] = ["None", "Fade", "Rise", "Focus", "Unfold", "Settle", "Sweep", "Spring"]
+pub const APPEARANCE_OPENING_COUNT: u64 = 12
+priv const APPEARANCE_OPENINGS: [str; 12] = ["None", "Fade", "Rise", "Focus", "Unfold", "Settle", "Sweep", "Spring", "Glide", "Meet", "Bounce", "Pour"]
 priv const APPEARANCE_ROLE_NAMES: [str; 9] = ["Panel", "Text", "Raised", "Quiet text", "Border", "Accent", "Selected row", "Caret", "Second color"]
 priv const APPEARANCE_ROLE_HELP: [str; 9] = [
     "The search bar and the clips.",
@@ -207,7 +208,7 @@ pub fn appearance_contrast(s: SettingsState) -> AppearanceContrast {
 
 pub fn appearance_layout(s: SettingsState) -> AppearanceLayout {
     let opening: f32 = 260.0
-    let colors: f32 = opening + (if s.reduced { 176.0 } else { 156.0 })
+    let colors: f32 = opening + (if s.reduced { 220.0 } else { 200.0 })
     let gradient = colors + 232.0
     let presets = gradient + (if appearance_paint(s).gradient { EDITOR_TALL } else { 104.0 })
     let count = s.look.presets.len()
@@ -233,7 +234,7 @@ pub fn appearance_stops(s: SettingsState) -> Vec<SettingsAct> {
     out.push(SettingsAct.Slide { which: .Size })
     out.push(SettingsAct.Slide { which: .Opacity })
     out.push(SettingsAct.Slide { which: .Radius })
-    for ix in 0..8u64 { out.push(SettingsAct.Tile { ix }) }
+    for ix in 0..APPEARANCE_OPENING_COUNT { out.push(SettingsAct.Tile { ix }) }
     out.push(SettingsAct.Segment { which: .EditTheme, ix: 0 })
     let paint = appearance_paint(s)
     for role in 0..8u64 {
@@ -388,12 +389,16 @@ priv fn appearance_opening_words(ix: u64) -> str {
     match ix {
         0 => "Opens at once.",
         1 => "Fades in.",
-        2 => "Moves up a little and fades in.",
+        2 => "Moves up and fades in.",
         3 => "Shrinks into place, like a lens that finds its focus.",
         4 => "The search bar appears, and the clips roll down.",
         5 => "Comes down from above and comes to rest.",
         6 => "The search bar opens from the middle to both sides.",
-        _ => "Grows a little too far and springs back.",
+        7 => "Grows a little too far and springs back.",
+        8 => "Slides in from the left.",
+        9 => "The search bar comes from the left, the clips from the right.",
+        10 => "Falls from above and bounces twice.",
+        _ => "A drop widens into the search bar, and the clips pour out of it.",
     }
 }
 
@@ -406,7 +411,11 @@ pub fn appearance_opening_of(ix: u64) -> angio.Opening {
         4 => .Unfold,
         5 => .Settle,
         6 => .Sweep,
-        _ => .Spring,
+        7 => .Spring,
+        8 => .Glide,
+        9 => .Meet,
+        10 => .Bounce,
+        _ => .Pour,
     }
 }
 
@@ -414,13 +423,13 @@ priv fn appearance_opening_group(s: SettingsState, k: Kit, mut v: ui.View<Settin
     let y = look_group(k, mut v, top, "Opening")
     let current = s.look.opening
     let chosen: u64 = 0
-    for ix in 0..8u64 {
+    for ix in 0..APPEARANCE_OPENING_COUNT {
         let on = appearance_opening_of(ix) == current
         if on { chosen = ix }
         ctl_tile(s, k, mut v, SettingsAct.Tile { ix }, APPEARANCE_OPENINGS[ix], on, (ix % 4).to_f32() * 170.0, y + (ix / 4).to_f32() * 44.0, 162.0)
     }
-    ctl_text(k, mut v, appearance_opening_words(chosen), .Meta, k.text_quiet, 0.0, y + 88.0, 672.0, .Left)
-    if s.reduced { ctl_text(k, mut v, "Your system asks for less motion, so Angio only fades.", .Meta, k.text_quiet, 0.0, y + 108.0, 672.0, .Left) }
+    ctl_text(k, mut v, appearance_opening_words(chosen), .Meta, k.text_quiet, 0.0, y + 132.0, 672.0, .Left)
+    if s.reduced { ctl_text(k, mut v, "Your system asks for less motion, so Angio only fades.", .Meta, k.text_quiet, 0.0, y + 152.0, 672.0, .Left) }
 }
 
 priv fn appearance_color_cell_draw(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, r: Roles, paint: angio.Paint, role: u64, x: f32, y: f32) {

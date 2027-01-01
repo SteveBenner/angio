@@ -2,6 +2,19 @@
 
 This project follows semantic versioning.
 
+## [0.8.0] - 2027-01-01
+
+### Added
+- Four more ways to open the panel: Glide, Meet, Bounce, and Pour.
+
+### Changed
+- The other openings move further and take a little longer, so each one looks different.
+
+### Fixed
+- GNOME no longer says "Angio is ready" when the panel opens.
+- Openings are visible. GNOME played its own effect over them, and part of each one ran before the panel was on the screen.
+- Text copied from 1Password reaches the history on Linux, and passwords stay hidden from agents. This was checked with a stand-in that copies the same way. Other apps that list a text format and then refuse it work too.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

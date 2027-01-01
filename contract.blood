@@ -1,6 +1,6 @@
 namespace angio
 
-pub const VERSION: str = "0.7.0"
+pub const VERSION: str = "0.8.0"
 pub const CONTRACT: u32 = 1
 pub const CLIP_MAX_BYTES: u64 = 67_108_864
 pub const INLINE_MAX_BYTES: u64 = 4_096
@@ -216,7 +216,7 @@ pub struct PanelShape {
 pub enum ThemeChoice { Auto, Dark, Light }
 
 @derive(std.Json, std.Eq, Copy, std.Show)
-pub enum Opening { None, Fade, Rise, Focus, Unfold, Settle, Sweep, Spring }
+pub enum Opening { None, Fade, Rise, Focus, Unfold, Settle, Sweep, Spring, Glide, Meet, Bounce, Pour }
 
 @derive(std.Json, std.Eq, Copy, std.Show)
 pub enum GradientShape { Linear, Radial }
