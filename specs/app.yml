@@ -1,7 +1,7 @@
 schema: bstack.app/v1
 app: angio
 display_name: Angio
-version: 0.6.0
+version: 0.7.0
 repository_environment: public
 launcher: angio
 language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"
@@ -50,6 +50,7 @@ commands:
   "angio status [--json]": "Version, counts, size, mirrors, relay, and how many clips are hidden from agents"
   "angio version [--json]": "Version and contract number"
   "angio quit": "Stop the background app"
+  "angio update [--check]": "Linux. Get the newest release from GitHub, check its Ed25519 signature and SHA-256, install it, and restart Angio. Installing needs a terminal and otherwise ends with exit status 5. --check only says whether a newer version is out. Angio never looks for updates by itself"
   "angio browser-host": "Internal. The browser starts it for the extension"
   "angio-relay serve --folder DIR --port N": "The relay, on the loopback address, behind a web server that handles HTTPS"
 absent_commands: "delete, edit, pin, prune, settings, pairing, and agent access have no command. Asking for one prints where the user does it, with exit status 5"

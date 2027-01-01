@@ -2,6 +2,11 @@
 
 This project follows semantic versioning.
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- `angio update` gets the newest version, checks that it is signed and whole, installs it, and restarts Angio. `angio update --check` only looks. It works on Linux, and only in a terminal that you use. Updating to 0.7.0 itself is still done by hand.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

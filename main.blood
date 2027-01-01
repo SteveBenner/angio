@@ -1,7 +1,9 @@
 namespace angio
 
 const DONE: u8 = 0
+const WRONG: u8 = 2
 const FAILED: u8 = 4
+const ONLY_USER: u8 = 5
 const TERMINALS: [str; 14] = ["gnome-terminal-server", "org.gnome.Terminal", "org.gnome.Ptyxis", "ptyxis", "org.gnome.Console", "kgx", "wezterm", "org.wezfurlong.wezterm", "kitty", "Alacritty", "foot", "xterm", "konsole", "tilix"]
 const LANGUAGES: [str; 1] = ["eng"]
 
@@ -20,6 +22,17 @@ fn open_or_start() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys
         }
     }
     angio.command.start(["open"])
+}
+
+fn update_self(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    match angio.host.update(args) {
+        .Ok(known) => if known { DONE } else { WRONG }
+        .Err(.OnlyUser { what }) => {
+            std.sys.Stdio.eprintln("angio: only you can do this: $what")
+            ONLY_USER
+        }
+        .Err(e) => complain(e)
+    }
 }
 
 fn start_quietly() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Process } {
@@ -74,6 +87,7 @@ fn obey(args: [str]) -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.
     if args.len() == 0 { return if std.os.target() is .MacOs && !angio.host.answers() { run_here() } else { open_or_start() } }
     if args.len() == 1 && args[0] == angio.host.RUN_WORD { return run_here() }
     if args.len() == 1 && args[0] == "start" { return start_quietly() }
+    if args[0] == "update" { return update_self(args[1..args.len()]) }
     angio.command.start(args)
 }
 

@@ -2,7 +2,7 @@ namespace angio.command
 
 const IDLE_NS: u64 = 30_000_000_000
 const WHOLE_NS: u64 = 150_000_000_000
-const HELP: str = "usage: angio [list|find TEXT|show ID|latest|bundle ID|latest|add|copy ID|latest|open [ID]|devices|status|version|quit] [--json]; internal, for hooks: angio hint start|prompt"
+const HELP: str = "usage: angio [list|find TEXT|show ID|latest|bundle ID|latest|add|copy ID|latest|open [ID]|devices|status|version|quit] [--json], or angio update [--check]; internal, for hooks: angio hint start|prompt"
 
 struct Fault {
     code: str

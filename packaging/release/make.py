@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
 import pathlib
 import subprocess
 import sys
@@ -25,6 +26,7 @@ def main():
     ask.add_argument('--program', required=True, type=pathlib.Path)
     ask.add_argument('--relay', required=True, type=pathlib.Path)
     ask.add_argument('--out', required=True, type=pathlib.Path)
+    ask.add_argument('--key', required=True, type=pathlib.Path, help='the Ed25519 release key, a PEM file kept outside the repository')
     given = ask.parse_args()
     version = (ROOT / 'VERSION').read_text().strip()
     said = subprocess.run([str(given.program.resolve()), 'version'], capture_output=True, text=True).stdout
@@ -45,7 +47,14 @@ def main():
     name = f'angio-{version}-linux-x86_64.tar.gz'
     packed = gzip.compress(raw.getvalue(), 9, mtime=at)
     (given.out / name).write_bytes(packed)
-    (given.out / 'SHA256SUMS').write_text(f'{hashlib.sha256(packed).hexdigest()}  {name}\n')
+    digest = hashlib.sha256(packed).hexdigest()
+    (given.out / 'SHA256SUMS').write_text(f'{digest}  {name}\n')
+    release = {'schema': 'angio.release/v1', 'version': version, 'files': [{'system': 'linux-x86_64', 'name': name, 'bytes': len(packed), 'sha256': digest}]}
+    manifest, signature = given.out / 'release.json', given.out / 'release.json.sig'
+    manifest.write_text(json.dumps(release, indent=2) + '\n')
+    subprocess.run(['/usr/bin/openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', str(given.key), '-in', str(manifest), '-out', str(signature)], check=True)
+    if signature.stat().st_size != 64:
+        sys.exit('the signature has the wrong size')
     print(f'{name}: {len(packed)} bytes, {len(held)} files')
 
 

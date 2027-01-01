@@ -1,0 +1,191 @@
+namespace angio.host
+
+const RELEASE_PAGE: str = "https://github.com/SteveBenner/angio/releases"
+const RELEASE_PROTOCOL: str = "=https"
+const RELEASE_KEY: str = "d2d63b431799a4bddbb72346eac8f724850dc2719ae3853a38d668f7efc34e50"
+const RELEASE_SCHEMA: str = "angio.release/v1"
+const RELEASE_MANIFEST_BYTES: u64 = 65_536
+const RELEASE_SIGNATURE_BYTES: u64 = 64
+const RELEASE_PACKAGE_BYTES: u64 = 67_108_864
+const RELEASE_PART_MAX: u64 = 1_000_000
+const UPDATE_TEXT_S: u64 = 40
+const UPDATE_FILE_S: u64 = 900
+const UPDATE_TOOL_MS: u64 = 120_000
+const UPDATE_SAID_BYTES: u64 = 65_536
+const QUIT_TRIES: u64 = 600
+const UPDATE_USAGE: str = "usage: angio update [--check]"
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ReleaseFile {
+    system: str
+    name: str
+    bytes: u64
+    sha256: str
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Release {
+    schema: str
+    version: str
+    files: Vec<ReleaseFile> = []
+}
+
+@derive(std.Eq, Copy, std.Show)
+enum Updated { Same, Offered, Changed }
+
+fn tell_user(line: str) needs { std.sys.Stdio } fails { angio.Trouble } {
+    std.sys.Stdio.write_out("$line\n") catch { _ => fail angio.Trouble.Broken { why: "the terminal cannot be written to" } }
+}
+
+fn version_parts(version: str) -> Option<[u64; 3]> {
+    let out: [u64; 3] = [0, 0, 0]
+    let pieces = version.split(".")
+    if pieces.len() != 3 { return .None }
+    for i in 0..3u64 {
+        let text = pieces[i].clone()
+        if text.is_empty() || text.len() > 6 || (text.len() > 1 && text.starts_with("0")) { return .None }
+        let bytes: [u8] = text
+        for at in 0..bytes.len() { if bytes[at] < '0' || bytes[at] > '9' { return .None } }
+        out[i] = std.num.parse_u64(text) ?? RELEASE_PART_MAX
+    }
+    .Some(out)
+}
+
+fn is_newer(version: str, than: str) -> bool {
+    let .Some(new) = version_parts(version) else { return false }
+    let .Some(old) = version_parts(than) else { return false }
+    for i in 0..3u64 { if new[i] != old[i] { return new[i] > old[i] } }
+    false
+}
+
+fn release_signed(bytes: [u8], signature: [u8]) -> bool {
+    let key: [u8; 32] = [0u8; 32]
+    let filled = std.enc.hex_decode(RELEASE_KEY, mut key) catch { std.Malformed { .. } => 0u64 }
+    filled == 32 && signature.len() == RELEASE_SIGNATURE_BYTES && std.crypto.ed25519_verify_bytes(key, bytes, signature) == .Valid
+}
+
+fn release_read(bytes: [u8], signature: [u8]) -> Release fails { angio.Trouble } {
+    if !release_signed(bytes, signature) { fail angio.Trouble.Refused { why: "the release is not signed with Angio's key, so nothing was installed" } }
+    let release: Release = std.json.decode_bytes(bytes) catch { std.json.Bad { .. } => fail angio.Trouble.Broken { why: "the description of the release cannot be read" } }
+    if release.schema != RELEASE_SCHEMA || version_parts(release.version) is .None { fail angio.Trouble.Unsupported { what: "this kind of release" } }
+    release
+}
+
+fn release_file(release: Release) -> ReleaseFile fails { angio.Trouble } {
+    let system = "linux-x86_64"
+    for file in release.files {
+        if file.system != system { continue }
+        if file.name != "angio-${release.version}-$system.tar.gz" || file.bytes == 0 || file.bytes > RELEASE_PACKAGE_BYTES { fail angio.Trouble.Broken { why: "the release describes its download wrongly" } }
+        return file.clone()
+    }
+    fail angio.Trouble.Missing { what: "a build for this computer in the new release" }
+}
+
+fn tool_ran(move argv: Vec<str>, wait_ms: u64) -> blib_linux_desk.child.Output needs { std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
+    let name = argv[0].clone()
+    let ask = blib_linux_desk.child.Ask { argv, env: .None, limit_bytes: UPDATE_SAID_BYTES, timeout_ms: wait_ms }
+    blib_linux_desk.child.run(ask, { => false }) catch { _ => fail angio.Trouble.Broken { why: "$name could not run" } }
+}
+
+fn fetched(name: str, folder: str, most: u64, seconds: u64) -> std.bytes.Bytes needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { angio.Trouble } {
+    let path = "$folder/$name"
+    let answer = tool_ran([
+        "/usr/bin/curl", "--disable", "--silent", "--fail", "--location", "--globoff", "--max-redirs", "5", "--proto", RELEASE_PROTOCOL.clone(), "--proto-redir", RELEASE_PROTOCOL.clone(), "--tlsv1.2",
+        "--connect-timeout", "15", "--max-time", "$seconds", "--max-filesize", "$most", "--output", path.clone(), "--", "$RELEASE_PAGE/latest/download/$name"
+    ], seconds * 1_000 + 5_000)?
+    match answer.exit {
+        .Code(0) => {}
+        .Code(22) => fail angio.Trouble.Missing { what: "$name in the newest release on GitHub" }
+        .Code(5) | .Code(6) | .Code(7) => fail angio.Trouble.Broken { why: "GitHub could not be reached. Check the connection" }
+        .Code(28) => fail angio.Trouble.TimedOut { what: "GitHub" }
+        _ => fail angio.Trouble.Broken { why: "the download of $name failed" }
+    }
+    std.sys.Fs.read_regular_bounded(path, most) catch { std.sys.IoError { .. } => fail angio.Trouble.Broken { why: "the download of $name cannot be read" } }
+}
+
+fn clean_folder(folder: str) needs { std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
+    if !tool_ran(["/usr/bin/rm", "-r", "-f", "--", folder.clone()], UPDATE_TOOL_MS)?.ok() { fail angio.Trouble.Broken { why: "the folder $folder cannot be cleared" } }
+}
+
+fn unpack_and_install(version: str, folder: str, package: str) needs { std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
+    let unpacked = tool_ran(["/usr/bin/tar", "--extract", "--gzip", "--no-same-owner", "--file", package.clone(), "--directory", folder.clone()], UPDATE_TOOL_MS)?
+    if !unpacked.ok() { fail angio.Trouble.Broken { why: "the download cannot be unpacked" } }
+    let inside = "$folder/angio-$version"
+    let installed = tool_ran(["/usr/bin/bash", "$inside/packaging/linux/install.sh", "install", "$inside/angio"], UPDATE_TOOL_MS)?
+    if !installed.ok() { fail angio.Trouble.Broken { why: "the installer of Angio $version stopped with an error" } }
+}
+
+fn take_update(check: bool, home: str, folder: str) -> Updated needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { angio.Trouble } {
+    let manifest = fetched("release.json", folder, RELEASE_MANIFEST_BYTES, UPDATE_TEXT_S)?
+    let signature = fetched("release.json.sig", folder, RELEASE_SIGNATURE_BYTES, UPDATE_TEXT_S)?
+    let release = release_read(manifest.view_of(), signature.view_of())?
+    if !is_newer(release.version, angio.VERSION) {
+        tell_user("Angio ${angio.VERSION} is the newest version")?
+        return .Same
+    }
+    if check {
+        tell_user("Angio ${release.version} is out. This is ${angio.VERSION}. Install it with: angio update")?
+        return .Offered
+    }
+    if own_program()? != "$home/.local/bin/angio" { fail angio.Trouble.Refused { why: "this copy of Angio was not put there by its installer, so it does not replace itself" } }
+    let file = release_file(release)?
+    tell_user("Getting Angio ${release.version}")?
+    let held = fetched(file.name, folder, file.bytes, UPDATE_FILE_S)?
+    if held.len() != file.bytes || std.enc.hex_32(std.crypto.sha256(held.view_of())) != file.sha256 { fail angio.Trouble.Refused { why: "the download does not match the signed release, so nothing was installed" } }
+    unpack_and_install(release.version, folder, "$folder/${file.name}")?
+    tell_user("Installed Angio ${release.version}")?
+    .Changed
+}
+
+fn start_new(home: str) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Unix, std.sys.Net } fails { angio.Trouble } {
+    if !tool_ran(["$home/.local/bin/angio", "quit"], UPDATE_TOOL_MS)?.ok() { return false }
+    for _ in 0..QUIT_TRIES {
+        if !answers() { break }
+        std.sys.Clock.sleep(std.time.millis(START_PAUSE_MS))
+    }
+    if answers() { return false }
+    if !tool_ran(["$home/.local/bin/angio", "start"], UPDATE_TOOL_MS)?.ok() { return false }
+    for _ in 0..START_TRIES {
+        std.sys.Clock.sleep(std.time.millis(START_PAUSE_MS))
+        if answers() { return true }
+    }
+    false
+}
+
+fn has_screen() -> bool needs { std.sys.Env } { std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some() || std.sys.Env.var_non_empty("DISPLAY").is_some() }
+
+fn update_all(check: bool) needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net } fails { angio.Trouble } {
+    if !std.os.linux() { fail angio.Trouble.Unsupported { what: "an update on this system, which has no download yet" } }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    if !home.starts_with("/") { fail angio.Trouble.Missing { what: "the home folder" } }
+    make_home("$home/.angio")?
+    let folder = "$home/.angio/update"
+    clean_folder(folder)?
+    make_home(folder)?
+    let done: Result<Updated, angio.Trouble> = try take_update(check, home, folder)
+    clean_folder(folder)?
+    match done {
+        .Ok(what) => if what != .Changed { return }
+        .Err(why) => fail why
+    }
+    if !answers() { return }
+    if !has_screen() {
+        tell_user("Angio still runs the earlier version. Quit it and start it again on its own desktop")?
+        return
+    }
+    if !start_new(home)? { fail angio.Trouble.Broken { why: "the new version is installed, but Angio did not restart. Run: angio" } }
+    tell_user("Angio runs the new version")?
+}
+
+pub fn update(args: [str]) -> Result<bool, angio.Trouble> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Unix, std.sys.Net } {
+    try {
+        let check = args.len() == 1 && args[0] == "--check"
+        if args.len() > 0 && !check {
+            std.sys.Stdio.eprintln(UPDATE_USAGE)
+            return .Ok(false)
+        }
+        if !check && !std.sys.Stdio.is_tty(0i32) { fail angio.Trouble.OnlyUser { what: "run angio update in a terminal" } }
+        update_all(check)?
+        true
+    }
+}

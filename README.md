@@ -12,7 +12,7 @@ Angio is written in [Blood](https://github.com/anomalyco/blood). It is young: re
 
 ## Platforms
 
-| System | State in 0.6.0 |
+| System | State in 0.7.0 |
 |---|---|
 | Ubuntu 26.04 with GNOME on Wayland | Used on a laptop and a desktop computer, and checked in a separate desktop session without a screen |
 | macOS | Written and compiled, never run |
@@ -22,11 +22,11 @@ Sync runs between two real computers with a relay behind HTTPS. A new clip took 
 
 ## Install on Ubuntu
 
-Download `angio-0.6.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
+Download `angio-0.7.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
 
 ```sh
-tar xzf angio-0.6.0-linux-x86_64.tar.gz
-angio-0.6.0/packaging/linux/install.sh install angio-0.6.0/angio
+tar xzf angio-0.7.0-linux-x86_64.tar.gz
+angio-0.7.0/packaging/linux/install.sh install angio-0.7.0/angio
 ~/.local/bin/angio
 ```
 
@@ -76,6 +76,7 @@ The settings hold the size limit, mirrors, devices, snippets, ignored apps, and 
 | `angio copy ID` or `latest` | Put a clip on the clipboard |
 | `angio devices`, `angio status` | Paired devices, and counts |
 | `angio quit` | Stop Angio |
+| `angio update` | Install the newest version and restart Angio. `--check` only looks |
 
 The command can read and append. It cannot edit, delete, pin, or change settings: asking for that prints where you do it in the window, and ends with exit status 5.
 

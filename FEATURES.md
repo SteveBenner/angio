@@ -4,7 +4,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 | | |
 |---|---|
-| Registry for | 0.6.0 |
+| Registry for | 0.7.0 |
 | Last audited | 2027-01-01 |
 | Coverage | Complete |
 | Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Also installed on two real computers, where sync was checked |
@@ -116,6 +116,9 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 ### 6.5 · Install and uninstall
 **✅ Shipped · ⚫ No runtime path · —** One script for both, without root. Uninstalling stops Angio and removes what the script and the program added. The clips and their key stay.
+
+### 6.10 · Update
+**✅ Shipped · ⚫ No runtime path · —** `angio update` in a terminal gets the newest release, checks its signature and checksum, installs it, and restarts Angio. Nothing looks for updates by itself. Linux only.
 
 ### 6.6 · macOS
 **🟡 Partial · ⚫ No runtime path · Access** Written and compiled for Apple silicon. Nobody has linked or run it.
