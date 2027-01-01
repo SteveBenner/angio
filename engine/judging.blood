@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const SLICE_MS: i64 = 100
 const WALK_SLOTS: u64 = 4_096
@@ -7,11 +7,11 @@ const EMPTY_MS: i64 = 1_000
 const HINT_RULE: str = "source.hint"
 
 struct Due {
-    matter: Option<shunt.Matter>
-    verdict: Option<shunt.Verdict>
+    matter: Option<angio.Matter>
+    verdict: Option<angio.Verdict>
 }
 
-fn matter_of(shop: Shop, id: str) -> Due needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn matter_of(shop: Shop, id: str) -> Due needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let slot = shop.stores[0].slot_for(id, .User)?
     let raw = shop.stores[0].read_clip(slot)?
@@ -19,19 +19,19 @@ fn matter_of(shop: Shop, id: str) -> Due needs { shunt.store.Cypher, std.sys.Fs 
     let hint = raw.verdict.rule == HINT_RULE
     if marks.verdict is .Some(held) {
         if held.rule == HINT_RULE { hint = true }
-        if held.by_user && !shunt.merge.changed_since_judged(marks) {
+        if held.by_user && !angio.merge.changed_since_judged(marks) {
             return Due { matter: .None, verdict: .Some(held.clone()) }
         }
     }
-    let payloads: Vec<shunt.Payload> = []
+    let payloads: Vec<angio.Payload> = []
     let whole = true
     for f in raw.formats {
         if f.mime.starts_with("image/") {
-            payloads.push(shunt.Payload { mime: f.mime.clone(), data: [] })
+            payloads.push(angio.Payload { mime: f.mime.clone(), data: [] })
             continue
         }
         match try shop.stores[0].format_bytes(f) {
-            .Ok(data) => payloads.push(shunt.Payload { mime: f.mime.clone(), data })
+            .Ok(data) => payloads.push(angio.Payload { mime: f.mime.clone(), data })
             .Err(_) => { whole = false }
         }
     }
@@ -49,7 +49,7 @@ fn matter_of(shop: Shop, id: str) -> Due needs { shunt.store.Cypher, std.sys.Fs 
     }
     let kind = raw.kind
     if kind != .Snippet && kind != .Bundle && kind != .Image { kind = kind_of_payloads(payloads) }
-    let matter = shunt.Matter {
+    let matter = angio.Matter {
         text,
         app: raw.source.app.clone(),
         link: raw.source.link.clone(),
@@ -62,19 +62,19 @@ fn matter_of(shop: Shop, id: str) -> Due needs { shunt.store.Cypher, std.sys.Fs 
     Due { matter: .Some(matter), verdict: .None }
 }
 
-fn judge_held(mut shop: Shop, id: str, verdict: shunt.Verdict, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn judge_held(mut shop: Shop, id: str, verdict: angio.Verdict, at_ms: i64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].judge(id, verdict, at_ms)?
 }
 
-pub fn judge_one(c: Core, id: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn judge_one(c: Core, id: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let due = c.shop.with { shop => matter_of(shop, id)? }
     if due.verdict is .Some(held) {
         c.saw_verdict(id, held)
         return
     }
     let .Some(matter) = due.matter.clone() else { return }
-    let verdict = shunt.judge(matter) { false }
+    let verdict = angio.judge(matter) { false }
     let at_ms = now_ms()
     c.shop.with { mut shop => judge_held(mut shop, id, verdict, at_ms)? }
     c.saw_verdict(id, verdict)
@@ -96,7 +96,7 @@ struct Found {
     done: bool
 }
 
-fn walk_step(shop: Shop, mut walk: Walk, mut known: Vec<(str, shunt.Verdict)>, images: bool) -> Found needs { shunt.store.Cypher, std.sys.Fs } {
+fn walk_step(shop: Shop, mut walk: Walk, mut known: Vec<(str, angio.Verdict)>, images: bool) -> Found needs { angio.store.Cypher, std.sys.Fs } {
     let found = Found { judge: [], read: [], done: false }
     if shop.stores.is_empty() { return found }
     if !walk.started {
@@ -113,8 +113,8 @@ fn walk_step(shop: Shop, mut walk: Walk, mut known: Vec<(str, shunt.Verdict)>, i
         if shop.stores[0].heads[slot].gone { continue }
         let marks = shop.stores[0].marks_at(slot)
         let id = shop.stores[0].ids[slot].clone()
-        let kind = shunt.store.kind_of(shop.stores[0].heads[slot].kind)
-        let stale = shop.stores[0].heads[slot].rules != shunt.RULES_VERSION || shunt.merge.changed_since_judged(marks)
+        let kind = angio.store.kind_of(shop.stores[0].heads[slot].kind)
+        let stale = shop.stores[0].heads[slot].rules != angio.RULES_VERSION || angio.merge.changed_since_judged(marks)
         let unread_bundle = kind == .Bundle && shop.stores[0].heads[slot].standing == 2u8 && marks.verdict is .None
         if stale || unread_bundle {
             found.judge.push(id.clone())
@@ -123,7 +123,7 @@ fn walk_step(shop: Shop, mut walk: Walk, mut known: Vec<(str, shunt.Verdict)>, i
         if shop.stores[0].heads[slot].standing != 0u8 {
             opened += 1
             if (try shop.stores[0].read_clip(slot)) is .Ok(clip) {
-                known.push((id, shunt.store.effective(clip.verdict, marks)))
+                known.push((id, angio.store.effective(clip.verdict, marks)))
             }
         }
     }
@@ -131,9 +131,9 @@ fn walk_step(shop: Shop, mut walk: Walk, mut known: Vec<(str, shunt.Verdict)>, i
     found
 }
 
-fn walked(c: Core, mut walk: Walk) -> bool needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn walked(c: Core, mut walk: Walk) -> bool needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let images = c.state.with { s => s.can_read && s.settings.read_images }
-    let known: Vec<(str, shunt.Verdict)> = []
+    let known: Vec<(str, angio.Verdict)> = []
     let found = c.shop.with { shop => walk_step(shop, mut walk, mut known, images) }
     for entry in known { c.saw_verdict(entry.0, entry.1) }
     for id in found.read { let _queued = c.images.send(id.clone()) }
@@ -151,7 +151,7 @@ fn next_judged(c: Core, wait: bool) -> Option<str> {
     .None
 }
 
-pub fn judging_lane(c: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub fn judging_lane(c: Core) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let walk = Walk { next: 0 }
     let done = false
     while !c.is_closing() {

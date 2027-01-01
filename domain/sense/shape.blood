@@ -1,4 +1,4 @@
-namespace shunt
+namespace angio
 
 priv const SENSE_APPS: str = "|1password|bitwarden|keepassxc|keepass|proton pass|protonpass|dashlane|lastpass|enpass|passwords|keychain access|seahorse|nordpass|roboform|pass|"
 

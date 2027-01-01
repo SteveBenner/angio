@@ -1,4 +1,4 @@
-namespace shunt.mac.hands
+namespace angio.mac.hands
 
 const FOCUS_WAIT_NS: u64 = 500_000_000
 const FOCUS_SETTLE_NS: u64 = 40_000_000
@@ -17,13 +17,13 @@ const KEY_SEMAPHORE: str = "semaphore"
 const KEY_TITLE: str = "title"
 const KEY_PATH: str = "path"
 const KEY_LATE: str = "late"
-const ACCESS_WHY: str = "allow Shunt in System Settings, Privacy and Security, Accessibility"
+const ACCESS_WHY: str = "allow Angio in System Settings, Privacy and Security, Accessibility"
 
 pub shareable extern service Keys {
     @target(os: "macos")
     fn trusted() -> u8 = "AXIsProcessTrusted"
     @target(os: "macos")
-    fn trusted_with(options: shunt.mac.Obj) -> u8 = "AXIsProcessTrustedWithOptions"
+    fn trusted_with(options: angio.mac.Obj) -> u8 = "AXIsProcessTrustedWithOptions"
     @target(os: "macos")
     @c_symbol("kAXTrustedCheckOptionPrompt")
     fn prompt_key() -> std.ffi.Ptr<u8>
@@ -40,50 +40,50 @@ pub shareable extern service Keys {
 pub shareable extern service Panel {
     @target(os: "macos")
     @objc("openPanel")
-    fn open_panel(class: shunt.mac.Obj) -> shunt.mac.Obj
+    fn open_panel(class: angio.mac.Obj) -> angio.mac.Obj
     @target(os: "macos")
     @objc("setCanChooseFiles:")
-    fn choose_files(panel: shunt.mac.Obj, on: bool)
+    fn choose_files(panel: angio.mac.Obj, on: bool)
     @target(os: "macos")
     @objc("setCanChooseDirectories:")
-    fn choose_folders(panel: shunt.mac.Obj, on: bool)
+    fn choose_folders(panel: angio.mac.Obj, on: bool)
     @target(os: "macos")
     @objc("setAllowsMultipleSelection:")
-    fn many(panel: shunt.mac.Obj, on: bool)
+    fn many(panel: angio.mac.Obj, on: bool)
     @target(os: "macos")
     @objc("setCanCreateDirectories:")
-    fn create_folders(panel: shunt.mac.Obj, on: bool)
+    fn create_folders(panel: angio.mac.Obj, on: bool)
     @target(os: "macos")
     @objc("setMessage:")
-    fn message(panel: shunt.mac.Obj, text: shunt.mac.Obj)
+    fn message(panel: angio.mac.Obj, text: angio.mac.Obj)
     @target(os: "macos")
     @objc("runModal")
-    fn run_modal(panel: shunt.mac.Obj) -> i64
+    fn run_modal(panel: angio.mac.Obj) -> i64
     @target(os: "macos")
     @objc("URL")
-    fn url(panel: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    fn url(panel: angio.mac.Obj) -> Option<angio.mac.Obj>
     @target(os: "macos")
     @objc("isFileURL")
-    fn is_file(url: shunt.mac.Obj) -> bool
+    fn is_file(url: angio.mac.Obj) -> bool
     @target(os: "macos")
     @objc("path")
-    fn path(url: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    fn path(url: angio.mac.Obj) -> Option<angio.mac.Obj>
     @target(os: "macos")
     @objc("timerWithTimeInterval:target:selector:userInfo:repeats:")
-    fn timer(class: shunt.mac.Obj, seconds: f64, target: shunt.mac.Obj, selector: shunt.mac.Obj, info: Option<shunt.mac.Obj>, repeats: bool) -> shunt.mac.Obj
+    fn timer(class: angio.mac.Obj, seconds: f64, target: angio.mac.Obj, selector: angio.mac.Obj, info: Option<angio.mac.Obj>, repeats: bool) -> angio.mac.Obj
     @target(os: "macos")
     fn main_loop() -> u64 = "CFRunLoopGetMain"
     @target(os: "macos")
-    fn add_timer(run_loop: u64, timer: shunt.mac.Obj, mode: shunt.mac.Obj) = "CFRunLoopAddTimer"
+    fn add_timer(run_loop: u64, timer: angio.mac.Obj, mode: angio.mac.Obj) = "CFRunLoopAddTimer"
     @target(os: "macos")
-    fn end_timer(timer: shunt.mac.Obj) = "CFRunLoopTimerInvalidate"
+    fn end_timer(timer: angio.mac.Obj) = "CFRunLoopTimerInvalidate"
     @target(os: "macos")
     fn wake_loop(run_loop: u64) = "CFRunLoopWakeUp"
     @target(os: "macos")
     @c_symbol("kCFRunLoopCommonModes")
     fn common_modes() -> std.ffi.Ptr<u8>
     @target(os: "macos")
-    @c_symbol("shunt_mac_panel")
+    @c_symbol("angio_mac_panel")
     fn work() -> std.ffi.CFn<fn(u64) -> ()>
 }
 
@@ -99,38 +99,38 @@ fn ask_once(mut s: State) -> bool {
     true
 }
 
-pub fn ask_to_paste(held: view std.sync.Mutex<State>) needs { shunt.mac.Sys, Keys } fails { shunt.Trouble } {
+pub fn ask_to_paste(held: view std.sync.Mutex<State>) needs { angio.mac.Sys, Keys } fails { angio.Trouble } {
     if can_paste() { return }
     let first = held.with { mut s => ask_once(mut s) }
     if first {
-        let pool = shunt.mac.Sys.pool_push()
-        defer shunt.mac.Sys.pool_pop(pool)
-        let options = shunt.mac.Sys.dictionary_new(shunt.mac.Sys.dictionary_class())
-        let yes = shunt.mac.Sys.number_bool(shunt.mac.Sys.number_class(), true)
-        shunt.mac.Sys.put(options, yes, shunt.mac.constant(Keys.prompt_key())?)
+        let pool = angio.mac.Sys.pool_push()
+        defer angio.mac.Sys.pool_pop(pool)
+        let options = angio.mac.Sys.dictionary_new(angio.mac.Sys.dictionary_class())
+        let yes = angio.mac.Sys.number_bool(angio.mac.Sys.number_class(), true)
+        angio.mac.Sys.put(options, yes, angio.mac.constant(Keys.prompt_key())?)
         if Keys.trusted_with(options) != 0 { return }
     }
-    fail shunt.Trouble.Refused { why: ACCESS_WHY }
+    fail angio.Trouble.Refused { why: ACCESS_WHY }
 }
 
-fn leave_front() needs { shunt.mac.Sys, shunt.mac.board.Pasteboard, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+fn leave_front() needs { angio.mac.Sys, angio.mac.board.Pasteboard, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
     let own = std.sys.Process.pid()
     let began = std.sys.Clock.now()
     let since: u64 = 0
     let seen: i32 = 0
     let hidden = false
     loop {
-        if shunt.mac.on_main_thread() { shunt.mac.pump() }
-        let front = shunt.mac.board.front_pid()
+        if angio.mac.on_main_thread() { angio.mac.pump() }
+        let front = angio.mac.board.front_pid()
         let now = std.sys.Clock.now()
         if front <= 0 || front.to_u32() == own {
             since = 0
             if front > 0 && !hidden {
                 hidden = true
-                let pool = shunt.mac.Sys.pool_push()
-                let hide = shunt.mac.Sys.selector(std.ffi.cstr_static("hide:"))
-                shunt.mac.Sys.perform_on_main(shunt.mac.application(), hide, .None, false)
-                shunt.mac.Sys.pool_pop(pool)
+                let pool = angio.mac.Sys.pool_push()
+                let hide = angio.mac.Sys.selector(std.ffi.cstr_static("hide:"))
+                angio.mac.Sys.perform_on_main(angio.mac.application(), hide, .None, false)
+                angio.mac.Sys.pool_pop(pool)
             }
         } else if since == 0 || front != seen {
             since = now
@@ -138,12 +138,12 @@ fn leave_front() needs { shunt.mac.Sys, shunt.mac.board.Pasteboard, std.sys.Cloc
         } else if now - since >= FOCUS_SETTLE_NS {
             return
         }
-        if now - began >= FOCUS_WAIT_NS { fail shunt.Trouble.TimedOut { what: "the app in use taking the focus back" } }
+        if now - began >= FOCUS_WAIT_NS { fail angio.Trouble.TimedOut { what: "the app in use taking the focus back" } }
         std.sys.Clock.sleep(std.time.millis(FOCUS_POLL_MS))
     }
 }
 
-fn chord() needs { shunt.mac.Sys, Keys } fails { shunt.Trouble } {
+fn chord() needs { angio.mac.Sys, Keys } fails { angio.Trouble } {
     let source = Keys.event_source(SESSION_STATE)
     let down = Keys.key_event(source, KEY_V, true)
     let up = Keys.key_event(source, KEY_V, false)
@@ -153,82 +153,82 @@ fn chord() needs { shunt.mac.Sys, Keys } fails { shunt.Trouble } {
         Keys.post(HID_TAP, down)
         Keys.post(HID_TAP, up)
     }
-    if down != 0 { shunt.mac.Sys.cf_release(down) }
-    if up != 0 { shunt.mac.Sys.cf_release(up) }
-    if source != 0 { shunt.mac.Sys.cf_release(source) }
-    if down == 0 || up == 0 { fail shunt.Trouble.Broken { why: "the system made no key press" } }
+    if down != 0 { angio.mac.Sys.cf_release(down) }
+    if up != 0 { angio.mac.Sys.cf_release(up) }
+    if source != 0 { angio.mac.Sys.cf_release(source) }
+    if down == 0 || up == 0 { fail angio.Trouble.Broken { why: "the system made no key press" } }
 }
 
-pub fn paste() needs { shunt.mac.Sys, shunt.mac.board.Pasteboard, Keys, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
-    if !can_paste() { fail shunt.Trouble.Refused { why: ACCESS_WHY } }
+pub fn paste() needs { angio.mac.Sys, angio.mac.board.Pasteboard, Keys, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
+    if !can_paste() { fail angio.Trouble.Refused { why: ACCESS_WHY } }
     leave_front()?
     chord()?
 }
 
-fn run_panel(box: shunt.mac.Obj) needs { shunt.mac.Sys, Panel } fails { shunt.Trouble } {
-    let app = shunt.mac.application()
-    let panel = Panel.open_panel(shunt.mac.Sys.open_panel_class())
+fn run_panel(box: angio.mac.Obj) needs { angio.mac.Sys, Panel } fails { angio.Trouble } {
+    let app = angio.mac.application()
+    let panel = Panel.open_panel(angio.mac.Sys.open_panel_class())
     Panel.choose_files(panel, false)
     Panel.choose_folders(panel, true)
     Panel.many(panel, false)
     Panel.create_folders(panel, true)
-    let .Some(title) = shunt.mac.Sys.get(box, shunt.mac.string(KEY_TITLE)?) else { fail shunt.Trouble.Broken { why: "the folder dialog lost its title" } }
+    let .Some(title) = angio.mac.Sys.get(box, angio.mac.string(KEY_TITLE)?) else { fail angio.Trouble.Broken { why: "the folder dialog lost its title" } }
     Panel.message(panel, title)
-    let modes = shunt.mac.constant(Panel.common_modes())?
-    let abort = shunt.mac.Sys.selector(std.ffi.cstr_static("abortModal"))
-    let limit = Panel.timer(shunt.mac.Sys.timer_class(), PICK_WAIT_S, app, abort, .None, false)
+    let modes = angio.mac.constant(Panel.common_modes())?
+    let abort = angio.mac.Sys.selector(std.ffi.cstr_static("abortModal"))
+    let limit = Panel.timer(angio.mac.Sys.timer_class(), PICK_WAIT_S, app, abort, .None, false)
     let run_loop = Panel.main_loop()
     Panel.add_timer(run_loop, limit, modes)
-    shunt.mac.Sys.activate(app, true)
+    angio.mac.Sys.activate(app, true)
     let answer = Panel.run_modal(panel)
     Panel.end_timer(limit)
     if answer == PICK_ABORTED {
-        shunt.mac.Sys.put(box, shunt.mac.Sys.null_value(shunt.mac.Sys.null_class()), shunt.mac.string(KEY_LATE)?)
+        angio.mac.Sys.put(box, angio.mac.Sys.null_value(angio.mac.Sys.null_class()), angio.mac.string(KEY_LATE)?)
         return
     }
     if answer != PICK_CHOSEN { return }
     let .Some(url) = Panel.url(panel) else { return }
     if !Panel.is_file(url) { return }
     let .Some(found) = Panel.path(url) else { return }
-    shunt.mac.Sys.put(box, found, shunt.mac.string(KEY_PATH)?)
+    angio.mac.Sys.put(box, found, angio.mac.string(KEY_PATH)?)
 }
 
 @target(os: "macos")
-@c_fn("shunt_mac_panel")
-pub fn panel_work(context: u64) needs { shunt.mac.Sys, Panel } {
-    let pool = shunt.mac.Sys.pool_push()
-    if shunt.mac.obj_of(context) is .Some(box) {
-        let shown: Result<(), shunt.Trouble> = try run_panel(box)
+@c_fn("angio_mac_panel")
+pub fn panel_work(context: u64) needs { angio.mac.Sys, Panel } {
+    let pool = angio.mac.Sys.pool_push()
+    if angio.mac.obj_of(context) is .Some(box) {
+        let shown: Result<(), angio.Trouble> = try run_panel(box)
         if shown is .Err(_) {}
-        let key: Result<shunt.mac.Obj, shunt.Trouble> = try shunt.mac.string(KEY_SEMAPHORE)
+        let key: Result<angio.mac.Obj, angio.Trouble> = try angio.mac.string(KEY_SEMAPHORE)
         if key is .Ok(name) {
-            if shunt.mac.Sys.get(box, name) is .Some(semaphore) { let _ = shunt.mac.Sys.semaphore_signal(semaphore) }
+            if angio.mac.Sys.get(box, name) is .Some(semaphore) { let _ = angio.mac.Sys.semaphore_signal(semaphore) }
         }
-        shunt.mac.Sys.release(box)
+        angio.mac.Sys.release(box)
     }
-    shunt.mac.Sys.pool_pop(pool)
+    angio.mac.Sys.pool_pop(pool)
 }
 
-pub fn pick_folder(title: str) -> Option<str> needs { shunt.mac.Sys, Panel } fails { shunt.Trouble } {
-    if title.len > TITLE_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: title.len } }
-    let pool = shunt.mac.Sys.pool_push()
-    defer shunt.mac.Sys.pool_pop(pool)
-    let box = shunt.mac.Sys.dictionary_new(shunt.mac.Sys.dictionary_class())
-    shunt.mac.Sys.put(box, shunt.mac.string(title)?, shunt.mac.string(KEY_TITLE)?)
-    if shunt.mac.on_main_thread() {
+pub fn pick_folder(title: str) -> Option<str> needs { angio.mac.Sys, Panel } fails { angio.Trouble } {
+    if title.len > TITLE_MAX_BYTES { fail angio.Trouble.TooLarge { bytes: title.len } }
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let box = angio.mac.Sys.dictionary_new(angio.mac.Sys.dictionary_class())
+    angio.mac.Sys.put(box, angio.mac.string(title)?, angio.mac.string(KEY_TITLE)?)
+    if angio.mac.on_main_thread() {
         run_panel(box)?
     } else {
-        let semaphore = shunt.mac.Sys.semaphore_new(0)
-        shunt.mac.Sys.put(box, semaphore, shunt.mac.string(KEY_SEMAPHORE)?)
-        shunt.mac.Sys.release(semaphore)
-        shunt.mac.Sys.dispatch_main(shunt.mac.Sys.main_queue(), shunt.mac.Sys.retain(box), Panel.work())
+        let semaphore = angio.mac.Sys.semaphore_new(0)
+        angio.mac.Sys.put(box, semaphore, angio.mac.string(KEY_SEMAPHORE)?)
+        angio.mac.Sys.release(semaphore)
+        angio.mac.Sys.dispatch_main(angio.mac.Sys.main_queue(), angio.mac.Sys.retain(box), Panel.work())
         Panel.wake_loop(Panel.main_loop())
-        let until = shunt.mac.Sys.dispatch_time(0, PICK_GUARD_NS)
-        if shunt.mac.Sys.semaphore_wait(semaphore, until) != 0 { fail shunt.Trouble.TimedOut { what: "the folder dialog" } }
+        let until = angio.mac.Sys.dispatch_time(0, PICK_GUARD_NS)
+        if angio.mac.Sys.semaphore_wait(semaphore, until) != 0 { fail angio.Trouble.TimedOut { what: "the folder dialog" } }
     }
-    if shunt.mac.Sys.get(box, shunt.mac.string(KEY_LATE)?) is .Some(_) { fail shunt.Trouble.TimedOut { what: "the folder dialog" } }
-    let .Some(found) = shunt.mac.Sys.get(box, shunt.mac.string(KEY_PATH)?) else { return .None }
-    .Some(shunt.mac.text(found, PATH_MAX_BYTES)?)
+    if angio.mac.Sys.get(box, angio.mac.string(KEY_LATE)?) is .Some(_) { fail angio.Trouble.TimedOut { what: "the folder dialog" } }
+    let .Some(found) = angio.mac.Sys.get(box, angio.mac.string(KEY_PATH)?) else { return .None }
+    .Some(angio.mac.text(found, PATH_MAX_BYTES)?)
 }
 
 fn opened() -> std.sync.Mutex<State> { std.sync.Mutex.new(State { asked: false }) }
@@ -237,13 +237,13 @@ fn closed(move held: std.sync.Mutex<State>) {
     let State { .. } = std.sync.Mutex.into_inner(move held)
 }
 
-pub layer shunt.Hands.Mac: shunt.Hands, shunt.hands.Consent needs { shunt.mac.Sys, shunt.mac.board.Pasteboard, shunt.mac.hands.Keys, shunt.mac.hands.Panel, shunt.mac.login.Service, std.sys.Clock, std.sys.Process } {
+pub layer angio.Hands.Mac: angio.Hands, angio.hands.Consent needs { angio.mac.Sys, angio.mac.board.Pasteboard, angio.mac.hands.Keys, angio.mac.hands.Panel, angio.mac.login.Service, std.sys.Clock, std.sys.Process } {
     let held: std.sync.Mutex<State> = opened()
     defer closed(move held)
 
-    fn can_paste() -> bool { shunt.mac.hands.can_paste() }
-    fn paste(_text: bool) fails { shunt.Trouble } { shunt.mac.hands.paste()? }
-    fn pick_folder(title: str) -> Option<str> fails { shunt.Trouble } { shunt.mac.hands.pick_folder(title)? }
-    fn start_at_login(on: bool) fails { shunt.Trouble } { shunt.mac.login.switch(on)? }
-    fn ask_to_paste() fails { shunt.Trouble } { shunt.mac.hands.ask_to_paste(held)? }
+    fn can_paste() -> bool { angio.mac.hands.can_paste() }
+    fn paste(_text: bool) fails { angio.Trouble } { angio.mac.hands.paste()? }
+    fn pick_folder(title: str) -> Option<str> fails { angio.Trouble } { angio.mac.hands.pick_folder(title)? }
+    fn start_at_login(on: bool) fails { angio.Trouble } { angio.mac.login.switch(on)? }
+    fn ask_to_paste() fails { angio.Trouble } { angio.mac.hands.ask_to_paste(held)? }
 }

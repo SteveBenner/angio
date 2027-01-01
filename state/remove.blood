@@ -1,27 +1,27 @@
-namespace shunt.store
+namespace angio.store
 
 priv const ORDER_IDS: u64 = 10_000
 priv const EXCEPT_MAX: u64 = 20_000
 
-pub fn Store.items(s: Store) -> Vec<shunt.prune.Item> {
-    let out: Vec<shunt.prune.Item> = []
+pub fn Store.items(s: Store) -> Vec<angio.prune.Item> {
+    let out: Vec<angio.prune.Item> = []
     for i in 0..s.heads.len() {
         let h = s.heads[i]
         if h.gone { continue }
         let kind = kind_of(h.kind)
-        out.push(shunt.prune.Item { slot: i, bytes: h.bytes, used_ms: h.used_ms, command: h.command, kept: shunt.merge.kept(kind, h.pinned), kind })
+        out.push(angio.prune.Item { slot: i, bytes: h.bytes, used_ms: h.used_ms, command: h.command, kept: angio.merge.kept(kind, h.pinned), kind })
     }
     out
 }
 
-pub fn Store.prune_choices(s: Store) -> Vec<shunt.prune.Choice> needs { std.sys.Clock } {
-    shunt.prune.choices(s.items(), now_ms())
+pub fn Store.prune_choices(s: Store) -> Vec<angio.prune.Choice> needs { std.sys.Clock } {
+    angio.prune.choices(s.items(), now_ms())
 }
 
-pub fn Store.hold_cap(mut s: Store, spare: u32) -> bool needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.hold_cap(mut s: Store, spare: u32) -> bool needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let .Some(cap) = s.settings.cap_bytes else { return false }
-    if s.live_bytes <= cap && s.command_bytes <= cap / 100 * shunt.AGENT_SHARE_PERCENT { return false }
-    let plan = shunt.prune.evict(s.items(), cap, shunt.AGENT_SHARE_PERCENT, spare.to_u64())
+    if s.live_bytes <= cap && s.command_bytes <= cap / 100 * angio.AGENT_SHARE_PERCENT { return false }
+    let plan = angio.prune.evict(s.items(), cap, angio.AGENT_SHARE_PERCENT, spare.to_u64())
     if plan.drop.is_empty() { return plan.over }
     for slot in plan.drop {
         let id = s.ids[slot].clone()
@@ -44,12 +44,12 @@ pub fn Store.hold_cap(mut s: Store, spare: u32) -> bool needs { Cypher, std.sys.
     plan.over
 }
 
-pub fn Store.enforce_cap(mut s: Store) -> shunt.Usage needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.enforce_cap(mut s: Store) -> angio.Usage needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let _over = s.hold_cap(std.u32.MAX)?
     s.usage()
 }
 
-pub fn Store.drop_files_after_range(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.drop_files_after_range(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     s.sweep_blobs()?
     if s.fresh_dead.len() == 0 && s.trash.is_empty() {
         s.forget_head()?
@@ -57,8 +57,8 @@ pub fn Store.drop_files_after_range(mut s: Store) needs { Cypher, std.sys.Fs, st
     }
 }
 
-priv fn removed_between(before: shunt.Usage, after: shunt.Usage) -> shunt.Usage {
-    shunt.Usage {
+priv fn removed_between(before: angio.Usage, after: angio.Usage) -> angio.Usage {
+    angio.Usage {
         clips: before.clips - after.clips,
         bytes: before.bytes - after.bytes,
         pinned: before.pinned - after.pinned,
@@ -68,45 +68,45 @@ priv fn removed_between(before: shunt.Usage, after: shunt.Usage) -> shunt.Usage 
     }
 }
 
-pub fn Store.exceptions(s: Store, order: shunt.DeleteOrder, at: shunt.Stamp) -> Vec<str> fails { shunt.Trouble } {
+pub fn Store.exceptions(s: Store, order: angio.DeleteOrder, at: angio.Stamp) -> Vec<str> fails { angio.Trouble } {
     let found: Set<str> = Set.new()
     for id in order.except { found.insert(id.clone()) }
     if !order.with_kept {
         for i in 0..s.heads.len() {
             let h = s.heads[i]
-            if h.gone || !shunt.merge.kept(kind_of(h.kind), h.pinned) { continue }
-            if shunt.merge.within(order.from_ms, order.to_ms, at, s.made_of(i)) { found.insert(s.ids[i].clone()) }
+            if h.gone || !angio.merge.kept(kind_of(h.kind), h.pinned) { continue }
+            if angio.merge.within(order.from_ms, order.to_ms, at, s.made_of(i)) { found.insert(s.ids[i].clone()) }
         }
         for entry in s.evicted.entries() {
-            if entry.1.kept && shunt.merge.within(order.from_ms, order.to_ms, at, entry.1.made) { found.insert(entry.0.clone()) }
+            if entry.1.kept && angio.merge.within(order.from_ms, order.to_ms, at, entry.1.made) { found.insert(entry.0.clone()) }
         }
     }
-    if found.len() > EXCEPT_MAX { fail shunt.Trouble.Refused { why: "more than 20000 pinned clips and snippets in this range, delete a smaller range" } }
+    if found.len() > EXCEPT_MAX { fail angio.Trouble.Refused { why: "more than 20000 pinned clips and snippets in this range, delete a smaller range" } }
     let out: Vec<str> = []
     for id in found.items_view() { out.push(id.clone()) }
     out.sort()
     out
 }
 
-pub fn Store.delete_here(mut s: Store, order: shunt.DeleteOrder, at: shunt.Stamp) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.delete_here(mut s: Store, order: angio.DeleteOrder, at: angio.Stamp) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let slots: Vec<u64> = []
     for id in order.ids {
         if s.slots.lookup(id) is .Some(slot) { slots.push(slot.to_u64()) }
         if s.evicted.contains(id) { s.fresh_dead.insert(id.clone()) }
     }
     if order.whole_range {
-        let range = shunt.merge.Range { from_ms: order.from_ms, to_ms: order.to_ms, at: at.clone(), except: s.exceptions(order, at)? }
+        let range = angio.merge.Range { from_ms: order.from_ms, to_ms: order.to_ms, at: at.clone(), except: s.exceptions(order, at)? }
         for i in 0..s.heads.len() {
-            if !s.heads[i].gone && shunt.merge.covers(range, s.made_of(i), s.ids[i]) { slots.push(i) }
+            if !s.heads[i].gone && angio.merge.covers(range, s.made_of(i), s.ids[i]) { slots.push(i) }
         }
         for entry in s.evicted.entries() {
-            if shunt.merge.covers(range, entry.1.made, entry.0) { s.fresh_dead.insert(entry.0.clone()) }
+            if angio.merge.covers(range, entry.1.made, entry.0) { s.fresh_dead.insert(entry.0.clone()) }
         }
     }
     for slot in slots {
         if s.heads[slot].gone { continue }
         let id = s.ids[slot].clone()
-        let kept = shunt.merge.kept(kind_of(s.heads[slot].kind), s.heads[slot].pinned)
+        let kept = angio.merge.kept(kind_of(s.heads[slot].kind), s.heads[slot].pinned)
         s.evicted.insert(id.clone(), Shed { id: id.clone(), made: s.made_of(slot), kept })
         s.fresh_dead.insert(id.clone())
         s.kill(slot)
@@ -114,8 +114,8 @@ pub fn Store.delete_here(mut s: Store, order: shunt.DeleteOrder, at: shunt.Stamp
     s.save_local()?
 }
 
-pub fn Store.delete(mut s: Store, order: shunt.DeleteOrder, only_here: bool, now_ms: i64) -> shunt.Usage needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    if order.ids.is_empty() && !order.whole_range { fail shunt.Trouble.Refused { why: "nothing named to delete" } }
+pub fn Store.delete(mut s: Store, order: angio.DeleteOrder, only_here: bool, now_ms: i64) -> angio.Usage needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    if order.ids.is_empty() && !order.whole_range { fail angio.Trouble.Refused { why: "nothing named to delete" } }
     let before = s.usage()
     let at = s.stamp_at(now_ms)
     if only_here {
@@ -128,9 +128,9 @@ pub fn Store.delete(mut s: Store, order: shunt.DeleteOrder, only_here: bool, now
             let to = std.num.min(order.ids.len(), from + ORDER_IDS)
             let ids: Vec<str> = []
             for i in from..to { ids.push(order.ids[i].clone()) }
-            let part = shunt.DeleteOrder { ids, from_ms: order.from_ms, to_ms: order.to_ms, whole_range: first && order.whole_range, with_kept: order.with_kept, except: if first { except.clone() } else { [] } }
+            let part = angio.DeleteOrder { ids, from_ms: order.from_ms, to_ms: order.to_ms, whole_range: first && order.whole_range, with_kept: order.with_kept, except: if first { except.clone() } else { [] } }
             let stamp = if first { at.clone() } else { s.stamp_at(now_ms) }
-            s.emit_change(shunt.Change { at: stamp, act: .Delete, order: .Some(part) })?
+            s.emit_change(angio.Change { at: stamp, act: .Delete, order: .Some(part) })?
             first = false
             from = to
         }

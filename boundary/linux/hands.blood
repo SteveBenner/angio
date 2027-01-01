@@ -1,6 +1,6 @@
-namespace shunt.hands
+namespace angio.hands
 
-pub const APP_ID: str = "io.github.SteveBenner.Shunt"
+pub const APP_ID: str = "io.github.SteveBenner.Angio"
 pub const TOKEN_NAME: str = "paste-token"
 pub const FOCUS_WAIT_NS: u64 = 500_000_000
 const ACTIVE_SETTLE_NS: u64 = 40_000_000
@@ -24,7 +24,7 @@ const KEY_V: i32 = 0x76
 const KEY_INSERT: i32 = 0xff63
 
 pub shareable service Consent {
-    fn ask_to_paste() fails { shunt.Trouble }
+    fn ask_to_paste() fails { angio.Trouble }
 }
 
 pub linear struct State {
@@ -53,7 +53,7 @@ fn entry(key: str, value: blib_linux_desk.dbus.Value) -> blib_linux_desk.dbus.Va
 
 pub fn State.new(env: std.sys.EnvMap, terminals: [str]) -> State {
     State {
-        address: shunt.linux.bus_address(env)
+        address: angio.linux.bus_address(env)
         display: env.get("DISPLAY") ?? ""
         xauthority: env.get("XAUTHORITY") ?? ""
         terminals: [name.lower() for name in terminals]
@@ -156,8 +156,8 @@ pub fn open_session(mut portal: blib_linux_desk.portal.Portal, token: str, wait_
     Grant { session, token: result_text(results, "restore_token") }
 }
 
-fn stored_token() -> str needs { shunt.Keyring } {
-    let loaded: Result<Option<Vec<u8>>, shunt.Trouble> = try shunt.Keyring.load(TOKEN_NAME)
+fn stored_token() -> str needs { angio.Keyring } {
+    let loaded: Result<Option<Vec<u8>>, angio.Trouble> = try angio.Keyring.load(TOKEN_NAME)
     match loaded {
         .Ok(found) => {
             if found is .Some(bytes) {
@@ -169,17 +169,17 @@ fn stored_token() -> str needs { shunt.Keyring } {
     }
 }
 
-fn store_token(token: str) needs { shunt.Keyring } fails { shunt.Trouble } {
-    if token.len > 0 { shunt.Keyring.save(TOKEN_NAME, std.bytes.of_str(token))? }
-    else { shunt.Keyring.forget(TOKEN_NAME)? }
+fn store_token(token: str) needs { angio.Keyring } fails { angio.Trouble } {
+    if token.len > 0 { angio.Keyring.save(TOKEN_NAME, std.bytes.of_str(token))? }
+    else { angio.Keyring.forget(TOKEN_NAME)? }
 }
 
-fn forget_token() needs { shunt.Keyring } {
-    let done: Result<(), shunt.Trouble> = try shunt.Keyring.forget(TOKEN_NAME)
+fn forget_token() needs { angio.Keyring } {
+    let done: Result<(), angio.Trouble> = try angio.Keyring.forget(TOKEN_NAME)
     if done is .Err(_) {}
 }
 
-pub fn State.can_paste(mut s: State) -> bool needs { shunt.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub fn State.can_paste(mut s: State) -> bool needs { angio.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     if s.refused { return false }
     if !still_there(mut s) {
         let dialed = try dial(s.address, REMOTE)
@@ -193,10 +193,10 @@ pub fn State.can_paste(mut s: State) -> bool needs { shunt.Keyring, std.sys.Net,
     s.agreed
 }
 
-pub fn State.ask(mut s: State) needs { shunt.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+pub fn State.ask(mut s: State) needs { angio.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
     let dialed = try dial(s.address, REMOTE)
     match move dialed {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(portal) => {
             let token = stored_token()
             let opened: Result<Grant, blib_linux_desk.Trouble> = try open_session(mut portal, token, ASK_WAIT_NS)
@@ -209,7 +209,7 @@ pub fn State.ask(mut s: State) needs { shunt.Keyring, std.sys.Net, std.sys.Poll,
                         discard(mut s)
                         forget_token()
                     }
-                    fail shunt.linux.from_desk(e)
+                    fail angio.linux.from_desk(e)
                 }
                 .Ok(grant) => {
                     install(mut s, move portal, grant.session)
@@ -222,12 +222,12 @@ pub fn State.ask(mut s: State) needs { shunt.Keyring, std.sys.Net, std.sys.Poll,
     }
 }
 
-fn restore(mut s: State) needs { shunt.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+fn restore(mut s: State) needs { angio.Keyring, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
     if s.session.len > 0 { return }
     let token = stored_token()
-    if token.len == 0 { fail shunt.Trouble.Refused { why: "pasting is not allowed yet" } }
+    if token.len == 0 { fail angio.Trouble.Refused { why: "pasting is not allowed yet" } }
     let held = std.mem.replace(mut s.portal, .None)
-    let .Some(portal) = move held else { fail shunt.Trouble.Away { what: "the desktop portal" } }
+    let .Some(portal) = move held else { fail angio.Trouble.Away { what: "the desktop portal" } }
     let opened: Result<Grant, blib_linux_desk.Trouble> = try open_session(mut portal, token, RESTORE_WAIT_NS)
     let empty = std.mem.replace(mut s.portal, .Some(move portal))
     if move empty is .Some(old) { shut(move old) }
@@ -242,7 +242,7 @@ fn restore(mut s: State) needs { shunt.Keyring, std.sys.Net, std.sys.Poll, std.s
                 s.refused = true
                 forget_token()
             }
-            fail shunt.linux.from_desk(e)
+            fail angio.linux.from_desk(e)
         }
     }
 }
@@ -252,10 +252,10 @@ struct Focus {
     class: str
 }
 
-fn first_word(data: [u8]) -> u32 { shunt.x11.get32(data, 0) }
+fn first_word(data: [u8]) -> u32 { angio.x11.get32(data, 0) }
 
-fn pid_of(mut c: shunt.x11.Conn, window: u32, atom: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let asked: Result<Option<shunt.x11.Property>, shunt.Trouble> = try c.property(window, atom, 0, 1)
+fn pid_of(mut c: angio.x11.Conn, window: u32, atom: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let asked: Result<Option<angio.x11.Property>, angio.Trouble> = try c.property(window, atom, 0, 1)
     match asked {
         .Ok(found) => {
             if found is .Some(property) { return first_word(property.data.view_of()) }
@@ -265,8 +265,8 @@ fn pid_of(mut c: shunt.x11.Conn, window: u32, atom: u32) -> u32 needs { std.sys.
     }
 }
 
-fn class_of(mut c: shunt.x11.Conn, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let asked: Result<Option<shunt.x11.Property>, shunt.Trouble> = try c.property(window, shunt.x11.WM_CLASS_ATOM, 0, 64)
+fn class_of(mut c: angio.x11.Conn, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let asked: Result<Option<angio.x11.Property>, angio.Trouble> = try c.property(window, angio.x11.WM_CLASS_ATOM, 0, 64)
     match asked {
         .Ok(found) => {
             if found is .Some(property) { return std.text.from_utf8_lossy(property.data.view_of()).lower() }
@@ -276,7 +276,7 @@ fn class_of(mut c: shunt.x11.Conn, window: u32) -> str needs { std.sys.Net, std.
     }
 }
 
-fn watch_focus(mut c: shunt.x11.Conn, own_pid: u32) -> Focus needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn watch_focus(mut c: angio.x11.Conn, own_pid: u32) -> Focus needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let active_atom = c.atom("_NET_ACTIVE_WINDOW")?
     let pid_atom = c.atom("_NET_WM_PID")?
     let began = std.sys.Clock.now()
@@ -302,16 +302,16 @@ fn watch_focus(mut c: shunt.x11.Conn, own_pid: u32) -> Focus needs { std.sys.Net
         }
         let settle = if class.len == 0 { EMPTY_SETTLE_NS } else { ACTIVE_SETTLE_NS }
         if holding && now - since >= settle { return Focus { window: seen, class: class.clone() } }
-        if now - began >= FOCUS_WAIT_NS { fail shunt.Trouble.TimedOut { what: "the app in use taking the focus back" } }
-        let _ = shunt.x11.wait_fd(c.raw(), std.sys.Interest.of(.Readable), FOCUS_POLL_NS)?
+        if now - began >= FOCUS_WAIT_NS { fail angio.Trouble.TimedOut { what: "the app in use taking the focus back" } }
+        let _ = angio.x11.wait_fd(c.raw(), std.sys.Interest.of(.Readable), FOCUS_POLL_NS)?
         c.collect()?
         while c.next_event() is .Some(_) {}
     }
 }
 
-fn focused_elsewhere(display: str, xauthority: str) -> Focus needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
-    let c = shunt.x11.open(display, xauthority)?
-    let found: Result<Focus, shunt.Trouble> = try watch_focus(mut c, std.sys.Process.pid())
+fn focused_elsewhere(display: str, xauthority: str) -> Focus needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
+    let c = angio.x11.open(display, xauthority)?
+    let found: Result<Focus, angio.Trouble> = try watch_focus(mut c, std.sys.Process.pid())
     c.close()
     match found {
         .Ok(focus) => focus.clone()
@@ -353,19 +353,19 @@ fn chord(mut portal: blib_linux_desk.portal.Portal, session: str, insert: bool) 
     if trouble is .Some(e) { fail e.clone() }
 }
 
-pub fn State.paste(mut s: State, text: bool) needs { shunt.Keyring, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
-    if !s.can_paste() { fail shunt.Trouble.Refused { why: "pasting is not allowed here" } }
+pub fn State.paste(mut s: State, text: bool) needs { angio.Keyring, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
+    if !s.can_paste() { fail angio.Trouble.Refused { why: "pasting is not allowed here" } }
     restore(mut s)?
     let focus = focused_elsewhere(s.display, s.xauthority)?
     let insert = text && (focus.class.is_empty() || is_terminal(s.terminals.view_of(), focus.class))
     let held = std.mem.replace(mut s.portal, .None)
-    let .Some(portal) = move held else { fail shunt.Trouble.Away { what: "the desktop portal" } }
+    let .Some(portal) = move held else { fail angio.Trouble.Away { what: "the desktop portal" } }
     let sent: Result<(), blib_linux_desk.Trouble> = try chord(mut portal, s.session, insert)
     let empty = std.mem.replace(mut s.portal, .Some(move portal))
     if move empty is .Some(old) { shut(move old) }
     if sent is .Err(e) {
         discard(mut s)
-        fail shunt.linux.from_desk(e)
+        fail angio.linux.from_desk(e)
     }
 }
 
@@ -376,17 +376,17 @@ fn hex(code: u8) -> Option<u8> {
     else { .None }
 }
 
-pub fn folder_of(uri: str) -> str fails { shunt.Trouble } {
-    if !uri.starts_with("file:///") || uri.len > PATH_MAX_BYTES * 3 { fail shunt.Trouble.Unsupported { what: "a folder that is not on this computer" } }
+pub fn folder_of(uri: str) -> str fails { angio.Trouble } {
+    if !uri.starts_with("file:///") || uri.len > PATH_MAX_BYTES * 3 { fail angio.Trouble.Unsupported { what: "a folder that is not on this computer" } }
     let bytes = std.bytes.of_str(uri)
     let out: Vec<u8> = []
     let i: u64 = 7
     while i < bytes.len() {
         if bytes[i] == '%' {
-            if i + 2 >= bytes.len() { fail shunt.Trouble.Broken { why: "a folder address with a bad escape" } }
-            let .Some(high) = hex(bytes[i + 1]) else { fail shunt.Trouble.Broken { why: "a folder address with a bad escape" } }
-            let .Some(low) = hex(bytes[i + 2]) else { fail shunt.Trouble.Broken { why: "a folder address with a bad escape" } }
-            if high == 0 && low == 0 { fail shunt.Trouble.Broken { why: "a folder address with a zero byte" } }
+            if i + 2 >= bytes.len() { fail angio.Trouble.Broken { why: "a folder address with a bad escape" } }
+            let .Some(high) = hex(bytes[i + 1]) else { fail angio.Trouble.Broken { why: "a folder address with a bad escape" } }
+            let .Some(low) = hex(bytes[i + 2]) else { fail angio.Trouble.Broken { why: "a folder address with a bad escape" } }
+            if high == 0 && low == 0 { fail angio.Trouble.Broken { why: "a folder address with a zero byte" } }
             out.push(high * 16 + low)
             i += 3
         } else {
@@ -394,7 +394,7 @@ pub fn folder_of(uri: str) -> str fails { shunt.Trouble } {
             i += 1
         }
     }
-    std.text.from_utf8_slice(out.view_of()) catch { _ => fail shunt.Trouble.Unsupported { what: "a folder name that is not UTF-8" } }
+    std.text.from_utf8_slice(out.view_of()) catch { _ => fail angio.Trouble.Unsupported { what: "a folder name that is not UTF-8" } }
 }
 
 fn choose(mut portal: blib_linux_desk.portal.Portal, title: str, wait_ns: u64) -> blib_linux_desk.portal.Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { blib_linux_desk.Trouble } {
@@ -402,19 +402,19 @@ fn choose(mut portal: blib_linux_desk.portal.Portal, title: str, wait_ns: u64) -
     portal.request(CHOOSER, "OpenFile", [text(""), text(title)], move options, wait_ns, { => false })?
 }
 
-pub fn pick(address: str, title: str, wait_ns: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
-    if title.len > TITLE_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: title.len } }
+pub fn pick(address: str, title: str, wait_ns: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
+    if title.len > TITLE_MAX_BYTES { fail angio.Trouble.TooLarge { bytes: title.len } }
     let dialed = try dial(address, CHOOSER)
     match move dialed {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(portal) => {
             let asked: Result<blib_linux_desk.portal.Answer, blib_linux_desk.Trouble> = try choose(mut portal, title, wait_ns)
             portal.close()
             match asked {
-                .Err(e) => fail shunt.linux.from_desk(e)
+                .Err(e) => fail angio.linux.from_desk(e)
                 .Ok(answer) => {
                     if answer.code == 1 { return .None }
-                    if answer.code != 0 { fail shunt.Trouble.Refused { why: "the folder dialog ended without a folder" } }
+                    if answer.code != 0 { fail angio.Trouble.Refused { why: "the folder dialog ended without a folder" } }
                     let uris = match answer.results.lookup("uris") {
                         .Some(value) => value.items()
                         .None => Vec<blib_linux_desk.dbus.Value>.new()
@@ -441,8 +441,8 @@ fn closed(move held: std.sync.Mutex<State>) needs { std.sys.Net } {
     state.end()
 }
 
-pub layer shunt.Hands.Linux(move env: std.sys.EnvMap, move terminals: Vec<str>): shunt.Hands, shunt.hands.Consent needs { shunt.Keyring, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
-    let address: str = shunt.linux.bus_address(env)
+pub layer angio.Hands.Linux(move env: std.sys.EnvMap, move terminals: Vec<str>): angio.Hands, angio.hands.Consent needs { angio.Keyring, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+    let address: str = angio.linux.bus_address(env)
     let held: std.sync.Mutex<State> = opened(env, terminals)
     defer closed(move held)
 
@@ -450,22 +450,22 @@ pub layer shunt.Hands.Linux(move env: std.sys.EnvMap, move terminals: Vec<str>):
         held.with { mut s => s.can_paste() }
     }
 
-    fn paste(text: bool) fails { shunt.Trouble } {
-        let done: Result<(), shunt.Trouble> = held.with { mut s => try s.paste(text) }
+    fn paste(text: bool) fails { angio.Trouble } {
+        let done: Result<(), angio.Trouble> = held.with { mut s => try s.paste(text) }
         if done is .Err(e) { fail e.clone() }
     }
 
-    fn pick_folder(title: str) -> Option<str> fails { shunt.Trouble } {
-        shunt.hands.pick(address, title, PICK_WAIT_NS)?
+    fn pick_folder(title: str) -> Option<str> fails { angio.Trouble } {
+        angio.hands.pick(address, title, PICK_WAIT_NS)?
     }
 
-    fn start_at_login(on: bool) fails { shunt.Trouble } {
-        let program = std.sys.Process.self_path() catch { _ => fail shunt.Trouble.Broken { why: "the program's own path is unknown" } }
-        shunt.login.set(env, program, on)?
+    fn start_at_login(on: bool) fails { angio.Trouble } {
+        let program = std.sys.Process.self_path() catch { _ => fail angio.Trouble.Broken { why: "the program's own path is unknown" } }
+        angio.login.set(env, program, on)?
     }
 
-    fn ask_to_paste() fails { shunt.Trouble } {
-        let done: Result<(), shunt.Trouble> = held.with { mut s => try s.ask() }
+    fn ask_to_paste() fails { angio.Trouble } {
+        let done: Result<(), angio.Trouble> = held.with { mut s => try s.ask() }
         if done is .Err(e) { fail e.clone() }
     }
 }

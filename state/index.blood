@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 priv const HEAD_BYTES: u64 = 8_192
 
@@ -11,18 +11,18 @@ struct Format1 {
 @derive(std.Json)
 struct MarkAt {
     slot: u32
-    marks: shunt.merge.Marks
+    marks: angio.merge.Marks
 }
 
 @derive(std.Json)
 struct Tail {
     devices: Vec<str>
     marks: Vec<MarkAt>
-    pending: Vec<shunt.Change>
+    pending: Vec<angio.Change>
     dead: Vec<str>
-    ranges: Vec<shunt.merge.Range>
+    ranges: Vec<angio.merge.Range>
     logs: Vec<Log>
-    last: shunt.Stamp
+    last: angio.Stamp
     next_seq: u64
     deletes: u64
     bundles: Vec<PartsAt>
@@ -38,7 +38,7 @@ struct PartsAt {
 
 @derive(std.Json)
 struct Local {
-    settings: shunt.Settings
+    settings: angio.Settings
     evicted: Vec<Shed>
     purge: Vec<str>
     next_seq: u64
@@ -58,19 +58,19 @@ pub fn Store.sealed_ad(s: Store, what: str, number: u64) -> Vec<u8> {
     ad.into_vec()
 }
 
-pub fn Store.write_sealed(s: Store, path: str, what: str, number: u64, plain: [u8]) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.write_sealed(s: Store, path: str, what: str, number: u64, plain: [u8]) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let out = std.bytes.Bytes.with_capacity(plain.len() + SEAL_OVERHEAD)
     s.keys.seal_local(s.sealed_ad(what, number), plain, mut out)?
     replace_file(path, out.view_of())?
 }
 
-pub fn Store.read_sealed(s: Store, path: str, what: str, number: u64) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.read_sealed(s: Store, path: str, what: str, number: u64) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let data = read_whole(path)?
     let .Some(plain) = s.keys.open_local(s.sealed_ad(what, number), data.view_of()) else { fail broken("cannot open $path") }
     plain
 }
 
-pub fn Store.save_local(s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.save_local(s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let evicted: Vec<Shed> = []
     for entry in s.evicted.entries() { evicted.push(entry.1.clone()) }
     let purge: Vec<str> = []
@@ -80,7 +80,7 @@ pub fn Store.save_local(s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } f
     s.write_sealed("${s.root}/local.sealed", "local", 0, std.bytes.of_str(text))?
 }
 
-pub fn Store.load_local(mut s: Store) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.load_local(mut s: Store) needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let path = "${s.root}/local.sealed"
     if !exists(path) { return }
     let plain = s.read_sealed(path, "local", 0)?
@@ -100,7 +100,7 @@ pub fn Store.head_path(s: Store) -> str {
     "${s.root}/index/head.sealed"
 }
 
-pub fn Store.write_block(mut s: Store, block: u64) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.write_block(mut s: Store, block: u64) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let out = std.bytes.Bytes.new()
     let rows = s.blocks[block].ends.len()
     out.push_u32_le(rows.to_u32())
@@ -112,7 +112,7 @@ pub fn Store.write_block(mut s: Store, block: u64) needs { Cypher, std.sys.Fs, s
     s.blocks[block].saved = true
 }
 
-priv fn Store.rebuild_block(s: Store, block: u64) -> Block needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn Store.rebuild_block(s: Store, block: u64) -> Block needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let made = Block { text: std.bytes.Bytes.new(), ends: [], loaded: true, saved: false, bloom: [] }
     let from = block * BLOCK_ROWS
     let to = std.num.min(s.heads.len(), from + BLOCK_ROWS)
@@ -130,7 +130,7 @@ priv fn Store.rebuild_block(s: Store, block: u64) -> Block needs { Cypher, std.s
     made
 }
 
-pub fn Store.read_block(s: Store, block: u64) -> Block needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.read_block(s: Store, block: u64) -> Block needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let plain = match try s.read_sealed(block_path(s.root, block), "block", block) {
         .Ok(data) => data,
         .Err(e) => {
@@ -161,7 +161,7 @@ pub fn Store.unload(mut s: Store) {
         let i = n - 1 - k
         if !s.blocks[i].loaded { continue }
         held += s.blocks[i].text.len() + s.blocks[i].ends.len() * 4 + s.blocks[i].bloom.len() * 8
-        if held > shunt.INDEX_MEMORY_BYTES && s.blocks[i].saved && k > 0 {
+        if held > angio.INDEX_MEMORY_BYTES && s.blocks[i].saved && k > 0 {
             s.blocks[i] = Block { text: std.bytes.Bytes.new(), ends: [], loaded: false, saved: true, bloom: [] }
         }
     }
@@ -172,7 +172,7 @@ priv fn push_short(mut out: std.bytes.Bytes, text: str) {
     out.push_str(text)
 }
 
-pub fn Store.save_index(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.save_index(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     make_dir("${s.root}/index")?
     for block in 0..s.blocks.len() {
         if !s.blocks[block].saved && s.blocks[block].loaded { s.write_block(block)? }
@@ -204,7 +204,7 @@ pub fn Store.save_index(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random
     }
     let marks: Vec<MarkAt> = []
     for entry in s.marks.entries() { marks.push(MarkAt { slot: entry.0, marks: entry.1.clone() }) }
-    let pending: Vec<shunt.Change> = []
+    let pending: Vec<angio.Change> = []
     for entry in s.pending.entries() {
         for change in entry.1 { pending.push(change.clone()) }
     }
@@ -229,11 +229,11 @@ priv fn short_at(data: [u8], mut at: u64) -> str fails { std.Malformed } {
     text
 }
 
-pub fn Store.load_index(mut s: Store) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.load_index(mut s: Store) -> bool needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     if !exists(s.head_path()) { return false }
     let done = try { s.load_head()? } catch {
         std.Malformed { .. } => false,
-        shunt.Trouble.Missing { .. } | shunt.Trouble.Broken { .. } => false,
+        angio.Trouble.Missing { .. } | angio.Trouble.Broken { .. } => false,
         e => fail e,
     }
     if !done { s.forget_index() }
@@ -264,7 +264,7 @@ pub fn Store.forget_index(mut s: Store) {
     s.deletes = 0
 }
 
-pub fn Store.load_head(mut s: Store) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble, std.Malformed } {
+pub fn Store.load_head(mut s: Store) -> bool needs { Cypher, std.sys.Fs } fails { angio.Trouble, std.Malformed } {
     let plain = s.read_sealed(s.head_path(), "head", 0)?
     let data: [u8] = plain
     let n = std.bytes.load_u64_le(data, 0)
@@ -347,7 +347,7 @@ pub fn Store.load_head(mut s: Store) -> bool needs { Cypher, std.sys.Fs } fails 
     for k in 0..blocks {
         let i = blocks - 1 - k
         if !exists(block_path(s.root, i)) { return false }
-        if held > shunt.INDEX_MEMORY_BYTES { continue }
+        if held > angio.INDEX_MEMORY_BYTES { continue }
         let block = s.read_block(i)?
         let want = std.num.min(BLOCK_ROWS, n - i * BLOCK_ROWS)
         if block.ends.len() < want { return false }
@@ -364,7 +364,7 @@ priv struct Cut {
     at: u64
 }
 
-pub fn Store.replay(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.replay(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
     let cuts: Vec<Cut> = []
     for device in names_in("${s.root}/log")? {
         if !valid_device(device) { continue }
@@ -391,7 +391,7 @@ pub fn Store.replay(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Clock } fa
             for f in found.frames {
                 let opened = open_frame(s.keys, device, bytes, f)
                 if opened.is_none() && !(last && half_written(bytes, f)) && !s.keys.knows(frame_epoch(bytes, f)) {
-                    fail shunt.Trouble.Refused { why: "a key epoch of this store is missing" }
+                    fail angio.Trouble.Refused { why: "a key epoch of this store is missing" }
                 }
                 let .Some(plain) = opened else {
                     if last && half_written(bytes, f) {
@@ -401,7 +401,7 @@ pub fn Store.replay(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Clock } fa
                     }
                     fail broken("damaged log $path")
                 }
-                let change = try { std.json.decode<shunt.Change>(std.text.from_utf8_slice(plain)?)? } catch {
+                let change = try { std.json.decode<angio.Change>(std.text.from_utf8_slice(plain)?)? } catch {
                     _ => fail broken("unreadable record in $path")
                 }
                 wipe(mut plain)
@@ -438,7 +438,7 @@ pub fn Store.bloom_pending(mut s: Store) needs { Cypher, std.sys.Fs } {
     s.unbloomed.clear()
 }
 
-pub fn Store.refresh_blocks(mut s: Store) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.refresh_blocks(mut s: Store) needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let dirty: Vec<u64> = []
     for block in s.dirty_blocks.items_view() { dirty.push(block) }
     s.dirty_blocks = Set.new()
@@ -462,7 +462,7 @@ pub fn Store.refresh_blocks(mut s: Store) needs { Cypher, std.sys.Fs } fails { s
     s.bloom_pending()
 }
 
-pub fn Store.rewrite_segment(mut s: Store, log: u64, seg: u64, drop: Set<str>, below: u64) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.rewrite_segment(mut s: Store, log: u64, seg: u64, drop: Set<str>, below: u64) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let device = s.logs[log].device.clone()
     let path = s.seg_path(device, seg)
     if !exists(path) { return }
@@ -499,7 +499,7 @@ pub fn Store.rewrite_segment(mut s: Store, log: u64, seg: u64, drop: Set<str>, b
 @derive(Copy)
 pub enum Reach { All, Sealed, Sent }
 
-pub fn Store.compact(mut s: Store, drop: Set<str>, reach: Reach) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.compact(mut s: Store, drop: Set<str>, reach: Reach) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     for log in 0..s.logs.len() {
         let device = s.logs[log].device.clone()
         let own = device == s.device
@@ -522,7 +522,7 @@ pub fn Store.compact(mut s: Store, drop: Set<str>, reach: Reach) needs { Cypher,
     }
 }
 
-pub fn Store.drop_trash(mut s: Store) needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.drop_trash(mut s: Store) needs { std.sys.Fs } fails { angio.Trouble } {
     for blob in s.trash {
         if !s.refs.contains(blob) { drop_file(blob_path(s.root, blob))? }
     }
@@ -530,7 +530,7 @@ pub fn Store.drop_trash(mut s: Store) needs { std.sys.Fs } fails { shunt.Trouble
     s.trash.clear()
 }
 
-pub fn Store.sweep_blobs(s: Store) needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.sweep_blobs(s: Store) needs { std.sys.Fs } fails { angio.Trouble } {
     for two in names_in("${s.root}/blobs")? {
         for name in names_in("${s.root}/blobs/$two")? {
             if name.ends_with(".tmp") || (name.len() == 64 && !s.refs.contains(name)) {
@@ -545,7 +545,7 @@ priv fn Store.head_file(s: Store) -> str {
     "${s.root}/index/head.sealed"
 }
 
-pub fn Store.forget_head(s: Store) needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.forget_head(s: Store) needs { std.sys.Fs } fails { angio.Trouble } {
     drop_file(s.head_file())?
 }
 
@@ -555,12 +555,12 @@ pub fn Store.mark_gone_dirty(mut s: Store) {
     }
 }
 
-pub fn Store.rewrite_dirty(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.rewrite_dirty(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     s.refresh_blocks()?
     s.save_index()?
 }
 
-pub fn Store.purge(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.purge(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if s.fresh_dead.len() == 0 && s.trash.is_empty() { return }
     drop_file(s.head_path())?
     if s.fresh_dead.len() > 0 {
@@ -576,14 +576,14 @@ pub fn Store.purge(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fa
     s.save_index()?
 }
 
-pub fn Store.load(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.load(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let path = "${s.root}/format.json"
     let text = read_whole(path)?
     let format = try { std.json.decode<Format1>(std.text.from_utf8_slice(text.view_of())?)? } catch {
         _ => fail broken("cannot read $path")
     }
-    if format.schema != 1 { fail shunt.Trouble.Unsupported { what: "store schema" } }
-    if format.vault != s.keys.vault { fail shunt.Trouble.Refused { why: "this key does not open this store" } }
+    if format.schema != 1 { fail angio.Trouble.Unsupported { what: "store schema" } }
+    if format.vault != s.keys.vault { fail angio.Trouble.Refused { why: "this key does not open this store" } }
     s.load_local()?
     s.load_waiting()?
     let interrupted = s.fresh_dead.len() > 0
@@ -599,20 +599,20 @@ pub fn Store.load(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random, std.
     if interrupted { s.sweep_blobs()? }
 }
 
-priv fn hold_lock(folder: str) -> std.os.Fd needs { std.sys.Fs } fails { shunt.Trouble } {
+priv fn hold_lock(folder: str) -> std.os.Fd needs { std.sys.Fs } fails { angio.Trouble } {
     let fd = try { std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$folder/lock"), .ReadWriteCreate, 384u32)? } catch { e => fail io_trouble(e) }
     try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)? } catch {
         _ => {
             std.sys.Fs.close_quiet(move fd)
-            fail shunt.Trouble.Refused { why: "another program writes this store" }
+            fail angio.Trouble.Refused { why: "another program writes this store" }
         }
     }
     fd
 }
 
-pub fn open(folder: str, device: str, vault: str, epochs: [(u32, Vec<u8>)]) -> Store needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    if !valid_device(device) { fail shunt.Trouble.Refused { why: "a device id is 1 to 64 letters, digits, - and _" } }
-    if !exists("$folder/format.json") { fail shunt.Trouble.Missing { what: "store" } }
+pub fn open(folder: str, device: str, vault: str, epochs: [(u32, Vec<u8>)]) -> Store needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    if !valid_device(device) { fail angio.Trouble.Refused { why: "a device id is 1 to 64 letters, digits, - and _" } }
+    if !exists("$folder/format.json") { fail angio.Trouble.Missing { what: "store" } }
     let keys = Keys.of(vault, epochs)?
     let lock = hold_lock(folder)?
     let s = Store {
@@ -639,8 +639,8 @@ pub fn open(folder: str, device: str, vault: str, epochs: [(u32, Vec<u8>)]) -> S
         untidy: 0,
         ranges: [],
         logs: [],
-        last: shunt.Stamp { wall_ms: 0, count: 0, device: device.clone() },
-        settings: shunt.Settings {},
+        last: angio.Stamp { wall_ms: 0, count: 0, device: device.clone() },
+        settings: angio.Settings {},
         next_seq: 1,
         deletes: 0,
         waste: 0,
@@ -663,7 +663,7 @@ pub fn open(folder: str, device: str, vault: str, epochs: [(u32, Vec<u8>)]) -> S
     s
 }
 
-priv fn lay_out(folder: str, vault: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+priv fn lay_out(folder: str, vault: str) needs { std.sys.Fs } fails { angio.Trouble } {
     make_dir(folder)?
     make_dir("$folder/log")?
     make_dir("$folder/blobs")?
@@ -672,8 +672,8 @@ priv fn lay_out(folder: str, vault: str) needs { std.sys.Fs } fails { shunt.Trou
     replace_file("$folder/format.json", std.bytes.of_str(std.json.encode(format)))?
 }
 
-pub fn create(folder: str, device: str, vault: str, epochs: [(u32, Vec<u8>)]) -> Store needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    if exists("$folder/format.json") { fail shunt.Trouble.Refused { why: "a store exists there already" } }
+pub fn create(folder: str, device: str, vault: str, epochs: [(u32, Vec<u8>)]) -> Store needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    if exists("$folder/format.json") { fail angio.Trouble.Refused { why: "a store exists there already" } }
     let checked = Keys.of(vault, epochs)?
     checked.wipe()
     lay_out(folder, vault)?

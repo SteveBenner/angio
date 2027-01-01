@@ -1,6 +1,6 @@
-namespace shunt_relay
+namespace angio_relay
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.4.0"
 pub const DEFAULT_CAP: u64 = 8_589_934_592
 pub const WORKERS: u64 = 128
 pub const CONNECTIONS: u64 = 256
@@ -13,7 +13,7 @@ struct Options {
 }
 
 fn usage() -> str {
-    "usage: shunt-relay serve --folder DIR --port N [--cap BYTES|NK|NM|NG]"
+    "usage: angio-relay serve --folder DIR --port N [--cap BYTES|NK|NM|NG]"
 }
 
 fn parse_size(text: str) -> Option<u64> {
@@ -66,7 +66,7 @@ fn serve(options: Options) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, 
     prepare_folder(folder)?
     let held = std.sys.Fs.try_lock_path("$folder/lock")?
     let .Some(lock) = move held else {
-        std.sys.Stdio.eprintln("shunt-relay: another relay holds this folder")
+        std.sys.Stdio.eprintln("angio-relay: another relay holds this folder")
         return 1
     }
     defer std.sys.Fs.Lock.release(move lock)
@@ -117,7 +117,7 @@ fn serve(options: Options) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, 
             }
         }
     }
-    std.sys.Stdio.eprintln("shunt-relay: stopped")
+    std.sys.Stdio.eprintln("angio-relay: stopped")
     0
 }
 
@@ -125,8 +125,8 @@ fn run_server(move server: http.BoundServer, signals: std.sys.SignalWatcher) nee
     try {
         server.run_on_signals(signals)?
     } catch {
-        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("shunt-relay: the server failed: $kind")
-        _ => std.sys.Stdio.eprintln("shunt-relay: two routes collide")
+        std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("angio-relay: the server failed: $kind")
+        _ => std.sys.Stdio.eprintln("angio-relay: two routes collide")
     }
 }
 
@@ -146,7 +146,7 @@ fn give_large_blocks_back() -> bool needs { RelayHeap } {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, RelayCrypto, RelayHeap } {
         if !give_large_blocks_back() {
-            std.sys.Stdio.eprintln("shunt-relay: the memory setting was refused, so memory use can grow large")
+            std.sys.Stdio.eprintln("angio-relay: the memory setting was refused, so memory use can grow large")
         }
         match parse_options() {
             .None => {
@@ -157,15 +157,15 @@ pub fn main() -> u8 {
                 serve(options)?
             } catch {
                 std.sys.IoError { kind, path } => {
-                    std.sys.Stdio.eprintln("shunt-relay: $kind at $path")
+                    std.sys.Stdio.eprintln("angio-relay: $kind at $path")
                     1
                 },
                 http.WorkerLimitExceeded { .. } => {
-                    std.sys.Stdio.eprintln("shunt-relay: the system gives too few threads")
+                    std.sys.Stdio.eprintln("angio-relay: the system gives too few threads")
                     1
                 },
                 Refusal { why, .. } => {
-                    std.sys.Stdio.eprintln("shunt-relay: $why")
+                    std.sys.Stdio.eprintln("angio-relay: $why")
                     1
                 },
             },

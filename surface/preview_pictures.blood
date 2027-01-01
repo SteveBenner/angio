@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const PICTURES_MAX: u64 = 48
 
@@ -41,7 +41,7 @@ pub fn Pictures.expect(mut p: Pictures, id: str, side: u32) {
     p.held.push(Held { id: id.clone(), side: side, width: 0u32, height: 0u32, image: ui.ImageId.none(), rgba: [] })
 }
 
-pub fn Pictures.arrive(mut p: Pictures, id: str, side: u32, move picture: Result<shunt.desk.Picture, shunt.Trouble>) {
+pub fn Pictures.arrive(mut p: Pictures, id: str, side: u32, move picture: Result<angio.desk.Picture, angio.Trouble>) {
     let .Some(at) = p.find(id, side) else { return }
     match move picture {
         .Ok(got) => {

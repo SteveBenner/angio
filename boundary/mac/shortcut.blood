@@ -1,4 +1,4 @@
-namespace shunt.mac.shortcut
+namespace angio.mac.shortcut
 
 const SIGNATURE: u32 = 0x50524653
 const ID: u32 = 1
@@ -17,34 +17,34 @@ pub shareable extern service Carbon {
     @target(os: "macos")
     fn application_target() -> u64 = "GetApplicationEventTarget"
     @target(os: "macos")
-    fn install(target: u64, handler: std.ffi.CFn<fn(u64, u64, u64) -> i32>, count: u64, spec: shunt.mac.EventSpec, context: shunt.mac.Obj, mut installed: u64) -> i32 = "InstallEventHandler"
+    fn install(target: u64, handler: std.ffi.CFn<fn(u64, u64, u64) -> i32>, count: u64, spec: angio.mac.EventSpec, context: angio.mac.Obj, mut installed: u64) -> i32 = "InstallEventHandler"
     @target(os: "macos")
     fn remove(installed: u64) -> i32 = "RemoveEventHandler"
     @target(os: "macos")
-    fn register(code: u32, modifiers: u32, move id: shunt.mac.HotKeyId, target: u64, options: u32, mut registered: u64) -> i32 = "RegisterEventHotKey"
+    fn register(code: u32, modifiers: u32, move id: angio.mac.HotKeyId, target: u64, options: u32, mut registered: u64) -> i32 = "RegisterEventHotKey"
     @target(os: "macos")
     fn unregister(registered: u64) -> i32 = "UnregisterEventHotKey"
     @target(os: "macos")
-    @c_symbol("shunt_mac_hotkey")
+    @c_symbol("angio_mac_hotkey")
     fn pressed() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>
 }
 
 pub linear struct Listener {
     registered: u64
     installed: u64
-    inbox: shunt.mac.Obj
+    inbox: angio.mac.Obj
     described: str
 }
 
 @target(os: "macos")
-@c_fn("shunt_mac_hotkey")
-pub fn hotkey_pressed(_call: u64, _event: u64, context: u64) -> i32 needs { shunt.mac.Sys } {
-    if shunt.mac.obj_of(context) is .Some(inbox) {
-        let pool = shunt.mac.Sys.pool_push()
-        if shunt.mac.Sys.count(inbox) < PRESSES_MAX {
-            shunt.mac.Sys.push(inbox, shunt.mac.Sys.null_value(shunt.mac.Sys.null_class()))
+@c_fn("angio_mac_hotkey")
+pub fn hotkey_pressed(_call: u64, _event: u64, context: u64) -> i32 needs { angio.mac.Sys } {
+    if angio.mac.obj_of(context) is .Some(inbox) {
+        let pool = angio.mac.Sys.pool_push()
+        if angio.mac.Sys.count(inbox) < PRESSES_MAX {
+            angio.mac.Sys.push(inbox, angio.mac.Sys.null_value(angio.mac.Sys.null_class()))
         }
-        shunt.mac.Sys.pool_pop(pool)
+        angio.mac.Sys.pool_pop(pool)
     }
     DONE
 }
@@ -114,7 +114,7 @@ pub fn key_code(key: str) -> Option<u32> {
     }
 }
 
-fn modifiers(keys: shunt.shortcut.Keys) -> u32 {
+fn modifiers(keys: angio.shortcut.Keys) -> u32 {
     let out: u32 = 0
     if keys.logo { out |= COMMAND }
     if keys.shift { out |= SHIFT }
@@ -124,8 +124,8 @@ fn modifiers(keys: shunt.shortcut.Keys) -> u32 {
 }
 
 pub fn holder(spoken: str) -> Option<str> {
-    let .Some(keys) = shunt.shortcut.parse(spoken) else { return .None }
-    match shunt.shortcut.spoken(keys) {
+    let .Some(keys) = angio.shortcut.parse(spoken) else { return .None }
+    match angio.shortcut.spoken(keys) {
         "Ctrl+Shift+V" => .Some("Terminal (paste)")
         "Ctrl+Shift+C" => .Some("Terminal (copy)")
         "Super+Space" => .Some("Spotlight")
@@ -156,7 +156,7 @@ pub fn holder(spoken: str) -> Option<str> {
     }
 }
 
-fn described(keys: shunt.shortcut.Keys) -> str {
+fn described(keys: angio.shortcut.Keys) -> str {
     let out = ""
     if keys.ctrl { out.push("Ctrl+") }
     if keys.alt { out.push("Option+") }
@@ -166,53 +166,53 @@ fn described(keys: shunt.shortcut.Keys) -> str {
     out
 }
 
-pub fn listen(_env: std.sys.EnvMap, _app_id: str, spoken: str) -> Listener needs { shunt.mac.Sys, Carbon } fails { shunt.Trouble } {
-    shunt.mac.require_main("the global shortcut")?
-    let chosen = if spoken.len == 0 { shunt.shortcut.DEFAULT_KEYS.clone() } else { spoken.clone() }
-    let .Some(keys) = shunt.shortcut.parse(chosen) else { fail shunt.Trouble.Refused { why: "a shortcut needs Cmd, Ctrl, or Option and one key" } }
-    let .Some(code) = key_code(keys.key) else { fail shunt.Trouble.Unsupported { what: "this key in a shortcut" } }
-    let pool = shunt.mac.Sys.pool_push()
-    defer shunt.mac.Sys.pool_pop(pool)
-    let _ = shunt.mac.application()
-    let inbox = shunt.mac.Sys.retain(shunt.mac.Sys.array_new(shunt.mac.Sys.array_class()))
+pub fn listen(_env: std.sys.EnvMap, _app_id: str, spoken: str) -> Listener needs { angio.mac.Sys, Carbon } fails { angio.Trouble } {
+    angio.mac.require_main("the global shortcut")?
+    let chosen = if spoken.len == 0 { angio.shortcut.DEFAULT_KEYS.clone() } else { spoken.clone() }
+    let .Some(keys) = angio.shortcut.parse(chosen) else { fail angio.Trouble.Refused { why: "a shortcut needs Cmd, Ctrl, or Option and one key" } }
+    let .Some(code) = key_code(keys.key) else { fail angio.Trouble.Unsupported { what: "this key in a shortcut" } }
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let _ = angio.mac.application()
+    let inbox = angio.mac.Sys.retain(angio.mac.Sys.array_new(angio.mac.Sys.array_class()))
     let target = Carbon.application_target()
-    let spec = shunt.mac.EventSpec { class: KEYBOARD_CLASS, kind: HOTKEY_PRESSED }
+    let spec = angio.mac.EventSpec { class: KEYBOARD_CLASS, kind: HOTKEY_PRESSED }
     let installed: u64 = 0
     let status = Carbon.install(target, Carbon.pressed(), 1, spec, inbox, mut installed)
     if status != DONE {
-        shunt.mac.Sys.release(inbox)
-        fail shunt.Trouble.Broken { why: "the system did not watch for the shortcut, status $status" }
+        angio.mac.Sys.release(inbox)
+        fail angio.Trouble.Broken { why: "the system did not watch for the shortcut, status $status" }
     }
     let registered: u64 = 0
-    let id = shunt.mac.HotKeyId { signature: SIGNATURE, id: ID }
+    let id = angio.mac.HotKeyId { signature: SIGNATURE, id: ID }
     let kept = Carbon.register(code, modifiers(keys), move id, target, EXCLUSIVE, mut registered)
     if kept != DONE {
         let _ = Carbon.remove(installed)
-        shunt.mac.Sys.release(inbox)
-        if kept == TAKEN { fail shunt.Trouble.Refused { why: "another app holds these keys" } }
-        fail shunt.Trouble.Broken { why: "the system refused the shortcut, status $kept" }
+        angio.mac.Sys.release(inbox)
+        if kept == TAKEN { fail angio.Trouble.Refused { why: "another app holds these keys" } }
+        fail angio.Trouble.Broken { why: "the system refused the shortcut, status $kept" }
     }
     Listener { registered, installed, inbox, described: described(keys) }
 }
 
-pub fn Listener.turn(mut l: Listener) -> u64 needs { shunt.mac.Sys } fails { shunt.Trouble } {
-    if shunt.mac.on_main_thread() { shunt.mac.pump() }
-    let pool = shunt.mac.Sys.pool_push()
-    defer shunt.mac.Sys.pool_pop(pool)
-    let presses = shunt.mac.Sys.count(l.inbox)
-    if presses > 0 { shunt.mac.Sys.clear(l.inbox) }
+pub fn Listener.turn(mut l: Listener) -> u64 needs { angio.mac.Sys } fails { angio.Trouble } {
+    if angio.mac.on_main_thread() { angio.mac.pump() }
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let presses = angio.mac.Sys.count(l.inbox)
+    if presses > 0 { angio.mac.Sys.clear(l.inbox) }
     presses
 }
 
-pub fn Listener.standing(_l: Listener) -> shunt.shortcut.Standing { shunt.shortcut.Standing.Active }
+pub fn Listener.standing(_l: Listener) -> angio.shortcut.Standing { angio.shortcut.Standing.Active }
 
 pub fn Listener.described(l: Listener) -> str { l.described.clone() }
 
 pub fn Listener.wake_fd(_l: Listener) -> i32 { -1 }
 
-pub fn Listener.end(move l: Listener) needs { shunt.mac.Sys, Carbon } {
+pub fn Listener.end(move l: Listener) needs { angio.mac.Sys, Carbon } {
     let Listener { registered, installed, inbox, .. } = move l
     let _ = Carbon.unregister(registered)
     let _ = Carbon.remove(installed)
-    shunt.mac.Sys.release(inbox)
+    angio.mac.Sys.release(inbox)
 }

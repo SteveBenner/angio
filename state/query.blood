@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 priv const LIMIT_MAX: u64 = 500
 priv const NEEDLE_MAX: u64 = 256
@@ -106,7 +106,7 @@ priv fn may_hold(bloom: Vec<u64>, needle: [u8]) -> bool {
     true
 }
 
-pub fn Store.fits(s: Store, slot: u64, ask: shunt.Ask, reader: shunt.Reader) -> bool {
+pub fn Store.fits(s: Store, slot: u64, ask: angio.Ask, reader: angio.Reader) -> bool {
     if !s.visible(slot, reader) { return false }
     let h = s.heads[slot]
     if ask.kind is .Some(kind) {
@@ -117,8 +117,8 @@ pub fn Store.fits(s: Store, slot: u64, ask: shunt.Ask, reader: shunt.Reader) -> 
     !ask.pinned || h.pinned
 }
 
-pub fn Store.scan_block(s: Store, number: u64, block: Block, ask: shunt.Ask, reader: shunt.Reader, needle: [u8], folded: [u8], mut matcher: fuzzy.Matcher, after: Option<Key>, mut top: Vec<Key>, limit: u64) -> Option<shunt.Trouble> needs { Cypher, std.sys.Fs } {
-    let failed: Option<shunt.Trouble> = .None
+pub fn Store.scan_block(s: Store, number: u64, block: Block, ask: angio.Ask, reader: angio.Reader, needle: [u8], folded: [u8], mut matcher: fuzzy.Matcher, after: Option<Key>, mut top: Vec<Key>, limit: u64) -> Option<angio.Trouble> needs { Cypher, std.sys.Fs } {
+    let failed: Option<angio.Trouble> = .None
     let data: [u8] = block.text.view_of()
     let deep = folded.len() >= 3 && may_hold(block.bloom, folded)
     let base = number * BLOCK_ROWS
@@ -160,7 +160,7 @@ pub fn Store.scan_block(s: Store, number: u64, block: Block, ask: shunt.Ask, rea
     failed
 }
 
-pub fn Store.row_from(s: Store, key: Key, block: Block) -> shunt.Row {
+pub fn Store.row_from(s: Store, key: Key, block: Block) -> angio.Row {
     let slot = key.slot
     let h = s.heads[slot]
     let data: [u8] = block.text.view_of()
@@ -172,7 +172,7 @@ pub fn Store.row_from(s: Store, key: Key, block: Block) -> shunt.Row {
         if mark.title is .Some(changed) { title = changed.clone() }
         if mark.folder is .Some(named) { folder = named.clone() }
     }
-    shunt.Row {
+    angio.Row {
         id: s.ids[slot].clone(),
         kind: kind_of(h.kind),
         title,
@@ -192,7 +192,7 @@ pub fn Store.row_from(s: Store, key: Key, block: Block) -> shunt.Row {
     }
 }
 
-pub fn Store.newest(s: Store, kind: Option<shunt.Kind>) -> Option<u64> {
+pub fn Store.newest(s: Store, kind: Option<angio.Kind>) -> Option<u64> {
     let best: Option<Key> = .None
     let by_command: Option<Key> = .None
     for slot in 0..s.heads.len() {
@@ -219,18 +219,18 @@ pub fn Store.newest(s: Store, kind: Option<shunt.Kind>) -> Option<u64> {
     .Some(found.slot)
 }
 
-pub fn Store.newer_hidden(s: Store, reader: shunt.Reader) -> bool {
+pub fn Store.newer_hidden(s: Store, reader: angio.Reader) -> bool {
     let .Some(slot) = s.newest(.None) else { return false }
     !s.visible(slot, reader)
 }
 
-pub fn Store.latest(s: Store, kind: Option<shunt.Kind>, reader: shunt.Reader) -> str fails { shunt.Trouble } {
-    let .Some(slot) = s.newest(kind) else { fail shunt.Trouble.Missing { what: "clip" } }
-    if !s.visible(slot, reader) { fail shunt.Trouble.Hidden }
+pub fn Store.latest(s: Store, kind: Option<angio.Kind>, reader: angio.Reader) -> str fails { angio.Trouble } {
+    let .Some(slot) = s.newest(kind) else { fail angio.Trouble.Missing { what: "clip" } }
+    if !s.visible(slot, reader) { fail angio.Trouble.Hidden }
     s.ids[slot].clone()
 }
 
-pub fn Store.page(s: Store, ask: shunt.Ask, reader: shunt.Reader, stop: () -> bool) -> shunt.Page needs { Cypher, std.sys.Fs } {
+pub fn Store.page(s: Store, ask: angio.Ask, reader: angio.Reader, stop: () -> bool) -> angio.Page needs { Cypher, std.sys.Fs } {
     let limit = std.num.clamp(ask.limit, 1, LIMIT_MAX)
     let hidden = s.hidden_count()
     let newer_hidden = s.newer_hidden(reader)
@@ -238,7 +238,7 @@ pub fn Store.page(s: Store, ask: shunt.Ask, reader: shunt.Reader, stop: () -> bo
     if !ask.cursor.is_empty() {
         after = cursor_key(ask.cursor)
         if after.is_none() {
-            return shunt.Page { rows: [], cursor: "", hidden, serial: ask.serial, trouble: .Some(shunt.Trouble.Refused { why: "unknown cursor" }), newer_hidden }
+            return angio.Page { rows: [], cursor: "", hidden, serial: ask.serial, trouble: .Some(angio.Trouble.Refused { why: "unknown cursor" }), newer_hidden }
         }
     }
     let raw: view str = ask.text[0..ask.text.floor_char_boundary(std.num.min(ask.text.len(), NEEDLE_MAX))]
@@ -246,7 +246,7 @@ pub fn Store.page(s: Store, ask: shunt.Ask, reader: shunt.Reader, stop: () -> bo
     let folded = Vec.with_capacity<u8>(needle.len())
     for i in 0..needle.len() { folded.push(lower(needle[i])) }
     let top: Vec<Key> = []
-    let trouble: Option<shunt.Trouble> = .None
+    let trouble: Option<angio.Trouble> = .None
     if needle.is_empty() {
         let total = s.heads.len()
         for k in 0..total {
@@ -278,7 +278,7 @@ pub fn Store.page(s: Store, ask: shunt.Ask, reader: shunt.Reader, stop: () -> bo
     }
     let more = top.len() > limit
     let shown = std.num.min(top.len(), limit)
-    let rows: Vec<shunt.Row> = []
+    let rows: Vec<angio.Row> = []
     for i in 0..shown {
         let key = top[i]
         let number = key.slot / BLOCK_ROWS
@@ -294,10 +294,10 @@ pub fn Store.page(s: Store, ask: shunt.Ask, reader: shunt.Reader, stop: () -> bo
         }
     }
     let cursor = if more { cursor_text(top[shown - 1]) } else { "" }
-    shunt.Page { rows, cursor, hidden, serial: ask.serial, trouble, newer_hidden }
+    angio.Page { rows, cursor, hidden, serial: ask.serial, trouble, newer_hidden }
 }
 
-pub fn Store.read_clip(s: Store, slot: u64) -> shunt.Clip needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.read_clip(s: Store, slot: u64) -> angio.Clip needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let h = s.heads[slot]
     let device = s.logs[h.log.to_u64()].device.clone()
     let path = s.seg_path(device, h.seg.to_u64())
@@ -309,9 +309,9 @@ pub fn Store.read_clip(s: Store, slot: u64) -> shunt.Clip needs { Cypher, std.sy
     let bytes: [u8] = data.view_of()
     let .Some(found) = scan(bytes, 0) else { fail broken("damaged log $path") }
     if found.frames.len() != 1 { fail broken("damaged log $path") }
-    if !s.keys.knows(frame_epoch(bytes, found.frames[0])) { fail shunt.Trouble.Refused { why: "a key epoch of this store is missing" } }
+    if !s.keys.knows(frame_epoch(bytes, found.frames[0])) { fail angio.Trouble.Refused { why: "a key epoch of this store is missing" } }
     let .Some(plain) = open_frame(s.keys, device, bytes, found.frames[0]) else { fail broken("damaged log $path") }
-    let change = try { std.json.decode<shunt.Change>(std.text.from_utf8_slice(plain)?)? } catch {
+    let change = try { std.json.decode<angio.Change>(std.text.from_utf8_slice(plain)?)? } catch {
         _ => fail broken("unreadable record in $path")
     }
     wipe(mut plain)
@@ -320,7 +320,7 @@ pub fn Store.read_clip(s: Store, slot: u64) -> shunt.Clip needs { Cypher, std.sy
     clip.clone()
 }
 
-pub fn Store.plain_text(s: Store, slot: u64) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.plain_text(s: Store, slot: u64) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let clip = s.read_clip(slot)?
     let out = std.bytes.Bytes.new()
     for f in clip.formats {
@@ -332,14 +332,14 @@ pub fn Store.plain_text(s: Store, slot: u64) -> Vec<u8> needs { Cypher, std.sys.
     out.into_vec()
 }
 
-pub fn Store.slot_for(s: Store, id: str, reader: shunt.Reader) -> u64 fails { shunt.Trouble } {
-    let .Some(found) = s.slots.lookup(id) else { fail shunt.Trouble.Missing { what: "clip" } }
+pub fn Store.slot_for(s: Store, id: str, reader: angio.Reader) -> u64 fails { angio.Trouble } {
+    let .Some(found) = s.slots.lookup(id) else { fail angio.Trouble.Missing { what: "clip" } }
     let slot = found.to_u64()
-    if !s.visible(slot, reader) { fail shunt.Trouble.Hidden }
+    if !s.visible(slot, reader) { fail angio.Trouble.Hidden }
     slot
 }
 
-pub fn Store.clip(s: Store, id: str, reader: shunt.Reader) -> shunt.Clip needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.clip(s: Store, id: str, reader: angio.Reader) -> angio.Clip needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let slot = s.slot_for(id, reader)?
     let clip = s.read_clip(slot)?
     if s.marks.get_view(slot.to_u32()) is .Some(mark) {
@@ -358,15 +358,15 @@ pub fn Store.clip(s: Store, id: str, reader: shunt.Reader) -> shunt.Clip needs {
     clip
 }
 
-pub fn Store.payload(s: Store, id: str, mime: str, reader: shunt.Reader) -> shunt.Payload needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.payload(s: Store, id: str, mime: str, reader: angio.Reader) -> angio.Payload needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let clip = s.clip(id, reader)?
     for f in clip.formats {
-        if f.mime == mime { return shunt.Payload { mime: mime.clone(), data: s.format_bytes(f)? } }
+        if f.mime == mime { return angio.Payload { mime: mime.clone(), data: s.format_bytes(f)? } }
     }
-    fail shunt.Trouble.Missing { what: "format" }
+    fail angio.Trouble.Missing { what: "format" }
 }
 
-pub fn Store.usage(s: Store) -> shunt.Usage {
+pub fn Store.usage(s: Store) -> angio.Usage {
     let clips: u64 = 0
     let pinned: u64 = 0
     let oldest: i64 = 0
@@ -377,5 +377,5 @@ pub fn Store.usage(s: Store) -> shunt.Usage {
         if h.pinned { pinned += 1 }
         if oldest == 0 || h.made_ms < oldest { oldest = h.made_ms }
     }
-    shunt.Usage { clips, bytes: s.live_bytes, pinned, hidden: s.hidden_count(), agent_bytes: s.command_bytes, oldest_ms: oldest }
+    angio.Usage { clips, bytes: s.live_bytes, pinned, hidden: s.hidden_count(), agent_bytes: s.command_bytes, oldest_ms: oldest }
 }

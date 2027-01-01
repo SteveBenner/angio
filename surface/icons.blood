@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 @derive(std.Eq, Copy, std.Show)
 pub enum Glyph {

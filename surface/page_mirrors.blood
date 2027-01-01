@@ -1,8 +1,8 @@
-namespace shunt.window
+namespace angio.window
 
 pub fn mirrors_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
     let .Some(facts) = s.facts else { return }
-    for i in 0..shunt.MIRRORS_MAX {
+    for i in 0..angio.MIRRORS_MAX {
         if i >= facts.mirrors.len() {
             out.push(.Mirror { at: i })
         } else if s.ask == (SettingsAsk.MirrorDrop { at: i }) {
@@ -18,7 +18,7 @@ pub fn draw_mirrors(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
     ctl_title(k, mut v, "Mirrors")
     let .Some(facts) = s.facts else { return }
     let y = ctl_lines(k, mut v, "A mirror is a folder that holds the same encrypted history, on a disk, a USB drive, or a network share. Up to three.", .Body, k.text_quiet, 0.0, 56.0, 672.0, 3u64) + 16.0
-    for i in 0..shunt.MIRRORS_MAX {
+    for i in 0..angio.MIRRORS_MAX {
         ctl_icon(k, mut v, "folder$i", .Folder, 2.0, y + 18.0, 16.0, k.text_quiet)
         if i >= facts.mirrors.len() {
             ctl_text(k, mut v, "Not used", .Body, k.text_quiet, 32.0, y + 16.0, 300.0, .Left)

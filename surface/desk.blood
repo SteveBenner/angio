@@ -1,4 +1,4 @@
-namespace shunt.desk
+namespace angio.desk
 
 @derive(std.Eq, Copy, std.Show)
 pub enum Prune {
@@ -38,10 +38,10 @@ pub struct Reader {
 }
 
 pub struct Facts {
-    pub usage: shunt.Usage
-    pub settings: shunt.Settings
-    pub devices: Vec<shunt.DeviceInfo>
-    pub mirrors: Vec<shunt.MirrorReport>
+    pub usage: angio.Usage
+    pub settings: angio.Settings
+    pub devices: Vec<angio.DeviceInfo>
+    pub mirrors: Vec<angio.MirrorReport>
     pub chats: Vec<Chat>
     pub reasons: Vec<Reason>
     pub apps_seen: Vec<str>
@@ -53,17 +53,17 @@ pub struct Facts {
     pub last_target: str
     pub first_start: bool
     pub serial: u64
-    pub trouble: Option<shunt.Trouble>
+    pub trouble: Option<angio.Trouble>
     pub joined: Option<str> = .None
-    pub relay: shunt.RelayReport = shunt.RelayReport {}
+    pub relay: angio.RelayReport = angio.RelayReport {}
 }
 
 pub struct Look {
-    pub clip: shunt.Clip
-    pub marks: shunt.Marks
+    pub clip: angio.Clip
+    pub marks: angio.Marks
     pub text: Option<str>
     pub cut: bool
-    pub parts: Vec<shunt.Row>
+    pub parts: Vec<angio.Row>
 }
 
 pub struct Picture {
@@ -87,7 +87,7 @@ pub enum Wish {
     Resume
     Cap { bytes: Option<u64> }
     PruneNow { how: Prune }
-    DeleteRange { order: shunt.DeleteOrder, only_here: bool }
+    DeleteRange { order: angio.DeleteOrder, only_here: bool }
     AddMirror { folder: str }
     DropMirror { id: str }
     IgnoreApp { app: str, on: bool }
@@ -95,7 +95,7 @@ pub enum Wish {
     Shortcut { keys: str }
     Theme { name: str }
     Scale { value: f64 }
-    Shape { shape: shunt.PanelShape }
+    Shape { shape: angio.PanelShape }
     StartAtLogin { on: bool }
     ReadImages { on: bool }
     ReaderAsked
@@ -118,18 +118,18 @@ pub enum Said {
     Done
     Clip { id: str }
     Freed { freed: Freed }
-    Removed { also: Vec<shunt.DeviceInfo> }
+    Removed { also: Vec<angio.DeviceInfo> }
 }
 
 pub shareable service Desk {
     fn facts() -> Facts
-    fn page(ask: shunt.Ask) -> shunt.Page
-    fn look(id: str) -> Look fails { shunt.Trouble }
-    fn picture(id: str, side: u32) -> Picture fails { shunt.Trouble }
+    fn page(ask: angio.Ask) -> angio.Page
+    fn look(id: str) -> Look fails { angio.Trouble }
+    fn picture(id: str, side: u32) -> Picture fails { angio.Trouble }
     fn would_free(how: Prune) -> Freed
-    fn would_delete(order: shunt.DeleteOrder) -> Freed
-    fn pick_folder(title: str) -> Option<str> fails { shunt.Trouble }
-    fn pairing_code() -> str fails { shunt.Trouble }
-    fn recovery_code() -> str fails { shunt.Trouble }
-    fn wish(move w: Wish) -> Said fails { shunt.Trouble }
+    fn would_delete(order: angio.DeleteOrder) -> Freed
+    fn pick_folder(title: str) -> Option<str> fails { angio.Trouble }
+    fn pairing_code() -> str fails { angio.Trouble }
+    fn recovery_code() -> str fails { angio.Trouble }
+    fn wish(move w: Wish) -> Said fails { angio.Trouble }
 }

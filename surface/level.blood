@@ -1,8 +1,8 @@
-namespace shunt.window
+namespace angio.window
 
 priv const LEVEL_DEPTH: f32 = 3.0
 priv const LEVEL_SLICES: u64 = 24
-priv const HOLD_NS: u64 = shunt.HOLD_MS * 1_000_000
+priv const HOLD_NS: u64 = angio.HOLD_MS * 1_000_000
 priv const BACK_NS: u64 = 220_000_000
 priv const STEP_NS: u64 = 250_000_000
 
@@ -165,8 +165,8 @@ pub fn Hold.tick(mut h: Hold, now_ns: u64) -> bool {
 
 pub fn Hold.left_ms(h: Hold, now_ns: u64) -> u64 {
     if h.done { return 0u64 }
-    if !(h.began_ns is .Some(_)) { return shunt.HOLD_MS }
-    shunt.HOLD_MS - std.num.min(h.back_ns / 1_000_000u64, shunt.HOLD_MS)
+    if !(h.began_ns is .Some(_)) { return angio.HOLD_MS }
+    angio.HOLD_MS - std.num.min(h.back_ns / 1_000_000u64, angio.HOLD_MS)
 }
 
 pub fn Hold.flowing_back(h: Hold, now_ns: u64) -> bool { !(h.began_ns is .Some(_)) && h.back_ns > 0u64 && now_ns < h.back_ns + BACK_NS }

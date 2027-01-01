@@ -1,4 +1,4 @@
-namespace shunt.board
+namespace angio.board
 
 const FORMAT_WAIT_NS: u64 = 5_000_000_000
 const READ_WAIT_NS: u64 = 20_000_000_000
@@ -48,13 +48,13 @@ struct Transfer {
 }
 
 linear struct Owner {
-    conn: shunt.x11.Conn
+    conn: angio.x11.Conn
     atoms: Atoms
     window: u32
     since: u32
     owned: bool
     primary: bool
-    payloads: Vec<shunt.Payload>
+    payloads: Vec<angio.Payload>
     served: Vec<Served>
     transfers: Vec<Transfer>
 }
@@ -69,9 +69,9 @@ pub linear struct Hub {
 }
 
 linear struct Watch {
-    conn: shunt.x11.Conn
+    conn: angio.x11.Conn
     atoms: Atoms
-    fixes: shunt.x11.Fixes
+    fixes: angio.x11.Fixes
     window: u32
     slot: u64
 }
@@ -84,14 +84,14 @@ struct Wanted {
 enum Taken {
     Nothing
     Superseded
-    Clip { capture: shunt.Capture }
+    Clip { capture: angio.Capture }
 }
 
-fn gone(what: str) -> shunt.Trouble { shunt.Trouble.Away { what: what.clone() } }
+fn gone(what: str) -> angio.Trouble { angio.Trouble.Away { what: what.clone() } }
 
-fn intern(mut c: shunt.x11.Conn) -> Atoms needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn intern(mut c: angio.x11.Conn) -> Atoms needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let data: Vec<u32> = []
-    for i in 0..SLOTS { data.push(c.atom("SHUNT_DATA_$i")?) }
+    for i in 0..SLOTS { data.push(c.atom("ANGIO_DATA_$i")?) }
     Atoms {
         clipboard: c.atom("CLIPBOARD")?
         targets: c.atom("TARGETS")?
@@ -108,7 +108,7 @@ fn words(data: [u8]) -> Vec<u32> {
     let out: Vec<u32> = []
     let at: u64 = 0
     while at + 4 <= data.len() {
-        out.push(shunt.x11.get32(data, at))
+        out.push(angio.x11.get32(data, at))
         at += 4
     }
     out
@@ -116,40 +116,40 @@ fn words(data: [u8]) -> Vec<u32> {
 
 fn pack(values: [u32]) -> Vec<u8> {
     let out: Vec<u8> = []
-    for value in values { shunt.x11.put32(mut out, value) }
+    for value in values { angio.x11.put32(mut out, value) }
     out
 }
 
-fn drain_property(mut c: shunt.x11.Conn, window: u32, property: u32, budget: u64) -> Option<shunt.x11.Property> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let found = c.property(window, property, 0, shunt.x11.READ_WORDS)?
+fn drain_property(mut c: angio.x11.Conn, window: u32, property: u32, budget: u64) -> Option<angio.x11.Property> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let found = c.property(window, property, 0, angio.x11.READ_WORDS)?
     let .Some(head) = move found else { return .None }
     while head.after > 0 {
         let known = head.data.len() + head.after
-        if known > budget { fail shunt.Trouble.TooLarge { bytes: known } }
-        let more = c.property(window, property, (head.data.len() / 4).to_u32(), shunt.x11.READ_WORDS)?
-        let .Some(part) = move more else { fail shunt.x11.broken("a property that vanished") }
-        if part.data.is_empty() { fail shunt.x11.broken("a property that does not end") }
+        if known > budget { fail angio.Trouble.TooLarge { bytes: known } }
+        let more = c.property(window, property, (head.data.len() / 4).to_u32(), angio.x11.READ_WORDS)?
+        let .Some(part) = move more else { fail angio.x11.broken("a property that vanished") }
+        if part.data.is_empty() { fail angio.x11.broken("a property that does not end") }
         head.data.push_bytes(part.data.view_of())
         head.after = part.after
     }
-    if head.data.len() > budget { fail shunt.Trouble.TooLarge { bytes: head.data.len() } }
+    if head.data.len() > budget { fail angio.Trouble.TooLarge { bytes: head.data.len() } }
     c.delete_property(window, property)?
     .Some(move head)
 }
 
-fn drop_property_events(mut c: shunt.x11.Conn, window: u32, property: u32) {
-    c.events.retain({ packet => !((packet[0] & 0x7f) == shunt.x11.PROPERTY_NOTIFY && shunt.x11.get32(packet.view_of(), 4) == window && shunt.x11.get32(packet.view_of(), 8) == property) })
+fn drop_property_events(mut c: angio.x11.Conn, window: u32, property: u32) {
+    c.events.retain({ packet => !((packet[0] & 0x7f) == angio.x11.PROPERTY_NOTIFY && angio.x11.get32(packet.view_of(), 4) == window && angio.x11.get32(packet.view_of(), 8) == property) })
 }
 
-fn fetch(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, target: u32, property: u32, budget: u64, until_ns: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn fetch(mut c: angio.x11.Conn, atoms: Atoms, window: u32, target: u32, property: u32, budget: u64, until_ns: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let deadline = std.num.min(std.sys.Clock.now() + FORMAT_WAIT_NS, until_ns)
     c.collect()?
-    c.events.retain({ packet => (packet[0] & 0x7f) != shunt.x11.SELECTION_NOTIFY })
+    c.events.retain({ packet => (packet[0] & 0x7f) != angio.x11.SELECTION_NOTIFY })
     c.delete_property(window, property)?
     c.convert(window, atoms.clipboard, target, property)?
-    let answered = c.wait_event({ packet => (packet[0] & 0x7f) == shunt.x11.SELECTION_NOTIFY && shunt.x11.get32(packet.view_of(), 8) == window && shunt.x11.get32(packet.view_of(), 16) == target }, deadline)?
-    let .Some(event) = move answered else { fail shunt.Trouble.TimedOut { what: "the clipboard owner" } }
-    if shunt.x11.get32(event.view_of(), 20) == 0 { return .None }
+    let answered = c.wait_event({ packet => (packet[0] & 0x7f) == angio.x11.SELECTION_NOTIFY && angio.x11.get32(packet.view_of(), 8) == window && angio.x11.get32(packet.view_of(), 16) == target }, deadline)?
+    let .Some(event) = move answered else { fail angio.Trouble.TimedOut { what: "the clipboard owner" } }
+    if angio.x11.get32(event.view_of(), 20) == 0 { return .None }
     let peeked = c.property(window, property, 0, 1)?
     let .Some(first) = move peeked else { return .None }
     if first.kind != atoms.incr {
@@ -157,19 +157,19 @@ fn fetch(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, target: u32, property
         let .Some(found) = move whole else { return .None }
         return .Some(found.data.clone())
     }
-    let bound = shunt.x11.get32(first.data.view_of(), 0).to_u64()
-    if bound > budget { fail shunt.Trouble.TooLarge { bytes: bound } }
+    let bound = angio.x11.get32(first.data.view_of(), 0).to_u64()
+    if bound > budget { fail angio.Trouble.TooLarge { bytes: bound } }
     drop_property_events(mut c, window, property)
     c.delete_property(window, property)?
     let out: Vec<u8> = Vec.with_capacity(bound)
     loop {
-        let news = c.wait_event({ packet => (packet[0] & 0x7f) == shunt.x11.PROPERTY_NOTIFY && shunt.x11.get32(packet.view_of(), 4) == window && shunt.x11.get32(packet.view_of(), 8) == property && packet[16] == 0 }, deadline)?
-        if news is .None { fail shunt.Trouble.TimedOut { what: "an incremental transfer" } }
-        let part = drain_property(mut c, window, property, shunt.x11.REPLY_MAX_BYTES + budget)?
+        let news = c.wait_event({ packet => (packet[0] & 0x7f) == angio.x11.PROPERTY_NOTIFY && angio.x11.get32(packet.view_of(), 4) == window && angio.x11.get32(packet.view_of(), 8) == property && packet[16] == 0 }, deadline)?
+        if news is .None { fail angio.Trouble.TimedOut { what: "an incremental transfer" } }
+        let part = drain_property(mut c, window, property, angio.x11.REPLY_MAX_BYTES + budget)?
         let .Some(found) = move part else { continue }
         if found.data.is_empty() { break }
         out.push_bytes(found.data.view_of())
-        if out.len() > budget { fail shunt.Trouble.TooLarge { bytes: out.len() } }
+        if out.len() > budget { fail angio.Trouble.TooLarge { bytes: out.len() } }
     }
     .Some(out)
 }
@@ -248,8 +248,8 @@ fn plan(offered: [u32], names: [str]) -> Vec<Wanted> {
     out
 }
 
-fn class_of(mut c: shunt.x11.Conn, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let found = c.property(window, shunt.x11.WM_CLASS_ATOM, 0, 128)?
+fn class_of(mut c: angio.x11.Conn, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let found = c.property(window, angio.x11.WM_CLASS_ATOM, 0, 128)?
     let .Some(value) = move found else { return "" }
     let parts: Vec<str> = []
     let from: u64 = 0
@@ -263,20 +263,20 @@ fn class_of(mut c: shunt.x11.Conn, window: u32) -> str needs { std.sys.Net, std.
     parts[1].clone()
 }
 
-fn leader_of(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn leader_of(mut c: angio.x11.Conn, atoms: Atoms, window: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let named = c.property(window, atoms.client_leader, 0, 1)?
     if named is .Some(value) {
-        let leader = shunt.x11.get32(value.data.view_of(), 0)
+        let leader = angio.x11.get32(value.data.view_of(), 0)
         if leader != 0 && leader != window { return leader }
     }
-    let hints = c.property(window, shunt.x11.WM_HINTS_ATOM, 0, 9)?
+    let hints = c.property(window, angio.x11.WM_HINTS_ATOM, 0, 9)?
     if hints is .Some(value) {
-        if value.data.len() >= 36 && (shunt.x11.get32(value.data.view_of(), 0) & 64) != 0 { return shunt.x11.get32(value.data.view_of(), 32) }
+        if value.data.len() >= 36 && (angio.x11.get32(value.data.view_of(), 0) & 64) != 0 { return angio.x11.get32(value.data.view_of(), 32) }
     }
     0
 }
 
-fn named_app(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn named_app(mut c: angio.x11.Conn, atoms: Atoms, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let own = class_of(mut c, window)?
     if own.len > 0 { return own }
     let leader = leader_of(mut c, atoms, window)?
@@ -284,7 +284,7 @@ fn named_app(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> str needs { st
     class_of(mut c, leader)?
 }
 
-fn app_of(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn app_of(mut c: angio.x11.Conn, atoms: Atoms, window: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let found = try named_app(mut c, atoms, window)
     match move found {
         .Ok(name) => name.clone()
@@ -294,14 +294,14 @@ fn app_of(mut c: shunt.x11.Conn, atoms: Atoms, window: u32) -> str needs { std.s
     }
 }
 
-fn link_of(payloads: [shunt.Payload]) -> str {
+fn link_of(payloads: [angio.Payload]) -> str {
     for payload in payloads {
         if payload.mime != "text/x-moz-url" { continue }
         let data = payload.data.view_of()
         let out: Vec<u8> = []
         let at: u64 = 0
         while at + 2 <= data.len() && out.len() < 8_192 {
-            let unit = shunt.x11.get16(data, at)
+            let unit = angio.x11.get16(data, at)
             if unit == 10 || unit == 0 || unit >= 0x80 { break }
             out.push(unit.to_u8())
             at += 2
@@ -311,21 +311,21 @@ fn link_of(payloads: [shunt.Payload]) -> str {
     ""
 }
 
-fn newer_owner(mut c: shunt.x11.Conn, fixes: Option<shunt.x11.Fixes>, own: u32) -> bool needs { std.sys.Net } fails { shunt.Trouble } {
+fn newer_owner(mut c: angio.x11.Conn, fixes: Option<angio.x11.Fixes>, own: u32) -> bool needs { std.sys.Net } fails { angio.Trouble } {
     let .Some(found) = fixes else { return false }
     c.collect()?
     for packet in c.events {
-        if (packet[0] & 0x7f) == found.first_event && packet[1] == 0 && shunt.x11.get32(packet.view_of(), 8) != 0 && shunt.x11.get32(packet.view_of(), 8) != own { return true }
+        if (packet[0] & 0x7f) == found.first_event && packet[1] == 0 && angio.x11.get32(packet.view_of(), 8) != 0 && angio.x11.get32(packet.view_of(), 8) != own { return true }
     }
     false
 }
 
-fn read_content(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, mut slot: u64, fixes: Option<shunt.x11.Fixes>, own: u32) -> Taken needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+fn read_content(mut c: angio.x11.Conn, atoms: Atoms, window: u32, mut slot: u64, fixes: Option<angio.x11.Fixes>, own: u32) -> Taken needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { angio.Trouble } {
     let until = std.sys.Clock.now() + READ_WAIT_NS
     let selection_owner = c.selection_owner(atoms.clipboard)?
     if selection_owner == 0 || selection_owner == own { return .Nothing }
     slot = (slot + 1) % SLOTS
-    let listed = fetch(mut c, atoms, window, atoms.targets, atoms.data[slot], shunt.x11.REPLY_MAX_BYTES, until)?
+    let listed = fetch(mut c, atoms, window, atoms.targets, atoms.data[slot], angio.x11.REPLY_MAX_BYTES, until)?
     let .Some(raw) = move listed else { return .Nothing }
     let offered = words(raw.view_of())
     if offered.len() > TARGETS_MAX { offered.truncate(TARGETS_MAX) }
@@ -350,7 +350,7 @@ fn read_content(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, mut slot: u64,
             }
         }
     }
-    let payloads: Vec<shunt.Payload> = []
+    let payloads: Vec<angio.Payload> = []
     let total: u64 = 0
     let failed: u64 = 0
     let too_large: Option<u64> = .None
@@ -362,11 +362,11 @@ fn read_content(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, mut slot: u64,
         }
         if newer_owner(mut c, fixes, own)? { return .Superseded }
         slot = (slot + 1) % SLOTS
-        let got = try fetch(mut c, atoms, window, want.atom, atoms.data[slot], shunt.CLIP_MAX_BYTES - total, until)
+        let got = try fetch(mut c, atoms, window, want.atom, atoms.data[slot], angio.CLIP_MAX_BYTES - total, until)
         match move got {
             .Ok(.Some(data)) => {
                 total += data.len()
-                payloads.push(shunt.Payload { mime: want.mime.clone(), data: data.clone() })
+                payloads.push(angio.Payload { mime: want.mime.clone(), data: data.clone() })
             }
             .Ok(.None) => {}
             .Err(e) => {
@@ -381,27 +381,27 @@ fn read_content(mut c: shunt.x11.Conn, atoms: Atoms, window: u32, mut slot: u64,
             }
         }
     }
-    if failed > 0 { std.sys.Stdio.eprintln("shunt: clipboard: $failed formats were not delivered in time") }
+    if failed > 0 { std.sys.Stdio.eprintln("angio: clipboard: $failed formats were not delivered in time") }
     if too_large is .Some { payloads.clear() }
     if payloads.is_empty() && too_large is .None { return .Nothing }
     let app = app_of(mut c, atoms, selection_owner)?
     let link = link_of(payloads.view_of())
-    .Clip { capture: shunt.Capture { payloads, app, link, secret_hint, too_large } }
+    .Clip { capture: angio.Capture { payloads, app, link, secret_hint, too_large } }
 }
 
-fn copy_payloads(payloads: [shunt.Payload]) -> Vec<shunt.Payload> {
-    let out: Vec<shunt.Payload> = []
-    for payload in payloads { out.push(shunt.Payload { mime: payload.mime.clone(), data: payload.data.clone() }) }
+fn copy_payloads(payloads: [angio.Payload]) -> Vec<angio.Payload> {
+    let out: Vec<angio.Payload> = []
+    for payload in payloads { out.push(angio.Payload { mime: payload.mime.clone(), data: payload.data.clone() }) }
     out
 }
 
-fn held_capture(o: Owner) -> shunt.Capture {
+fn held_capture(o: Owner) -> angio.Capture {
     let payloads = copy_payloads(o.payloads.view_of())
     let link = link_of(payloads.view_of())
-    shunt.Capture { payloads, app: "", link, secret_hint: false }
+    angio.Capture { payloads, app: "", link, secret_hint: false }
 }
 
-fn equip(mut c: shunt.x11.Conn) -> (Atoms, u32, shunt.x11.Fixes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn equip(mut c: angio.x11.Conn) -> (Atoms, u32, angio.x11.Fixes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let fixes = c.xfixes()?
     let atoms = intern(mut c)?
     let window = c.new_window()?
@@ -409,8 +409,8 @@ fn equip(mut c: shunt.x11.Conn) -> (Atoms, u32, shunt.x11.Fixes) needs { std.sys
     (atoms, window, fixes)
 }
 
-fn open_plain(display: str, xauthority: str) -> Owner needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let conn = shunt.x11.open(display, xauthority)?
+fn open_plain(display: str, xauthority: str) -> Owner needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let conn = angio.x11.open(display, xauthority)?
     let made = try equip(mut conn)
     match move made {
         .Ok((atoms, window, _)) => Owner { conn: move conn, atoms: atoms.clone(), window, since: 0, owned: false, primary: false, payloads: [], served: [], transfers: [] }
@@ -426,17 +426,17 @@ fn close_owner(move o: Owner) needs { std.sys.Net } {
     conn.close()
 }
 
-fn serve_one(mut o: Owner, requestor: u32, target: u32, property: u32) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn serve_one(mut o: Owner, requestor: u32, target: u32, property: u32) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     if target == o.atoms.targets {
         let list: Vec<u32> = [o.atoms.targets, o.atoms.timestamp, o.atoms.multiple]
         for entry in o.served { list.push(entry.atom) }
         let data = pack(list.view_of())
-        o.conn.change_property(requestor, 0, property, shunt.x11.ATOM_ATOM, 32, data.view_of())?
+        o.conn.change_property(requestor, 0, property, angio.x11.ATOM_ATOM, 32, data.view_of())?
         return true
     }
     if target == o.atoms.timestamp {
         let data = pack([o.since])
-        o.conn.change_property(requestor, 0, property, shunt.x11.INTEGER_ATOM, 32, data.view_of())?
+        o.conn.change_property(requestor, 0, property, angio.x11.INTEGER_ATOM, 32, data.view_of())?
         return true
     }
     for i in 0..o.served.len() {
@@ -465,15 +465,15 @@ fn serve_one(mut o: Owner, requestor: u32, target: u32, property: u32) -> bool n
     false
 }
 
-fn serve_request(mut o: Owner, packet: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let time = shunt.x11.get32(packet.view_of(), 4)
-    let requestor = shunt.x11.get32(packet.view_of(), 12)
-    let selection = shunt.x11.get32(packet.view_of(), 16)
-    let target = shunt.x11.get32(packet.view_of(), 20)
-    let property = shunt.x11.get32(packet.view_of(), 24)
+fn serve_request(mut o: Owner, packet: Vec<u8>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let time = angio.x11.get32(packet.view_of(), 4)
+    let requestor = angio.x11.get32(packet.view_of(), 12)
+    let selection = angio.x11.get32(packet.view_of(), 16)
+    let target = angio.x11.get32(packet.view_of(), 20)
+    let property = angio.x11.get32(packet.view_of(), 24)
     if property == 0 { property = target }
     let ok = false
-    let offered = (selection == o.atoms.clipboard && o.owned) || (selection == shunt.x11.PRIMARY_ATOM && o.primary)
+    let offered = (selection == o.atoms.clipboard && o.owned) || (selection == angio.x11.PRIMARY_ATOM && o.primary)
     if offered && (time == 0 || time >= o.since) {
         if target == o.atoms.multiple {
             let asked = o.conn.property(requestor, property, 0, 128)?
@@ -495,7 +495,7 @@ fn serve_request(mut o: Owner, packet: Vec<u8>) needs { std.sys.Net, std.sys.Pol
     o.conn.notify_selection(requestor, time, selection, target, if ok { property } else { 0 })?
 }
 
-fn serve_next_chunk(mut o: Owner, requestor: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn serve_next_chunk(mut o: Owner, requestor: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     for i in 0..o.transfers.len() {
         if o.transfers[i].requestor != requestor || o.transfers[i].property != property { continue }
         let index = o.transfers[i].payload
@@ -505,7 +505,7 @@ fn serve_next_chunk(mut o: Owner, requestor: u32, property: u32) needs { std.sys
         let sent = try o.conn.change_property(requestor, 0, property, target, 8, o.payloads[index].data.view_of()[at..end])
         if sent is .Err(e) {
             end_transfer(mut o, requestor, property)
-            fail shunt.x11.broken("a large paste broke off after $at bytes: $e")
+            fail angio.x11.broken("a large paste broke off after $at bytes: $e")
         }
         if end == at {
             end_transfer(mut o, requestor, property)
@@ -521,33 +521,33 @@ fn end_transfer(mut o: Owner, requestor: u32, property: u32) {
     o.transfers.retain({ t => t.requestor != requestor || t.property != property })
 }
 
-fn cleared(mut o: Owner, selection: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn cleared(mut o: Owner, selection: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     if o.conn.selection_owner(selection)? == o.window { return }
-    if selection == shunt.x11.PRIMARY_ATOM {
+    if selection == angio.x11.PRIMARY_ATOM {
         o.primary = false
     } else if selection == o.atoms.clipboard {
         o.owned = false
         if o.primary {
             o.primary = false
-            o.conn.own_selection(0, shunt.x11.PRIMARY_ATOM, o.since)?
+            o.conn.own_selection(0, angio.x11.PRIMARY_ATOM, o.since)?
         }
     }
 }
 
-fn serve(mut o: Owner) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn serve(mut o: Owner) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     o.conn.collect()?
     loop {
         let next = o.conn.next_event()
         let .Some(packet) = move next else { break }
         let code = packet[0] & 0x7f
-        if code == shunt.x11.SELECTION_REQUEST {
+        if code == angio.x11.SELECTION_REQUEST {
             serve_request(mut o, packet)?
-        } else if code == shunt.x11.PROPERTY_NOTIFY {
-            if packet[16] == 1 { serve_next_chunk(mut o, shunt.x11.get32(packet.view_of(), 4), shunt.x11.get32(packet.view_of(), 8))? }
-        } else if code == shunt.x11.SELECTION_CLEAR {
-            cleared(mut o, shunt.x11.get32(packet.view_of(), 12))?
-        } else if code == shunt.x11.DESTROY_NOTIFY {
-            let closed = shunt.x11.get32(packet.view_of(), 8)
+        } else if code == angio.x11.PROPERTY_NOTIFY {
+            if packet[16] == 1 { serve_next_chunk(mut o, angio.x11.get32(packet.view_of(), 4), angio.x11.get32(packet.view_of(), 8))? }
+        } else if code == angio.x11.SELECTION_CLEAR {
+            cleared(mut o, angio.x11.get32(packet.view_of(), 12))?
+        } else if code == angio.x11.DESTROY_NOTIFY {
+            let closed = angio.x11.get32(packet.view_of(), 8)
             o.transfers.retain({ t => t.requestor != closed })
         }
     }
@@ -559,7 +559,7 @@ fn serve(mut o: Owner) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails 
     }
 }
 
-fn claim(mut o: Owner, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn claim(mut o: Owner, move payloads: Vec<angio.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let served: Vec<Served> = []
     let text: Option<u64> = .None
     let utf8: Option<u64> = .None
@@ -579,11 +579,11 @@ fn claim(mut o: Owner, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, s
     o.conn.own_selection(o.window, o.atoms.clipboard, time)?
     if o.conn.selection_owner(o.atoms.clipboard)? != o.window {
         o.owned = false
-        fail shunt.Trouble.Refused { why: "the X server did not give the clipboard" }
+        fail angio.Trouble.Refused { why: "the X server did not give the clipboard" }
     }
     o.owned = true
-    o.conn.own_selection(o.window, shunt.x11.PRIMARY_ATOM, time)?
-    o.primary = o.conn.selection_owner(shunt.x11.PRIMARY_ATOM)? == o.window
+    o.conn.own_selection(o.window, angio.x11.PRIMARY_ATOM, time)?
+    o.primary = o.conn.selection_owner(angio.x11.PRIMARY_ATOM)? == o.window
 }
 
 pub linear struct Wake {
@@ -625,7 +625,7 @@ fn target_of(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> (str, str) {
     std.sync.Shared.with_mutex(hub) { mut h => (h.display.clone(), h.xauthority.clone()) }
 }
 
-fn put_on(mut h: Hub, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn put_on(mut h: Hub, move payloads: Vec<angio.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let held = std.mem.take(mut h.owner)
     let .Some(o) = move held else { fail gone("the clipboard watch") }
     let claimed = try claim(mut o, move payloads)
@@ -641,25 +641,25 @@ fn put_on(mut h: Hub, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, st
     }
 }
 
-pub fn put(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, move payloads: Vec<shunt.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    if payloads.is_empty() { fail shunt.Trouble.Refused { why: "nothing to put on the clipboard" } }
-    if payloads.len() > PAYLOADS_MAX { fail shunt.Trouble.Refused { why: "too many formats" } }
+pub fn put(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, move payloads: Vec<angio.Payload>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    if payloads.is_empty() { fail angio.Trouble.Refused { why: "nothing to put on the clipboard" } }
+    if payloads.len() > PAYLOADS_MAX { fail angio.Trouble.Refused { why: "too many formats" } }
     let total: u64 = 0
     for payload in payloads {
-        if payload.mime.len == 0 || payload.mime.len > 255 { fail shunt.Trouble.Refused { why: "a format without a usable name" } }
+        if payload.mime.len == 0 || payload.mime.len > 255 { fail angio.Trouble.Refused { why: "a format without a usable name" } }
         total += payload.data.len()
     }
-    if total > shunt.CLIP_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: total } }
+    if total > angio.CLIP_MAX_BYTES { fail angio.Trouble.TooLarge { bytes: total } }
     std.sync.Shared.with_mutex(hub) { mut h => put_on(mut h, move payloads)? }
 }
 
-fn held_on(mut h: Hub) -> Option<shunt.Capture> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn held_on(mut h: Hub) -> Option<angio.Capture> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let held = std.mem.take(mut h.owner)
     let .Some(o) = move held else { return .None }
     let asked = try o.conn.selection_owner(o.atoms.clipboard)
     let served = try serve(mut o)
-    let found: Option<shunt.Capture> = .None
-    let failed: Option<shunt.Trouble> = .None
+    let found: Option<angio.Capture> = .None
+    let failed: Option<angio.Trouble> = .None
     match asked {
         .Ok(owner) => {
             if o.owned && owner == o.window { found = .Some(held_capture(o)) }
@@ -675,16 +675,16 @@ fn held_on(mut h: Hub) -> Option<shunt.Capture> needs { std.sys.Net, std.sys.Pol
     found
 }
 
-fn read_fresh(mut reader: Owner) -> shunt.Capture needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+fn read_fresh(mut reader: Owner) -> angio.Capture needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { angio.Trouble } {
     let slot: u64 = 0
     let taken = read_content(mut reader.conn, reader.atoms, reader.window, mut slot, .None, 0)?
     match move taken {
         .Clip { capture } => capture
-        _ => shunt.Capture { payloads: [], app: "", link: "", secret_hint: false }
+        _ => angio.Capture { payloads: [], app: "", link: "", secret_hint: false }
     }
 }
 
-pub fn read_now(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> shunt.Capture needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+pub fn read_now(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> angio.Capture needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { angio.Trouble } {
     let own = std.sync.Shared.with_mutex(hub) { mut h => held_on(mut h)? }
     if move own is .Some(capture) { return capture }
     let (display, xauthority) = target_of(hub)
@@ -697,8 +697,8 @@ pub fn read_now(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> shunt.Capture
     }
 }
 
-fn open_watch(display: str, xauthority: str) -> Watch needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let conn = shunt.x11.open(display, xauthority)?
+fn open_watch(display: str, xauthority: str) -> Watch needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let conn = angio.x11.open(display, xauthority)?
     let made = try equip_watch(mut conn)
     match move made {
         .Ok((atoms, window, fixes)) => Watch { conn: move conn, atoms: atoms.clone(), fixes, window, slot: 0 }
@@ -709,7 +709,7 @@ fn open_watch(display: str, xauthority: str) -> Watch needs { std.sys.Fs, std.sy
     }
 }
 
-fn equip_watch(mut c: shunt.x11.Conn) -> (Atoms, u32, shunt.x11.Fixes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn equip_watch(mut c: angio.x11.Conn) -> (Atoms, u32, angio.x11.Fixes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let (atoms, window, fixes) = equip(mut c)?
     c.watch_selection(fixes, window, atoms.clipboard)?
     (atoms, window, fixes)
@@ -727,7 +727,7 @@ struct Sockets {
     halt_fd: i32
 }
 
-fn sockets_on(mut h: Hub) -> Sockets needs { std.sys.Net } fails { shunt.Trouble } {
+fn sockets_on(mut h: Hub) -> Sockets needs { std.sys.Net } fails { angio.Trouble } {
     let halt_fd: i32 = -1
     if h.heard is .Some(fd) {
         let got = std.bytes.Bytes.new()
@@ -752,7 +752,7 @@ fn rest_on(mut h: Hub) -> u64 {
     QUIET_NS
 }
 
-fn serve_on(mut h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn serve_on(mut h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let held = std.mem.take(mut h.owner)
     let .Some(o) = move held else { return }
     let served = try serve(mut o)
@@ -763,18 +763,18 @@ fn serve_on(mut h: Hub) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails
     }
 }
 
-fn wait_both(mut p: std.sys.Poller, wait_ns: u64) needs { std.sys.Poll } fails { shunt.Trouble } {
+fn wait_both(mut p: std.sys.Poller, wait_ns: u64) needs { std.sys.Poll } fails { angio.Trouble } {
     let events: Vec<std.sys.PollEvent> = []
     let waited = try std.sys.Poll.wait(mut p, mut events, .Some(wait_ns))
-    if waited is .Err(e) { fail shunt.x11.broken(e.kind.message()) }
+    if waited is .Err(e) { fail angio.x11.broken(e.kind.message()) }
 }
 
-fn watch_one(mut p: std.sys.Poller, fd: i32, mark: u64) needs { std.sys.Poll } fails { shunt.Trouble } {
+fn watch_one(mut p: std.sys.Poller, fd: i32, mark: u64) needs { std.sys.Poll } fails { angio.Trouble } {
     let added = try std.sys.Poll.register(mut p, fd, std.sys.Token { raw: mark }, std.sys.Interest.of(.Readable))
-    if added is .Err(e) { fail shunt.x11.broken(e.kind.message()) }
+    if added is .Err(e) { fail angio.x11.broken(e.kind.message()) }
 }
 
-fn answer(mut p: std.sys.Poller, hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn answer(mut p: std.sys.Poller, hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     watch_one(mut p, own_fd, 1)?
     if halt_fd >= 0 { watch_one(mut p, halt_fd, 2)? }
     while !over.load(.Acquire) && !std.tasks.scope_cancelled() {
@@ -786,7 +786,7 @@ fn answer(mut p: std.sys.Poller, hub: view std.sync.Shared<std.sync.Mutex<Hub>>,
     }
 }
 
-fn follow(mut w: Watch, mut p: std.sys.Poller, own_window: u32, halt_fd: i32, over: std.sync.Atomic<bool>, take: (move shunt.Capture) -> bool) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+fn follow(mut w: Watch, mut p: std.sys.Poller, own_window: u32, halt_fd: i32, over: std.sync.Atomic<bool>, take: (move angio.Capture) -> bool) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { angio.Trouble } {
     watch_one(mut p, w.conn.raw(), 1)?
     if halt_fd >= 0 { watch_one(mut p, halt_fd, 2)? }
     let since: u64 = 0
@@ -798,7 +798,7 @@ fn follow(mut w: Watch, mut p: std.sys.Poller, own_window: u32, halt_fd: i32, ov
             let next = w.conn.next_event()
             let .Some(packet) = move next else { break }
             if (packet[0] & 0x7f) != w.fixes.first_event || packet[1] != 0 { continue }
-            let owner = shunt.x11.get32(packet.view_of(), 8)
+            let owner = angio.x11.get32(packet.view_of(), 8)
             if owner == own_window {
                 pending = false
             } else if owner != 0 {
@@ -813,10 +813,10 @@ fn follow(mut w: Watch, mut p: std.sys.Poller, own_window: u32, halt_fd: i32, ov
                 .Ok(.Clip { capture }) => {
                     if !take(move capture) { return }
                 }
-                .Ok(.Superseded) => std.sys.Stdio.eprintln("shunt: clipboard: a change was replaced before it could be read")
+                .Ok(.Superseded) => std.sys.Stdio.eprintln("angio: clipboard: a change was replaced before it could be read")
                 .Ok(.Nothing) => {}
                 .Err(e) => {
-                    if e is .TimedOut { std.sys.Stdio.eprintln("shunt: clipboard: a change was not delivered in time") } else { fail e }
+                    if e is .TimedOut { std.sys.Stdio.eprintln("angio: clipboard: a change was not delivered in time") } else { fail e }
                 }
             }
             continue
@@ -831,11 +831,11 @@ fn follow(mut w: Watch, mut p: std.sys.Poller, own_window: u32, halt_fd: i32, ov
     }
 }
 
-fn poller() -> std.sys.Poller needs { std.sys.Poll } fails { shunt.Trouble } {
+fn poller() -> std.sys.Poller needs { std.sys.Poll } fails { angio.Trouble } {
     let opened = try std.sys.Poll.open()
     match move opened {
         .Ok(p) => move p
-        .Err(e) => fail shunt.x11.broken(e.kind.message())
+        .Err(e) => fail angio.x11.broken(e.kind.message())
     }
 }
 
@@ -843,32 +843,32 @@ fn shut(mut p: std.sys.Poller) needs { std.sys.Poll } {
     if (try std.sys.Poll.close(mut p)) is .Err(_) {}
 }
 
-fn answer_all(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn answer_all(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let p = poller()?
-    let done: Result<(), shunt.Trouble> = try answer(mut p, hub, own_fd, halt_fd, over)
+    let done: Result<(), angio.Trouble> = try answer(mut p, hub, own_fd, halt_fd, over)
     shut(mut p)
     if done is .Err(e) { fail e }
 }
 
-fn follow_all(mut w: Watch, own_window: u32, halt_fd: i32, over: std.sync.Atomic<bool>, take: (move shunt.Capture) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { shunt.Trouble } {
+fn follow_all(mut w: Watch, own_window: u32, halt_fd: i32, over: std.sync.Atomic<bool>, take: (move angio.Capture) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { angio.Trouble } {
     let p = poller()?
-    let done: Result<(), shunt.Trouble> = try follow(mut w, mut p, own_window, halt_fd, over, take)
+    let done: Result<(), angio.Trouble> = try follow(mut w, mut p, own_window, halt_fd, over, take)
     shut(mut p)
     if done is .Err(e) { fail e }
 }
 
-fn answering(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) -> Option<shunt.Trouble> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let done: Result<(), shunt.Trouble> = try answer_all(hub, own_fd, halt_fd, over)
+fn answering(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, own_fd: i32, halt_fd: i32, over: std.sync.Atomic<bool>) -> Option<angio.Trouble> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let done: Result<(), angio.Trouble> = try answer_all(hub, own_fd, halt_fd, over)
     over.store(true, .Release)
     halt(hub)
     done.err()
 }
 
-fn session(mut w: Watch, hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shunt.Capture) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { shunt.Trouble } {
+fn session(mut w: Watch, hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move angio.Capture) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { angio.Trouble } {
     let sockets = std.sync.Shared.with_mutex(hub) { mut h => sockets_on(mut h)? }
     let over = std.sync.Atomic.new(false)
-    let stopped: Option<shunt.Trouble> = .None
-    let done: Result<(), shunt.Trouble> = .Ok(())
+    let stopped: Option<angio.Trouble> = .None
+    let done: Result<(), angio.Trouble> = .Ok(())
     scope {
         let answers = fork { answering(hub, sockets.own_fd, sockets.halt_fd, over) }
         done = try follow_all(mut w, sockets.own_window, sockets.halt_fd, over, take)
@@ -883,7 +883,7 @@ fn session(mut w: Watch, hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (
     if stopped is .Some(e) { fail e }
 }
 
-fn start(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> Watch needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn start(hub: view std.sync.Shared<std.sync.Mutex<Hub>>) -> Watch needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let (display, xauthority) = target_of(hub)
     let w = open_watch(display, xauthority)?
     let made = try open_plain(display, xauthority)
@@ -909,8 +909,8 @@ fn drop_owner(mut h: Hub) needs { std.sys.Net } {
     if move old is .Some(previous) { close_owner(move previous) }
 }
 
-fn begin_watching(mut h: Hub) fails { shunt.Trouble } {
-    if h.watching { fail shunt.Trouble.Refused { why: "the clipboard is already watched" } }
+fn begin_watching(mut h: Hub) fails { angio.Trouble } {
+    if h.watching { fail angio.Trouble.Refused { why: "the clipboard is already watched" } }
     h.watching = true
 }
 
@@ -923,7 +923,7 @@ fn pause_for(ms: u64) needs { std.sys.Clock } {
     }
 }
 
-fn keep_watching(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shunt.Capture) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { shunt.Trouble } {
+fn keep_watching(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move angio.Capture) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { angio.Trouble } {
     let connected = false
     let lost_at: u64 = 0
     let pause = PAUSE_FIRST_MS
@@ -940,7 +940,7 @@ fn keep_watching(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shu
                 let began = std.sys.Clock.now()
                 if lost_at != 0 {
                     let gap = (began - lost_at) / 1_000_000
-                    std.sys.Stdio.eprintln("shunt: clipboard watch is back after a gap of $gap ms")
+                    std.sys.Stdio.eprintln("angio: clipboard watch is back after a gap of $gap ms")
                 }
                 let ran = try session(mut w, hub, take)
                 close_watch(move w)
@@ -949,7 +949,7 @@ fn keep_watching(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shu
                     .Ok(_) => return
                     .Err(e) => {
                         lost_at = std.sys.Clock.now()
-                        std.sys.Stdio.eprintln("shunt: clipboard watch lost: $e")
+                        std.sys.Stdio.eprintln("angio: clipboard watch lost: $e")
                         if lost_at - began > 5_000_000_000 { pause = PAUSE_FIRST_MS }
                         pause_for(pause)
                         pause = std.num.min(pause * 2, PAUSE_MAX_MS)
@@ -960,7 +960,7 @@ fn keep_watching(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shu
     }
 }
 
-pub fn watch(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shunt.Capture) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { shunt.Trouble } {
+pub fn watch(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move angio.Capture) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { angio.Trouble } {
     std.sync.Shared.with_mutex(hub) { mut h => begin_watching(mut h)? }
     let done = try keep_watching(hub, take)
     std.sync.Shared.with_mutex(hub) { mut h => h.watching = false }
@@ -972,12 +972,12 @@ pub fn watch(hub: view std.sync.Shared<std.sync.Mutex<Hub>>, take: (move shunt.C
 
 pub fn hub(move env: std.sys.EnvMap, move wake: Wake) -> std.sync.Shared<std.sync.Mutex<Hub>> { hub_new(move env, move wake) }
 
-pub layer shunt.Board.X11(move env: std.sys.EnvMap, move wake: shunt.board.Wake): shunt.Board needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
-    let shared: std.sync.Shared<std.sync.Mutex<shunt.board.Hub>> = shunt.board.hub(move env, move wake)
-    defer shunt.board.release(move shared)
+pub layer angio.Board.X11(move env: std.sys.EnvMap, move wake: angio.board.Wake): angio.Board needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let shared: std.sync.Shared<std.sync.Mutex<angio.board.Hub>> = angio.board.hub(move env, move wake)
+    defer angio.board.release(move shared)
 
-    fn watch(take: (move shunt.Capture) -> bool) fails { shunt.Trouble } { shunt.board.watch(shared, take)? }
-    fn read_now() -> shunt.Capture fails { shunt.Trouble } { shunt.board.read_now(shared)? }
-    fn put(move payloads: Vec<shunt.Payload>) fails { shunt.Trouble } { shunt.board.put(shared, move payloads)? }
-    fn leave() { shunt.board.halt(shared) }
+    fn watch(take: (move angio.Capture) -> bool) fails { angio.Trouble } { angio.board.watch(shared, take)? }
+    fn read_now() -> angio.Capture fails { angio.Trouble } { angio.board.read_now(shared)? }
+    fn put(move payloads: Vec<angio.Payload>) fails { angio.Trouble } { angio.board.put(shared, move payloads)? }
+    fn leave() { angio.board.halt(shared) }
 }

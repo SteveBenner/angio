@@ -1,7 +1,7 @@
 {
-  "name": "io.github.stevebenner.shunt",
-  "description": "Shunt",
-  "path": "@SHUNT_PROGRAM@",
+  "name": "io.github.stevebenner.angio",
+  "description": "Angio",
+  "path": "@ANGIO_PROGRAM@",
   "type": "stdio",
   "allowed_origins": ["chrome-extension://piilepphfncagghdjpmjellecdflfmhm/"]
 }

@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 priv const DEVICE_TEXT_MAX: u64 = 2_048
 priv const REVOKE_TEXT_MAX: u64 = 32_768
@@ -20,11 +20,11 @@ pub struct Gone {
 
 pub struct Adopted {
     pinned: bool
-    used: shunt.Stamp
+    used: angio.Stamp
     title: Option<str>
     folder: Option<str>
     image_text: Option<str>
-    verdict: shunt.Verdict
+    verdict: angio.Verdict
 }
 
 priv const GONE_MAX: u64 = 100_000
@@ -33,11 +33,11 @@ priv const NUMBERS_MAX_BYTES: u64 = 268_435_456
 @derive(std.Json)
 struct Said {
     device: str
-    at: shunt.Stamp
+    at: angio.Stamp
     text: str
 }
 
-pub fn well_told(act: shunt.Act, id: str, text: str) -> bool {
+pub fn well_told(act: angio.Act, id: str, text: str) -> bool {
     match act {
         .SendTo => !id.is_empty() && valid_device(text),
         .Device => if id.is_empty() { text.len() <= DEVICE_TEXT_MAX } else { valid_device(id) && text.len() <= REVOKE_TEXT_MAX },
@@ -46,48 +46,48 @@ pub fn well_told(act: shunt.Act, id: str, text: str) -> bool {
     }
 }
 
-pub fn Store.tell(mut s: Store, act: shunt.Act, id: str, text: str, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.tell(mut s: Store, act: angio.Act, id: str, text: str, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     match act {
-        .SendTo => { if !s.slots.contains(id) { fail shunt.Trouble.Missing { what: "clip" } } },
+        .SendTo => { if !s.slots.contains(id) { fail angio.Trouble.Missing { what: "clip" } } },
         .Device | .Revoke => {},
-        _ => fail shunt.Trouble.Unsupported { what: "tell writes SendTo, Device, and Revoke" },
+        _ => fail angio.Trouble.Unsupported { what: "tell writes SendTo, Device, and Revoke" },
     }
-    if !well_told(act, id, text) { fail shunt.Trouble.Refused { why: "not a device id, or the text is too long" } }
+    if !well_told(act, id, text) { fail angio.Trouble.Refused { why: "not a device id, or the text is too long" } }
     let at = s.stamp_at(now_ms)
-    s.emit(shunt.Change { at, act, id: id.clone(), text: text.clone() })?
+    s.emit(angio.Change { at, act, id: id.clone(), text: text.clone() })?
 }
 
-pub fn Store.heard(mut s: Store, change: shunt.Change) {
+pub fn Store.heard(mut s: Store, change: angio.Change) {
     if !well_told(change.act, change.id, change.text) { return }
     if change.act == .Device && change.id.is_empty() {
         let device = change.at.device.clone()
         if s.announced.lookup(device) is .Some(held) {
-            if !shunt.clock.later(change.at, held.at) { return }
+            if !angio.clock.later(change.at, held.at) { return }
         }
         s.announced.insert(device.clone(), Said { device, at: change.at.clone(), text: change.text.clone() })
     }
     if change.act == .Revoke {
         for i in 0..s.revoked.len() {
-            if s.revoked[i].device == change.id && shunt.clock.order(s.revoked[i].at, change.at) == .Equal { return }
+            if s.revoked[i].device == change.id && angio.clock.order(s.revoked[i].at, change.at) == .Equal { return }
         }
         s.revoked.push(Said { device: change.id.clone(), at: change.at.clone(), text: change.text.clone() })
-        s.revoked.sort_by { a, b => shunt.clock.order(a.at, b.at) }
+        s.revoked.sort_by { a, b => angio.clock.order(a.at, b.at) }
     }
 }
 
-pub fn Store.device_records(s: Store) -> Vec<(str, shunt.Stamp, str)> {
+pub fn Store.device_records(s: Store) -> Vec<(str, angio.Stamp, str)> {
     let names: Vec<str> = []
     for name in s.announced.keys_view() { names.push(name.clone()) }
     names.sort()
-    let out: Vec<(str, shunt.Stamp, str)> = []
+    let out: Vec<(str, angio.Stamp, str)> = []
     for name in names {
         if s.announced.lookup(name) is .Some(held) { out.push((held.device.clone(), held.at.clone(), held.text.clone())) }
     }
     out
 }
 
-pub fn Store.revokes(s: Store) -> Vec<(str, shunt.Stamp, str)> {
-    let out: Vec<(str, shunt.Stamp, str)> = []
+pub fn Store.revokes(s: Store) -> Vec<(str, angio.Stamp, str)> {
+    let out: Vec<(str, angio.Stamp, str)> = []
     for i in 0..s.revoked.len() { out.push((s.revoked[i].device.clone(), s.revoked[i].at.clone(), s.revoked[i].text.clone())) }
     out
 }
@@ -96,14 +96,14 @@ priv fn Store.waiting_path(s: Store) -> str {
     "${s.root}/waiting.sealed"
 }
 
-pub fn Store.load_waiting(mut s: Store) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.load_waiting(mut s: Store) needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let path = s.waiting_path()
     if !exists(path) { return }
     let plain = s.read_sealed(path, "waiting", 0)?
     s.waiting = try { std.json.decode<Vec<Sent>>(std.text.from_utf8_slice(plain)?)? } catch { _ => fail broken("cannot read $path") }
 }
 
-pub fn Store.save_waiting(s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.save_waiting(s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let text = std.json.encode(s.waiting)
     s.write_sealed(s.waiting_path(), "waiting", 0, std.bytes.of_str(text))?
 }
@@ -138,25 +138,25 @@ pub fn Store.arrived_here(mut s: Store) -> Vec<Sent> {
     here
 }
 
-pub fn Store.sync_note(s: Store) -> str needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.sync_note(s: Store) -> str needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let path = "${s.root}/sync.sealed"
     if !exists(path) { return "" }
     let plain = s.read_sealed(path, "sync", 0)?
     std.text.from_utf8_lossy(plain.view_of())
 }
 
-pub fn Store.keep_sync_note(s: Store, text: str) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.keep_sync_note(s: Store, text: str) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     s.write_sealed("${s.root}/sync.sealed", "sync", 0, std.bytes.of_str(text).view_of())?
 }
 
-pub fn Store.removed_list(s: Store) -> Vec<Gone> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.removed_list(s: Store) -> Vec<Gone> needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let path = "${s.root}/removed.sealed"
     if !exists(path) { return [] }
     let plain = s.read_sealed(path, "removed", 0)?
     try { std.json.decode<Vec<Gone>>(std.text.from_utf8_lossy(plain.view_of()))? } catch { _ => fail broken("cannot read $path") }
 }
 
-pub fn Store.keep_removed(s: Store, list: Vec<Gone>) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.keep_removed(s: Store, list: Vec<Gone>) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let path = "${s.root}/removed.sealed"
     if list.is_empty() {
         drop_file(path)?
@@ -165,7 +165,7 @@ pub fn Store.keep_removed(s: Store, list: Vec<Gone>) needs { Cypher, std.sys.Fs,
     s.write_sealed(path, "removed", 0, std.bytes.of_str(std.json.encode(list)).view_of())?
 }
 
-pub fn Store.note_removed(s: Store, more: Vec<Gone>) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.note_removed(s: Store, more: Vec<Gone>) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if more.is_empty() { return }
     let list = s.removed_list()?
     for g in more { list.push(g.clone()) }
@@ -186,7 +186,7 @@ pub fn Store.note_removed(s: Store, more: Vec<Gone>) needs { Cypher, std.sys.Fs,
     s.keep_removed(kept)?
 }
 
-pub fn Store.note_numbers(s: Store, records: [Vec<u8>], base: u64) needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.note_numbers(s: Store, records: [Vec<u8>], base: u64) needs { std.sys.Fs } fails { angio.Trouble } {
     let out = std.bytes.Bytes.new()
     for i in 0..records.len() {
         let .Some(head) = wire_head(records[i].view_of()) else { continue }
@@ -199,11 +199,11 @@ pub fn Store.note_numbers(s: Store, records: [Vec<u8>], base: u64) needs { std.s
     append_file("${s.root}/relay-numbers", out.view_of())?
 }
 
-pub fn Store.relay_numbers(s: Store, wanted: Set<str>) -> Map<str, Vec<u64>> needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.relay_numbers(s: Store, wanted: Set<str>) -> Map<str, Vec<u64>> needs { std.sys.Fs } fails { angio.Trouble } {
     let out: Map<str, Vec<u64>> = Map.new()
     let path = "${s.root}/relay-numbers"
     if !exists(path) { return out }
-    if file_len(path)? > NUMBERS_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: NUMBERS_MAX_BYTES } }
+    if file_len(path)? > NUMBERS_MAX_BYTES { fail angio.Trouble.TooLarge { bytes: NUMBERS_MAX_BYTES } }
     let data = read_whole(path)?
     let bytes: [u8] = data.view_of()
     let at: u64 = 0
@@ -223,13 +223,13 @@ pub fn Store.relay_numbers(s: Store, wanted: Set<str>) -> Map<str, Vec<u64>> nee
     out
 }
 
-pub fn Store.forget_relay(s: Store) needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.forget_relay(s: Store) needs { std.sys.Fs } fails { angio.Trouble } {
     drop_file("${s.root}/relay-numbers")?
     drop_file("${s.root}/removed.sealed")?
     drop_file("${s.root}/sync.sealed")?
 }
 
-pub fn Store.adopt(mut s: Store, move clip: shunt.Clip, how: Adopted, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.adopt(mut s: Store, move clip: angio.Clip, how: Adopted, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let id = clip.id.clone()
     if s.slots.contains(id) || s.dead.contains(id) || s.evicted.contains(id) { return }
     let made = clip.made.clone()
@@ -238,7 +238,7 @@ pub fn Store.adopt(mut s: Store, move clip: shunt.Clip, how: Adopted, now_ms: i6
     let at = s.stamp_at(now_ms)
     s.insert_clip(move clip, at)?
     if !s.slots.contains(id) { return }
-    if shunt.clock.later(how.used, made) { s.emit(shunt.Change { at: how.used.clone(), act: .Use, id: id.clone() })? }
+    if angio.clock.later(how.used, made) { s.emit(angio.Change { at: how.used.clone(), act: .Use, id: id.clone() })? }
     if how.pinned { s.change(.Pin, id, "", now_ms)? }
     if !s.slots.contains(id) { return }
     let marked = false

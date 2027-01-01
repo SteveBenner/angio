@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 pub enum SettingsMsg {
     Heard { answer: Answer }
@@ -52,11 +52,11 @@ pub fn settings_cap_note(bytes: u64) -> str {
     ""
 }
 
-pub fn settings_order(s: SettingsState) -> shunt.DeleteOrder {
+pub fn settings_order(s: SettingsState) -> angio.DeleteOrder {
     if !s.range {
-        return shunt.DeleteOrder { ids: [], from_ms: 0i64, to_ms: SETTINGS_ALL_MS, whole_range: true, with_kept: s.with_kept }
+        return angio.DeleteOrder { ids: [], from_ms: 0i64, to_ms: SETTINGS_ALL_MS, whole_range: true, with_kept: s.with_kept }
     }
-    shunt.DeleteOrder {
+    angio.DeleteOrder {
         ids: []
         from_ms: calendar_begin_ms(s.from_day, s.zone_s)
         to_ms: calendar_begin_ms(s.to_day + 1i64, s.zone_s) - 1i64
@@ -172,7 +172,7 @@ priv fn settings_focus_to(mut s: SettingsState, act: SettingsAct, mut cmds: ui.C
     }
 }
 
-priv fn settings_send(mut s: SettingsState, move wish: shunt.desk.Wish) -> u64 {
+priv fn settings_send(mut s: SettingsState, move wish: angio.desk.Wish) -> u64 {
     s.tag += 1u64
     let tag = s.tag
     s.errands.push(.Wish { tag: tag, wish: move wish })
@@ -215,7 +215,7 @@ priv fn settings_choice_changed(mut s: SettingsState) {
 
 priv fn settings_snippets_ask(mut s: SettingsState) {
     s.snippet_serial += 1u64
-    let ask = shunt.Ask { kind: .Some(shunt.Kind.Snippet), limit: 200u64, serial: s.snippet_serial }
+    let ask = angio.Ask { kind: .Some(angio.Kind.Snippet), limit: 200u64, serial: s.snippet_serial }
     s.errands.push(.Page { ask: move ask })
 }
 
@@ -301,7 +301,7 @@ priv fn settings_confirm(mut s: SettingsState, yes: bool, mut cmds: ui.Cmds<Sett
     match ask {
         .Nothing => {}
         .Prune { at } => {
-            let how: shunt.desk.Prune = if at == 0u64 { .OlderThan { days: 90u32 } } else if at == 1u64 { .LargerThan { bytes: 10_485_760u64 } } else { .Images }
+            let how: angio.desk.Prune = if at == 0u64 { .OlderThan { days: 90u32 } } else if at == 1u64 { .LargerThan { bytes: 10_485_760u64 } } else { .Images }
             let _ = settings_send(mut s, .PruneNow { how: how })
         }
         .Cap { bytes } => {
@@ -764,7 +764,7 @@ priv fn settings_struck(mut s: SettingsState, keys: str, mut cmds: ui.Cmds<Setti
     settings_ask_keys(mut s, keys)
 }
 
-priv fn settings_keys_answered(mut s: SettingsState, said: Result<shunt.desk.Said, shunt.Trouble>, mut cmds: ui.Cmds<SettingsMsg>) {
+priv fn settings_keys_answered(mut s: SettingsState, said: Result<angio.desk.Said, angio.Trouble>, mut cmds: ui.Cmds<SettingsMsg>) {
     let advance = s.keys_then
     s.keys_tag = 0u64
     s.keys_then = false
@@ -784,7 +784,7 @@ priv fn settings_keys_answered(mut s: SettingsState, said: Result<shunt.desk.Sai
 
 priv fn settings_fire(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
     if s.hold_act == .Delete {
-        let order = shunt.DeleteOrder { ids: [], from_ms: s.hold_order_from, to_ms: s.hold_order_to, whole_range: true, with_kept: s.with_kept }
+        let order = angio.DeleteOrder { ids: [], from_ms: s.hold_order_from, to_ms: s.hold_order_to, whole_range: true, with_kept: s.with_kept }
         s.deletion = .Deleting
         s.delete_tag = settings_send(mut s, .DeleteRange { order: move order, only_here: s.only_here })
     } else if s.hold_act == .DialogHold {
@@ -834,7 +834,7 @@ priv fn settings_pump(mut s: SettingsState, mut cmds: ui.Cmds<SettingsMsg>) {
     cmds.after(std.time.millis(SETTINGS_FRAME_MS), SettingsMsg.Frame)
 }
 
-priv fn settings_facts(mut s: SettingsState, move facts: shunt.desk.Facts) {
+priv fn settings_facts(mut s: SettingsState, move facts: angio.desk.Facts) {
     let old = if s.facts is .Some(known) { known.serial } else { 0u64 }
     if facts.serial < old { return }
     let changed = !(s.facts is .Some(_)) || facts.serial != old
@@ -850,7 +850,7 @@ priv fn settings_facts(mut s: SettingsState, move facts: shunt.desk.Facts) {
     }
 }
 
-priv fn settings_wished(mut s: SettingsState, tag: u64, move said: Result<shunt.desk.Said, shunt.Trouble>, mut cmds: ui.Cmds<SettingsMsg>) {
+priv fn settings_wished(mut s: SettingsState, tag: u64, move said: Result<angio.desk.Said, angio.Trouble>, mut cmds: ui.Cmds<SettingsMsg>) {
     if tag == s.keys_tag && s.keys_tag != 0u64 {
         settings_keys_answered(mut s, said, mut cmds)
         s.errands.push(.Facts)
@@ -953,7 +953,7 @@ priv fn settings_heard(mut s: SettingsState, move answer: Answer, mut cmds: ui.C
             match move code {
                 .Ok(text) => {
                     s.code = text
-                    s.code_until_ms = s.wall_ms + shunt.PAIR_CODE_MS
+                    s.code_until_ms = s.wall_ms + angio.PAIR_CODE_MS
                     s.copied = false
                     s.joined_before = ""
                     if s.facts is .Some(facts) && facts.joined is .Some(name) { s.joined_before = name.clone() }

@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 pub const CAPTURES_MAX: u64 = 64
 pub const QUEUE_BYTES_MAX: u64 = 268_435_456
@@ -7,26 +7,26 @@ const APPS_MAX: u64 = 200
 const OWN_PUTS_MAX: u64 = 16
 
 pub shareable service Sync {
-    fn devices() -> Vec<shunt.DeviceInfo>
-    fn pairing_code() -> str fails { shunt.Trouble }
-    fn connect(address: str, code: str) fails { shunt.Trouble }
-    fn join(line: str) -> str fails { shunt.Trouble }
-    fn leave() fails { shunt.Trouble }
-    fn send_to(ids: Vec<str>, device: str) fails { shunt.Trouble }
-    fn drop_device(id: str) -> Vec<shunt.DeviceInfo> fails { shunt.Trouble }
+    fn devices() -> Vec<angio.DeviceInfo>
+    fn pairing_code() -> str fails { angio.Trouble }
+    fn connect(address: str, code: str) fails { angio.Trouble }
+    fn join(line: str) -> str fails { angio.Trouble }
+    fn leave() fails { angio.Trouble }
+    fn send_to(ids: Vec<str>, device: str) fails { angio.Trouble }
+    fn drop_device(id: str) -> Vec<angio.DeviceInfo> fails { angio.Trouble }
     fn serve(core: std.sync.Shared<Core>)
 }
 
-fn not_built() -> shunt.Trouble { .Unsupported { what: "sync between devices is not built yet" } }
+fn not_built() -> angio.Trouble { .Unsupported { what: "sync between devices is not built yet" } }
 
 pub layer Sync.None: Sync {
-    fn devices() -> Vec<shunt.DeviceInfo> { [] }
-    fn pairing_code() -> str fails { shunt.Trouble } { fail not_built() }
-    fn connect(_address: str, _code: str) fails { shunt.Trouble } { fail not_built() }
-    fn join(_line: str) -> str fails { shunt.Trouble } { fail not_built() }
-    fn leave() fails { shunt.Trouble } { fail not_built() }
-    fn send_to(_ids: Vec<str>, _device: str) fails { shunt.Trouble } { fail not_built() }
-    fn drop_device(_id: str) -> Vec<shunt.DeviceInfo> fails { shunt.Trouble } { fail not_built() }
+    fn devices() -> Vec<angio.DeviceInfo> { [] }
+    fn pairing_code() -> str fails { angio.Trouble } { fail not_built() }
+    fn connect(_address: str, _code: str) fails { angio.Trouble } { fail not_built() }
+    fn join(_line: str) -> str fails { angio.Trouble } { fail not_built() }
+    fn leave() fails { angio.Trouble } { fail not_built() }
+    fn send_to(_ids: Vec<str>, _device: str) fails { angio.Trouble } { fail not_built() }
+    fn drop_device(_id: str) -> Vec<angio.DeviceInfo> fails { angio.Trouble } { fail not_built() }
     fn serve(_core: std.sync.Shared<Core>) {}
 }
 
@@ -46,27 +46,27 @@ pub struct Setup {
 }
 
 pub struct Shop {
-    pub stores: Vec<shunt.store.Store>
+    pub stores: Vec<angio.store.Store>
     pub device: str = ""
 }
 
 pub struct State {
-    pub settings: shunt.Settings
-    pub usage: shunt.Usage
-    pub devices: Vec<shunt.DeviceInfo> = []
-    pub mirrors: Vec<shunt.MirrorReport> = []
-    pub relay: shunt.RelayReport = shunt.RelayReport {}
+    pub settings: angio.Settings
+    pub usage: angio.Usage
+    pub devices: Vec<angio.DeviceInfo> = []
+    pub mirrors: Vec<angio.MirrorReport> = []
+    pub relay: angio.RelayReport = angio.RelayReport {}
     pub rules: Map<str, str>
-    pub reasons: Vec<shunt.desk.Reason> = []
+    pub reasons: Vec<angio.desk.Reason> = []
     pub apps: Vec<str> = []
     pub folders: Vec<str> = []
     pub paused_until_ms: Option<i64> = .None
     pub can_paste: bool = false
     pub can_read: bool = false
-    pub reader: shunt.desk.Reader = shunt.desk.Reader {}
+    pub reader: angio.desk.Reader = angio.desk.Reader {}
     pub last_target: str = ""
     pub first_start: bool = false
-    pub trouble: Option<shunt.Trouble> = .None
+    pub trouble: Option<angio.Trouble> = .None
     pub joined: Option<str> = .None
     pub own: Vec<(str, i64)> = []
     pub secret: Option<(str, i64)> = .None
@@ -77,7 +77,7 @@ pub struct Core {
     pub setup: Setup
     pub shop: std.sync.Mutex<Shop>
     pub state: std.sync.Mutex<State>
-    pub captures: std.sync.Channel<shunt.Capture>
+    pub captures: std.sync.Channel<angio.Capture>
     pub judges: std.sync.Channel<str>
     pub images: std.sync.Channel<str>
     pub words: std.sync.Channel<Word>
@@ -100,18 +100,18 @@ pub fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000
 
 pub fn pause_ms(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.nanos(ms * 1_000_000)) }
 
-fn empty_usage() -> shunt.Usage {
-    shunt.Usage { clips: 0, bytes: 0, pinned: 0, hidden: 0, agent_bytes: 0, oldest_ms: 0 }
+fn empty_usage() -> angio.Usage {
+    angio.Usage { clips: 0, bytes: 0, pinned: 0, hidden: 0, agent_bytes: 0, oldest_ms: 0 }
 }
 
 pub fn open_core(move setup: Setup) -> std.sync.Shared<Core> {
-    let shop = Shop { stores: Vec.new_linear<shunt.store.Store>() }
-    let state = State { settings: shunt.Settings {}, usage: empty_usage(), rules: Map.new() }
+    let shop = Shop { stores: Vec.new_linear<angio.store.Store>() }
+    let state = State { settings: angio.Settings {}, usage: empty_usage(), rules: Map.new() }
     std.sync.Shared.new(Core {
         setup: setup,
         shop: std.sync.Mutex.new(move shop),
         state: std.sync.Mutex.new(move state),
-        captures: std.sync.Channel.new<shunt.Capture>(CAPTURES_MAX),
+        captures: std.sync.Channel.new<angio.Capture>(CAPTURES_MAX),
         judges: std.sync.Channel.unbounded<str>(),
         images: std.sync.Channel.unbounded<str>(),
         words: std.sync.Channel.new<Word>(WORDS_MAX),
@@ -131,12 +131,12 @@ pub fn open_core(move setup: Setup) -> std.sync.Shared<Core> {
     })
 }
 
-fn shut_shop(move shop: Shop) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } {
+fn shut_shop(move shop: Shop) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } {
     let Shop { stores, .. } = move shop
     for s in move stores { let _closed = try s.close() }
 }
 
-fn shut_core(move core: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } {
+fn shut_core(move core: Core) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } {
     let Core { shop, state, captures, judges, images, words, gallery, bells, .. } = move core
     let _gallery = std.sync.Mutex.into_inner(move gallery)
     shut_shop(std.sync.Mutex.into_inner(move shop))
@@ -148,7 +148,7 @@ fn shut_core(move core: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Ra
     bells.shut()
 }
 
-pub fn drop_core(move core: std.sync.Shared<Core>) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } {
+pub fn drop_core(move core: std.sync.Shared<Core>) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } {
     std.sync.Shared.release_with(move core) { move c => shut_core(move c) }
 }
 
@@ -198,12 +198,12 @@ pub fn Core.window_closed(c: Core) {
     c.bells.house.ring()
 }
 
-pub fn Core.set_trouble(c: Core, trouble: Option<shunt.Trouble>) {
+pub fn Core.set_trouble(c: Core, trouble: Option<angio.Trouble>) {
     c.state.with { mut s => s.trouble = trouble.clone() }
     c.touched()
 }
 
-pub fn Core.settings(c: Core) -> shunt.Settings { c.state.with { s => s.settings.clone() } }
+pub fn Core.settings(c: Core) -> angio.Settings { c.state.with { s => s.settings.clone() } }
 
 pub fn Core.saw_app(c: Core, app: str) {
     if app.is_empty() { return }
@@ -216,13 +216,13 @@ pub fn Core.saw_app(c: Core, app: str) {
     }
 }
 
-pub fn Core.saw_verdict(c: Core, id: str, verdict: shunt.Verdict) {
+pub fn Core.saw_verdict(c: Core, id: str, verdict: angio.Verdict) {
     c.state.with { mut s =>
         if verdict.standing == .Clear { let _ = s.rules.remove(id) } else { s.rules.insert(id.clone(), verdict.rule.clone()) }
     }
 }
 
-pub fn digest_of(payloads: Vec<shunt.Payload>) -> str {
+pub fn digest_of(payloads: Vec<angio.Payload>) -> str {
     let out = ""
     for p in payloads {
         if p.mime.starts_with("text/plain") || p.mime == "UTF8_STRING" { return std.enc.hex_32(std.hash.blake3(p.data.view_of())) }
@@ -248,7 +248,7 @@ pub fn Core.is_ours(c: Core, digest: str, at_ms: i64) -> bool {
     }
 }
 
-pub fn Shop.ready(shop: Shop) fails { shunt.Trouble } {
+pub fn Shop.ready(shop: Shop) fails { angio.Trouble } {
     if shop.stores.is_empty() { fail .Away { what: "the history" } }
 }
 
@@ -268,9 +268,9 @@ pub fn next_word(core: std.sync.Shared<Core>) -> Option<Word> {
 }
 
 struct Counted {
-    usage: shunt.Usage
+    usage: angio.Usage
     folders: Vec<str>
-    reasons: Vec<shunt.desk.Reason>
+    reasons: Vec<angio.desk.Reason>
     dead: Vec<str>
     device: str
 }
@@ -285,7 +285,7 @@ fn counted(shop: Shop, rules: Vec<(str, str)>) -> Option<Counted> {
     for slot in 0..shop.stores[0].heads.len() {
         let h = shop.stores[0].heads[slot]
         if h.gone { continue }
-        let kind = shunt.store.kind_of(h.kind)
+        let kind = angio.store.kind_of(h.kind)
         if kind == .Bundle && !shop.stores[0].clear_now(slot) && !told.contains(shop.stores[0].ids[slot]) { bundles += 1 }
         if kind != .Snippet { continue }
         if shop.stores[0].marks_at(slot).folder is .Some(folder) {
@@ -305,9 +305,9 @@ fn counted(shop: Shop, rules: Vec<(str, str)>) -> Option<Counted> {
             dead.push(entry.0.clone())
         }
     }
-    let reasons: Vec<shunt.desk.Reason> = []
-    for entry in totals.entries() { reasons.push(shunt.desk.Reason { rule: entry.0.clone(), clips: entry.1 }) }
-    if bundles > 0 { reasons.push(shunt.desk.Reason { rule: "bundle.part", clips: bundles }) }
+    let reasons: Vec<angio.desk.Reason> = []
+    for entry in totals.entries() { reasons.push(angio.desk.Reason { rule: entry.0.clone(), clips: entry.1 }) }
+    if bundles > 0 { reasons.push(angio.desk.Reason { rule: "bundle.part", clips: bundles }) }
     .Some(Counted { usage: shop.stores[0].usage(), folders, reasons, dead, device: shop.device.clone() })
 }
 
@@ -320,37 +320,37 @@ fn refresh(c: Core) needs { Sync, std.sys.Clock } {
     c.state.with { mut s =>
         let here = false
         for d in devices { if d.this_one { here = true } }
-        let all: Vec<shunt.DeviceInfo> = []
-        if !here { all.push(shunt.DeviceInfo { id: now.device.clone(), name: s.settings.device_name.clone(), platform: c.setup.platform.clone(), seen_ms: at_ms, this_one: true }) }
+        let all: Vec<angio.DeviceInfo> = []
+        if !here { all.push(angio.DeviceInfo { id: now.device.clone(), name: s.settings.device_name.clone(), platform: c.setup.platform.clone(), seen_ms: at_ms, this_one: true }) }
         for d in devices { all.push(d.clone()) }
         s.devices = all
         s.usage = now.usage.clone()
         s.folders = now.folders.clone()
         s.reasons = []
-        for r in now.reasons { s.reasons.push(shunt.desk.Reason { rule: r.rule.clone(), clips: r.clips }) }
+        for r in now.reasons { s.reasons.push(angio.desk.Reason { rule: r.rule.clone(), clips: r.clips }) }
         for id in now.dead { let _ = s.rules.remove(id) }
     }
     c.touched()
 }
 
-fn tidied(mut shop: Shop) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn tidied(mut shop: Shop) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if shop.stores.is_empty() { return }
     shop.stores[0].tidy()?
 }
 
-fn tidy_now(c: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn tidy_now(c: Core) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let done = c.shop.with { mut shop => try tidied(mut shop) }
     if done is .Err(e) { note(c, "history not tidied", trouble_name(e)) }
 }
 
-fn forget_secret(c: Core, at_ms: i64) needs { shunt.Board, std.sys.Fs, std.sys.Clock } {
+fn forget_secret(c: Core, at_ms: i64) needs { angio.Board, std.sys.Fs, std.sys.Clock } {
     let due = c.state.with { mut s =>
         let found = ""
         if s.secret is .Some(held) { if at_ms >= held.1 { found = held.0.clone() } }
         found
     }
     if due.is_empty() { return }
-    let seen = try shunt.Board.read_now()
+    let seen = try angio.Board.read_now()
     if seen is .Ok(capture) {
         if digest_of(capture.payloads) == due {
             let cleared = try put_text(c, "")
@@ -374,7 +374,7 @@ fn house_rest(c: Core, looked_ms: i64, tried_ms: i64) -> u64 needs { std.sys.Clo
     std.num.max(wait, HOUSE_FLOOR_NS)
 }
 
-fn house_lane(c: Core) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn house_lane(c: Core) needs { Sync, angio.Board, angio.Hands, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let looked_ms: i64 = 0
     let tried_ms = now_ms()
     let paused = false
@@ -383,7 +383,7 @@ fn house_lane(c: Core) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader
         let at_ms = now_ms()
         if at_ms - looked_ms >= HANDS_LOOK_MS {
             looked_ms = at_ms
-            let can = shunt.Hands.can_paste()
+            let can = angio.Hands.can_paste()
             let changed = c.state.with { mut s =>
                 let differs = s.can_paste != can
                 s.can_paste = can
@@ -399,7 +399,7 @@ fn house_lane(c: Core) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader
         }
         forget_secret(c, at_ms)
         forget_browsers(c)
-        if (c.state.with { s => s.reader.step == .Missing }) && shunt.ImageReader.present() { look_for_reader(c) }
+        if (c.state.with { s => s.reader.step == .Missing }) && angio.ImageReader.present() { look_for_reader(c) }
         if c.untidy.load(.Acquire) && c.windows.load(.Acquire) == 0 && at_ms - c.captured_ms.load(.Acquire) >= TIDY_AFTER_MS {
             c.untidy.store(false, .Release)
             tidy_now(c)
@@ -412,12 +412,12 @@ fn house_lane(c: Core) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader
     }
 }
 
-fn served(core: std.sync.Shared<Core>, folder: str) needs { shunt.wire.Shelf, shunt.door.Browsers, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { shunt.Trouble } {
-    shunt.door.serve_browsers(folder) { std.sync.Shared.with(core) { c => c.is_closing() } }?
+fn served(core: std.sync.Shared<Core>, folder: str) needs { angio.wire.Shelf, angio.door.Browsers, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { angio.Trouble } {
+    angio.door.serve_browsers(folder) { std.sync.Shared.with(core) { c => c.is_closing() } }?
 }
 
-fn door_lane(core: std.sync.Shared<Core>, c: Core) needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc } {
-    provide { shunt.wire.Shelf.Live(core.share()), shunt.door.Browsers.Live(core.share()) } {
+fn door_lane(core: std.sync.Shared<Core>, c: Core) needs { Sync, angio.Board, angio.store.Cypher, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc } {
+    provide { angio.wire.Shelf.Live(core.share()), angio.door.Browsers.Live(core.share()) } {
         let ended = try served(core, c.setup.door)
         if ended is .Err(e) {
             note(c, "command door not served", trouble_name(e))
@@ -429,14 +429,14 @@ fn door_lane(core: std.sync.Shared<Core>, c: Core) needs { Sync, shunt.Board, sh
 fn knocking(c: Core) needs { std.sys.Unix, std.sys.Net } {
     loop {
         c.bells.door.rest(LONG_NS)
-        shunt.door.knock(c.setup.door)
+        angio.door.knock(c.setup.door)
         if c.is_closing() { return }
     }
 }
 
-fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, angio.Board, angio.Hands, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     vault_start(c)
-    note(c, "start", shunt.VERSION)
+    note(c, "start", angio.VERSION)
     scope {
         let watch = fork { watch_lane(c) }
         let adding = fork { adding_lane(c) }
@@ -474,7 +474,7 @@ fn lanes(core: std.sync.Shared<Core>, c: Core) needs { Sync, shunt.Board, shunt.
     note(c, "stop", "")
 }
 
-pub fn run(move core: std.sync.Shared<Core>) needs { Sync, shunt.Board, shunt.Hands, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+pub fn run(move core: std.sync.Shared<Core>) needs { Sync, angio.Board, angio.Hands, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     std.sync.Shared.with(core) { c => lanes(core, c) }
     drop_core(move core)
 }

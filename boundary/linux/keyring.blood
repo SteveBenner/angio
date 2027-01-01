@@ -1,12 +1,12 @@
-namespace shunt.linux
+namespace angio.linux
 
-pub fn from_desk(t: blib_linux_desk.Trouble) -> shunt.Trouble {
+pub fn from_desk(t: blib_linux_desk.Trouble) -> angio.Trouble {
     match t {
-        .Missing { what } => shunt.Trouble.Missing { what: what.clone() }
-        .Refused { why } => shunt.Trouble.Refused { why: why.clone() }
-        .Broken { why } => shunt.Trouble.Broken { why: why.clone() }
-        .TimedOut { what } => shunt.Trouble.TimedOut { what: what.clone() }
-        .Away { what } => shunt.Trouble.Away { what: what.clone() }
+        .Missing { what } => angio.Trouble.Missing { what: what.clone() }
+        .Refused { why } => angio.Trouble.Refused { why: why.clone() }
+        .Broken { why } => angio.Trouble.Broken { why: why.clone() }
+        .TimedOut { what } => angio.Trouble.TimedOut { what: what.clone() }
+        .Away { what } => angio.Trouble.Away { what: what.clone() }
     }
 }
 
@@ -24,10 +24,10 @@ pub fn child_env(env: std.sys.EnvMap) -> Vec<str> {
     ]
 }
 
-pub fn system_program(name: str) -> str needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn system_program(name: str) -> str needs { std.sys.Fs } fails { angio.Trouble } {
     let path = "/usr/bin/$name"
     let seen = try std.sys.Fs.stat(path)
-    if seen is .Err(_) { fail shunt.Trouble.Missing { what: name.clone() } }
+    if seen is .Err(_) { fail angio.Trouble.Missing { what: name.clone() } }
     path
 }
 
@@ -51,7 +51,7 @@ pub fn find_program(env: std.sys.EnvMap, name: str) -> Option<str> needs { std.s
     .None
 }
 
-namespace shunt.keyring
+namespace angio.keyring
 
 pub const APP: str = "perfuse"
 pub const PROMPT_WAIT_NS: u64 = 120_000_000_000
@@ -215,7 +215,7 @@ fn write(mut link: Link, mut store: Store, name: str, secret: [u8]) needs { std.
     let targets: Vec<str> = [collection.clone()]
     if locked.arg(0).as_number() != 0 { unlock(mut link, mut store, targets.view_of())? }
     let properties = blib_linux_desk.dbus.dict([
-        blib_linux_desk.dbus.entry("org.freedesktop.Secret.Item.Label", text("Shunt $name")),
+        blib_linux_desk.dbus.entry("org.freedesktop.Secret.Item.Label", text("Angio $name")),
         blib_linux_desk.dbus.entry("org.freedesktop.Secret.Item.Attributes", attributes(name)),
     ])
     let held = blib_linux_desk.dbus.Value.Struct([
@@ -242,75 +242,75 @@ fn erase(mut link: Link, mut store: Store, name: str) needs { std.sys.Net, std.s
     }
 }
 
-fn check_name(name: str) fails { shunt.Trouble } {
-    if name.len == 0 || name.len > NAME_MAX_BYTES { fail shunt.Trouble.Refused { why: "a keyring name of 1 to 128 bytes is wanted" } }
+fn check_name(name: str) fails { angio.Trouble } {
+    if name.len == 0 || name.len > NAME_MAX_BYTES { fail angio.Trouble.Refused { why: "a keyring name of 1 to 128 bytes is wanted" } }
 }
 
-pub fn load(mut store: Store, name: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn load(mut store: Store, name: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     check_name(name)?
     let dialed = try dial(store.address)
     match move dialed {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(link) => {
             let done: Result<Option<Vec<u8>>, blib_linux_desk.Trouble> = try read(mut link, mut store, name)
             link.hang_up()
             match done {
                 .Ok(found) => found.clone()
-                .Err(e) => fail shunt.linux.from_desk(e)
+                .Err(e) => fail angio.linux.from_desk(e)
             }
         }
     }
 }
 
-pub fn save(mut store: Store, name: str, secret: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn save(mut store: Store, name: str, secret: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     check_name(name)?
-    if secret.len() > SECRET_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: secret.len() } }
+    if secret.len() > SECRET_MAX_BYTES { fail angio.Trouble.TooLarge { bytes: secret.len() } }
     let dialed = try dial(store.address)
     match move dialed {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(link) => {
             let done: Result<(), blib_linux_desk.Trouble> = try write(mut link, mut store, name, secret)
             link.hang_up()
-            if done is .Err(e) { fail shunt.linux.from_desk(e) }
+            if done is .Err(e) { fail angio.linux.from_desk(e) }
         }
     }
 }
 
-pub fn forget(mut store: Store, name: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn forget(mut store: Store, name: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     check_name(name)?
     let dialed = try dial(store.address)
     match move dialed {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(link) => {
             let done: Result<(), blib_linux_desk.Trouble> = try erase(mut link, mut store, name)
             link.hang_up()
-            if done is .Err(e) { fail shunt.linux.from_desk(e) }
+            if done is .Err(e) { fail angio.linux.from_desk(e) }
         }
     }
 }
 
 fn opened(env: std.sys.EnvMap) -> std.sync.Mutex<Store> {
-    std.sync.Mutex.new(Store { address: shunt.linux.bus_address(env) })
+    std.sync.Mutex.new(Store { address: angio.linux.bus_address(env) })
 }
 
-pub layer shunt.Keyring.SecretService(move env: std.sys.EnvMap): shunt.Keyring needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+pub layer angio.Keyring.SecretService(move env: std.sys.EnvMap): angio.Keyring needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let held: std.sync.Mutex<Store> = opened(env)
 
-    fn load(name: str) -> Option<Vec<u8>> fails { shunt.Trouble } {
-        let done: Result<Option<Vec<u8>>, shunt.Trouble> = held.with { mut store => try shunt.keyring.load(mut store, name) }
+    fn load(name: str) -> Option<Vec<u8>> fails { angio.Trouble } {
+        let done: Result<Option<Vec<u8>>, angio.Trouble> = held.with { mut store => try angio.keyring.load(mut store, name) }
         match done {
             .Ok(found) => found.clone()
             .Err(e) => fail e.clone()
         }
     }
 
-    fn save(name: str, secret: [u8]) fails { shunt.Trouble } {
-        let done: Result<(), shunt.Trouble> = held.with { mut store => try shunt.keyring.save(mut store, name, secret) }
+    fn save(name: str, secret: [u8]) fails { angio.Trouble } {
+        let done: Result<(), angio.Trouble> = held.with { mut store => try angio.keyring.save(mut store, name, secret) }
         if done is .Err(e) { fail e.clone() }
     }
 
-    fn forget(name: str) fails { shunt.Trouble } {
-        let done: Result<(), shunt.Trouble> = held.with { mut store => try shunt.keyring.forget(mut store, name) }
+    fn forget(name: str) fails { angio.Trouble } {
+        let done: Result<(), angio.Trouble> = held.with { mut store => try angio.keyring.forget(mut store, name) }
         if done is .Err(e) { fail e.clone() }
     }
 }

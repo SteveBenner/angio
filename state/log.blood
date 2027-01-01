@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 pub const SEGMENT_BYTES: u64 = 8_388_608
 pub const FRAME_MAX: u64 = 4_194_304
@@ -48,9 +48,9 @@ pub fn record_ad(vault: str, device: str, seq: u64, epoch: u32) -> Vec<u8> {
     ad.into_vec()
 }
 
-pub fn frame(keys: Keys, device: str, seq: u64, plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
+pub fn frame(keys: Keys, device: str, seq: u64, plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { angio.Trouble } {
     let len = plain.len() + SEAL_OVERHEAD + INNER
-    if len > FRAME_MAX { fail shunt.Trouble.TooLarge { bytes: len } }
+    if len > FRAME_MAX { fail angio.Trouble.TooLarge { bytes: len } }
     let epoch = keys.newest()
     out.push_u32_le(len.to_u32())
     out.push_u32_le(len.to_u32() ^ 0xFFFF_FFFFu32)

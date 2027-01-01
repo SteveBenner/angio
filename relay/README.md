@@ -1,10 +1,10 @@
-# shunt-relay
+# angio-relay
 
 The relay stores sealed records and sealed blobs for one vault. It never has a key and cannot read them.
 
 ## Run
 
-    shunt-relay serve --folder /var/lib/shunt-relay --port 4711 [--cap 8G]
+    angio-relay serve --folder /var/lib/angio-relay --port 4711 [--cap 8G]
 
 It listens on 127.0.0.1 only. There is no option for another address. HTTPS is the job of the web server in front.
 
@@ -66,8 +66,8 @@ Every call except `GET /healthz`, `POST /v1/vaults`, and `GET /v1/pair/SLOT` nee
 | Call | Meaning |
 |---|---|
 | `GET /healthz` | version |
-| `POST /v1/vaults` | `Authorization: Setup CODE`, optional `Shunt-Vault: ID`; 201 with vault, device, and token; 403 for a wrong or used code |
-| `POST /v1/devices` | `Shunt-Token: TOKEN` made by the caller; 201 with the device id, 200 when the token is already known |
+| `POST /v1/vaults` | `Authorization: Setup CODE`, optional `Angio-Vault: ID`; 201 with vault, device, and token; 403 for a wrong or used code |
+| `POST /v1/devices` | `Angio-Token: TOKEN` made by the caller; 201 with the device id, 200 when the token is already known |
 | `GET /v1/devices` | ids, `made_by`, and last use |
 | `DELETE /v1/devices/ID` | 200 with `made`, the ids this device had added and that are still there; 404 for an unknown id |
 | `POST /v1/records` | body: each record as a 4 byte little endian length, 1 byte with the number of contents that it names, 33 bytes for each content, and the bytes; the answer is the last number. A record that this device sent before, byte for byte, is kept once. 409 with `absent` when content that the sender holds is not here: then nothing was written |

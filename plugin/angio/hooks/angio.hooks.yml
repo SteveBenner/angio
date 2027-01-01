@@ -1,0 +1,10 @@
+schema: rplugin.hooks/v1
+hooks:
+  - event: session_start
+    run: [sh, -c, "command -v angio >/dev/null 2>&1 && angio hint start 2>/dev/null; exit 0"]
+    timeout_s: 2
+    blocking: false
+  - event: prompt_submit
+    run: [sh, -c, "command -v angio >/dev/null 2>&1 && angio hint prompt 2>/dev/null; exit 0"]
+    timeout_s: 2
+    blocking: false

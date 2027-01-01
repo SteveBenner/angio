@@ -1,4 +1,4 @@
-namespace shunt.wire
+namespace angio.wire
 
 pub const REQUEST_LINE_MAX: u64 = 65_536
 pub const ANSWER_LINE_MAX: u64 = 4_194_304
@@ -9,9 +9,9 @@ pub const NAME_CHARS_MAX: u64 = 200
 pub const SEARCH_BYTES_MAX: u64 = 8_192
 pub const ID_BYTES_MAX: u64 = 128
 pub const CURSOR_BYTES_MAX: u64 = 1_024
-pub const SOCKET_NAME: str = "shunt.sock"
+pub const SOCKET_NAME: str = "angio.sock"
 pub const SLICE_NS: u64 = 100_000_000
-pub const NEWEST_HIDDEN: str = "The newest clip is hidden from agents. shunt open shows it to the user"
+pub const NEWEST_HIDDEN: str = "The newest clip is hidden from agents. angio open shows it to the user"
 
 const CHUNK: u64 = 65_536
 
@@ -26,12 +26,12 @@ pub struct Entry {
 }
 
 pub struct Piece {
-    row: shunt.Row
+    row: angio.Row
     text: str
 }
 
 pub struct Bundle {
-    row: shunt.Row
+    row: angio.Row
     pieces: Vec<Piece>
     left_out: u64
 }
@@ -43,7 +43,7 @@ pub struct FormatLine {
 }
 
 pub struct Shown {
-    row: shunt.Row
+    row: angio.Row
     formats: Vec<FormatLine>
 }
 
@@ -67,23 +67,23 @@ pub struct Status {
 }
 
 pub shareable service Shelf {
-    fn page(ask: shunt.Ask) -> shunt.Page
-    fn clip(id: str) -> Shown fails { shunt.Trouble }
-    fn payload(id: str, mime: str) -> shunt.Payload fails { shunt.Trouble }
-    fn add(move entry: Entry) -> str fails { shunt.Trouble }
-    fn copy(id: str) fails { shunt.Trouble }
-    fn bundle(id: str) -> Bundle fails { shunt.Trouble }
-    fn latest(kind: Option<shunt.Kind>) -> str fails { shunt.Trouble }
-    fn open_window(id: str) fails { shunt.Trouble }
-    fn devices() -> Vec<shunt.DeviceInfo> fails { shunt.Trouble }
-    fn status() -> Status fails { shunt.Trouble }
-    fn quit() fails { shunt.Trouble }
+    fn page(ask: angio.Ask) -> angio.Page
+    fn clip(id: str) -> Shown fails { angio.Trouble }
+    fn payload(id: str, mime: str) -> angio.Payload fails { angio.Trouble }
+    fn add(move entry: Entry) -> str fails { angio.Trouble }
+    fn copy(id: str) fails { angio.Trouble }
+    fn bundle(id: str) -> Bundle fails { angio.Trouble }
+    fn latest(kind: Option<angio.Kind>) -> str fails { angio.Trouble }
+    fn open_window(id: str) fails { angio.Trouble }
+    fn devices() -> Vec<angio.DeviceInfo> fails { angio.Trouble }
+    fn status() -> Status fails { angio.Trouble }
+    fn quit() fails { angio.Trouble }
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Args {
-    limit: u64 = shunt.PAGE_ROWS
+    limit: u64 = angio.PAGE_ROWS
     cursor: str = ""
     kind: str = ""
     since_ms: i64 = 0
@@ -248,7 +248,7 @@ pub struct LineTag {
 @derive(std.Eq, Copy, std.Show)
 pub enum Cut { Closed, Slow, Long, Broke }
 
-pub fn kind_word(kind: shunt.Kind) -> str {
+pub fn kind_word(kind: angio.Kind) -> str {
     match kind {
         .Text => "text"
         .Rich => "rich"
@@ -262,7 +262,7 @@ pub fn kind_word(kind: shunt.Kind) -> str {
     }
 }
 
-pub fn kind_from(word: str) -> Option<shunt.Kind> {
+pub fn kind_from(word: str) -> Option<angio.Kind> {
     match word {
         "text" => .Some(.Text)
         "rich" => .Some(.Rich)
@@ -339,13 +339,13 @@ pub fn push_char(mut out: str, c: u32) {
     out.push(std.text.from_utf8_lossy(buf[0..n]))
 }
 
-pub fn clip_line(row: shunt.Row) -> ClipLine {
+pub fn clip_line(row: angio.Row) -> ClipLine {
     ClipLine {
         line: "clip",
         id: row.id.clone(),
         kind: kind_word(row.kind),
         title: row.title.clone(),
-        preview: one_line(row.preview, shunt.PREVIEW_CHARS),
+        preview: one_line(row.preview, angio.PREVIEW_CHARS),
         app: row.app.clone(),
         link: row.link.clone(),
         device: row.device.clone(),
@@ -391,13 +391,13 @@ pub fn error_line(code: str, message: str) -> ErrorLine {
     ErrorLine { line: "error", code: code.clone(), message: message.clone() }
 }
 
-pub fn trouble_line(trouble: shunt.Trouble) -> ErrorLine {
+pub fn trouble_line(trouble: angio.Trouble) -> ErrorLine {
     match trouble {
         .Missing { .. } => error_line("missing", "nothing found")
-        .Hidden => error_line("hidden", "the clip is hidden from agents, and shunt open shows it in the window")
-        .OnlyUser { .. } => error_line("only-user", "only you can do this, in the Shunt window")
-        .Refused { .. } => error_line("refused", "Shunt refused this")
-        .Broken { .. } => error_line("broken", "Shunt could not read or write what was needed")
+        .Hidden => error_line("hidden", "the clip is hidden from agents, and angio open shows it in the window")
+        .OnlyUser { .. } => error_line("only-user", "only you can do this, in the Angio window")
+        .Refused { .. } => error_line("refused", "Angio refused this")
+        .Broken { .. } => error_line("broken", "Angio could not read or write what was needed")
         .TooLarge { .. } => error_line("too-large", "the content is too large")
         .TimedOut { .. } => error_line("timeout", "this took too long")
         .Unsupported { .. } => error_line("unsupported", "this computer cannot do that")
@@ -409,11 +409,11 @@ pub fn socket_folder() -> Option<str> needs { std.sys.Env } {
     if std.os.target() is .MacOs {
         let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return .None }
         if !home.starts_with("/") { return .None }
-        return .Some("$home/.shunt/run")
+        return .Some("$home/.angio/run")
     }
     let .Some(run) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else { return .None }
     if !run.starts_with("/") { return .None }
-    .Some("$run/shunt")
+    .Some("$run/angio")
 }
 
 pub fn wait_for(fd: std.os.Fd, writing: bool, wait_ns: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {

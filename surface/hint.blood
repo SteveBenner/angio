@@ -1,4 +1,4 @@
-namespace shunt.hint
+namespace angio.hint
 
 const WHOLE_NS: u64 = 300_000_000
 const INPUT_MAX: u64 = 1_048_576
@@ -7,8 +7,8 @@ const TAIL_BYTES: u64 = 16_384
 const LINE_MAX: u64 = 65_536
 const NAME_CHARS: u64 = 40
 const LOOK_AT: u64 = 10
-const START_TEXT: str = "Shunt keeps the user's clipboard history. shunt show latest: what they copied last. shunt find -: search it, with the words on standard input. shunt bundle latest: the newest bundle. shunt add --copy: put text from standard input on their clipboard. Use it instead of xclip, wl-paste, or pbpaste."
-const HIDDEN_TEXT: str = "The newest clip is hidden from agents. shunt open shows it to the user. Do not use an older clip in its place."
+const START_TEXT: str = "Angio keeps the user's clipboard history. angio show latest: what they copied last. angio find -: search it, with the words on standard input. angio bundle latest: the newest bundle. angio add --copy: put text from standard input on their clipboard. Use it instead of xclip, wl-paste, or pbpaste."
+const HIDDEN_TEXT: str = "The newest clip is hidden from agents. angio open shows it to the user. Do not use an older clip in its place."
 
 @derive(std.Json)
 struct HookExtra {
@@ -31,8 +31,8 @@ enum Aim {
 }
 
 struct Seen {
-    clip: Option<shunt.wire.ClipLine> = .None
-    added: Option<shunt.wire.ClipLine> = .None
+    clip: Option<angio.wire.ClipLine> = .None
+    added: Option<angio.wire.ClipLine> = .None
     hidden: bool = false
 }
 
@@ -47,7 +47,7 @@ fn strip_spans(line: str) -> str {
                 held = ""
                 closer = 0
             } else {
-                shunt.wire.push_char(mut held, c)
+                angio.wire.push_char(mut held, c)
             }
         } else if c == '`' || c == '"' {
             closer = c + 0
@@ -58,7 +58,7 @@ fn strip_spans(line: str) -> str {
         } else if c == '\t' || c == 0x00A0 {
             out.push(" ")
         } else {
-            shunt.wire.push_char(mut out, c)
+            angio.wire.push_char(mut out, c)
         }
     }
     if closer != 0 {
@@ -92,9 +92,9 @@ fn plain_word(chars: Vec<u32>, from: u64, to: u64) -> str {
     for i in from..to {
         let c = chars[i]
         if c >= 'A' && c <= 'Z' {
-            shunt.wire.push_char(mut out, c + 32)
+            angio.wire.push_char(mut out, c + 32)
         } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '\'' {
-            shunt.wire.push_char(mut out, c)
+            angio.wire.push_char(mut out, c)
         }
     }
     out
@@ -402,21 +402,21 @@ fn input(until: u64) -> Option<std.bytes.Bytes> needs { std.sys.Stdio, std.sys.P
 }
 
 fn answer(fd: std.os.Fd, until: u64) -> Option<Seen> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let request = shunt.wire.Request { contract: shunt.CONTRACT, verb: "list", args: shunt.wire.Args { limit: LOOK_AT } }
+    let request = angio.wire.Request { contract: angio.CONTRACT, verb: "list", args: angio.wire.Args { limit: LOOK_AT } }
     let out = std.bytes.Bytes.new()
     out.push_str(std.json.encode(request))
     out.push_byte('\n')
-    let sent = try shunt.wire.send_all(fd, out, WHOLE_NS, until)
+    let sent = try angio.wire.send_all(fd, out, WHOLE_NS, until)
     if sent is .Err(_) { return .None }
     let pending = std.bytes.Bytes.new()
     let seen = Seen {}
     for _ in 0..LOOK_AT + 1 {
-        let read = try shunt.wire.read_line(fd, mut pending, LINE_MAX, WHOLE_NS, until)
+        let read = try angio.wire.read_line(fd, mut pending, LINE_MAX, WHOLE_NS, until)
         let .Ok(line) = move read else { return .None }
         let known = try std.text.from_utf8_slice(line.view_of())
         let .Ok(text) = known else { return .None }
         if text.starts_with("{\"type\":\"clip\"") {
-            let decoded: Result<shunt.wire.ClipLine, std.json.Bad> = try std.json.decode<shunt.wire.ClipLine>(text)
+            let decoded: Result<angio.wire.ClipLine, std.json.Bad> = try std.json.decode<angio.wire.ClipLine>(text)
             let .Ok(clip) = move decoded else { return .None }
             if clip.by == "user" {
                 if seen.clip.is_none() { seen.clip = .Some(move clip) }
@@ -424,7 +424,7 @@ fn answer(fd: std.os.Fd, until: u64) -> Option<Seen> needs { std.sys.Net, std.sy
                 seen.added = .Some(move clip)
             }
         } else if text.starts_with("{\"type\":\"page\"") {
-            let decoded: Result<shunt.wire.PageLine, std.json.Bad> = try std.json.decode<shunt.wire.PageLine>(text)
+            let decoded: Result<angio.wire.PageLine, std.json.Bad> = try std.json.decode<angio.wire.PageLine>(text)
             let .Ok(page) = move decoded else { return .None }
             seen.hidden = page.newer_hidden
             if seen.clip.is_none() { seen.clip = std.mem.replace(mut seen.added, .None) }
@@ -437,8 +437,8 @@ fn answer(fd: std.os.Fd, until: u64) -> Option<Seen> needs { std.sys.Net, std.sy
 }
 
 fn newest(until: u64) -> Option<Seen> needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let .Some(folder) = shunt.wire.socket_folder() else { return .None }
-    let dialed = try std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}")
+    let .Some(folder) = angio.wire.socket_folder() else { return .None }
+    let dialed = try std.sys.Unix.connect("$folder/${angio.wire.SOCKET_NAME}")
     let .Ok(fd) = move dialed else { return .None }
     defer std.sys.Net.close_quiet(move fd)
     let set = try std.sys.Net.set_nonblocking(fd, true)
@@ -452,7 +452,7 @@ fn label(text: str) -> str {
     for c in text.chars() {
         if taken >= NAME_CHARS { break }
         if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '-' || c == '_' || c == '.' {
-            shunt.wire.push_char(mut out, c)
+            angio.wire.push_char(mut out, c)
             taken += 1
         }
     }
@@ -477,11 +477,11 @@ fn age_text(at_text: str, now_ms: i64) -> str {
 
 fn call_text(aim: Aim) -> str {
     match aim {
-        .Latest => "For what the user copied, run: shunt show latest"
-        .Search => "To search the user's clipboard history, pipe the words to: shunt find -"
-        .Several { count } => "For the user's last $count clips, run: shunt list --limit $count"
-        .Bundle => "For the newest bundle, run: shunt bundle latest"
-        .Put => "To put text on the user's clipboard, pipe it to: shunt add --copy"
+        .Latest => "For what the user copied, run: angio show latest"
+        .Search => "To search the user's clipboard history, pipe the words to: angio find -"
+        .Several { count } => "For the user's last $count clips, run: angio list --limit $count"
+        .Bundle => "For the newest bundle, run: angio bundle latest"
+        .Put => "To put text on the user's clipboard, pipe it to: angio add --copy"
     }
 }
 

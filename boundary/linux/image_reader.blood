@@ -1,4 +1,4 @@
-namespace shunt.tesseract
+namespace angio.tesseract
 
 pub const PACKAGE: str = "tesseract-ocr"
 pub const PIXELS_MAX: u64 = 50_000_000
@@ -15,17 +15,17 @@ const INSTALL_NS: u64 = 900_000_000_000
 const INSTALL_LOOK_MS: i64 = 250
 
 fn environment(env: std.sys.EnvMap) -> Vec<str> {
-    let out: Vec<str> = [pair.clone() for pair in shunt.linux.child_env(env) if !pair.starts_with("OMP_THREAD_LIMIT=")]
+    let out: Vec<str> = [pair.clone() for pair in angio.linux.child_env(env) if !pair.starts_with("OMP_THREAD_LIMIT=")]
     out.push("OMP_THREAD_LIMIT=1")
     out
 }
 
-fn program(env: std.sys.EnvMap) -> str needs { std.sys.Fs } fails { shunt.Trouble } {
-    let .Some(found) = shunt.linux.find_program(env, "tesseract") else { fail shunt.Trouble.Missing { what: PACKAGE } }
+fn program(env: std.sys.EnvMap) -> str needs { std.sys.Fs } fails { angio.Trouble } {
+    let .Some(found) = angio.linux.find_program(env, "tesseract") else { fail angio.Trouble.Missing { what: PACKAGE } }
     found
 }
 
-fn run(env: std.sys.EnvMap, move argv: Vec<str>, move input: Option<Vec<u8>>, limit_bytes: u64, timeout_ms: u64) -> blib_linux_desk.child.Output needs { std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+fn run(env: std.sys.EnvMap, move argv: Vec<str>, move input: Option<Vec<u8>>, limit_bytes: u64, timeout_ms: u64) -> blib_linux_desk.child.Output needs { std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     let ask = blib_linux_desk.child.Ask {
         argv: move argv
         env: .Some(environment(env))
@@ -36,14 +36,14 @@ fn run(env: std.sys.EnvMap, move argv: Vec<str>, move input: Option<Vec<u8>>, li
     let ran: Result<blib_linux_desk.child.Output, blib_linux_desk.Trouble> = try blib_linux_desk.child.run(ask, { => false })
     match ran {
         .Ok(output) => output.clone()
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
     }
 }
 
-pub fn installed(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+pub fn installed(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     let tool = program(env)?
     let output = run(env, [tool, "--list-langs"], .None, LIST_BYTES, LIST_MS)?
-    if !output.ok() { fail shunt.Trouble.Broken { why: "tesseract cannot list its languages" } }
+    if !output.ok() { fail angio.Trouble.Broken { why: "tesseract cannot list its languages" } }
     let out: Vec<str> = []
     for line in output.text().split("\n") {
         let name = line.trim().clone()
@@ -53,7 +53,7 @@ pub fn installed(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Fs, std.sys.Pr
     out
 }
 
-fn chosen(wanted: [str], have: [str]) -> str fails { shunt.Trouble } {
+fn chosen(wanted: [str], have: [str]) -> str fails { angio.Trouble } {
     let out: Vec<str> = []
     for want in wanted {
         if out.len() >= LANGUAGES_MAX { break }
@@ -70,7 +70,7 @@ fn chosen(wanted: [str], have: [str]) -> str fails { shunt.Trouble } {
         }
     }
     if out.len() == 0 && have.len() > 0 { out.push(have[0].clone()) }
-    if out.len() == 0 { fail shunt.Trouble.Missing { what: "$PACKAGE-eng" } }
+    if out.len() == 0 { fail angio.Trouble.Missing { what: "$PACKAGE-eng" } }
     let joined = out[0].clone()
     for i in 1..out.len() {
         joined.push("+")
@@ -79,13 +79,13 @@ fn chosen(wanted: [str], have: [str]) -> str fails { shunt.Trouble } {
     joined
 }
 
-fn measured(image_bytes: [u8]) fails { shunt.Trouble } {
-    if image_bytes.len() > IMAGE_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: image_bytes.len() } }
+fn measured(image_bytes: [u8]) fails { angio.Trouble } {
+    if image_bytes.len() > IMAGE_MAX_BYTES { fail angio.Trouble.TooLarge { bytes: image_bytes.len() } }
     let caps = image.Caps { max_pixels: 1_099_511_627_776 }
-    let .Some(header) = image.probe(image_bytes, caps) else { fail shunt.Trouble.Broken { why: "not a picture that can be read" } }
+    let .Some(header) = image.probe(image_bytes, caps) else { fail angio.Trouble.Broken { why: "not a picture that can be read" } }
     let pixels = header.w.to_u64() * header.h.to_u64()
-    if pixels == 0 { fail shunt.Trouble.Broken { why: "a picture without pixels" } }
-    if pixels > PIXELS_MAX { fail shunt.Trouble.TooLarge { bytes: image_bytes.len() } }
+    if pixels == 0 { fail angio.Trouble.Broken { why: "a picture without pixels" } }
+    if pixels > PIXELS_MAX { fail angio.Trouble.TooLarge { bytes: image_bytes.len() } }
 }
 
 fn trimmed(raw: str) -> str {
@@ -99,12 +99,12 @@ fn trimmed(raw: str) -> str {
     out.trim().clone()
 }
 
-pub fn read(env: std.sys.EnvMap, languages: [str], image_bytes: [u8]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+pub fn read(env: std.sys.EnvMap, languages: [str], image_bytes: [u8]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     measured(image_bytes)?
     let tool = program(env)?
     let use_languages = chosen(languages, installed(env)?.view_of())?
     let output = run(env, [tool, "stdin", "stdout", "-l", use_languages], .Some(image_bytes.to_vec()), CHARS_MAX * 4, TIME_MS)?
-    if !output.cut && !output.ok() { fail shunt.Trouble.Broken { why: "tesseract could not read the picture" } }
+    if !output.cut && !output.ok() { fail angio.Trouble.Broken { why: "tesseract could not read the picture" } }
     trimmed(output.text())
 }
 
@@ -115,14 +115,14 @@ fn there(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-pub fn help() -> shunt.ReaderHelp needs { std.sys.Fs } {
-    if there(APT) { return shunt.ReaderHelp { command: "sudo apt install $PACKAGE", can_install: there(PKEXEC) } }
-    if there("/usr/bin/dnf") { return shunt.ReaderHelp { command: "sudo dnf install tesseract" } }
-    if there("/usr/bin/pacman") { return shunt.ReaderHelp { command: "sudo pacman -S tesseract tesseract-data-eng" } }
-    shunt.ReaderHelp {}
+pub fn help() -> angio.ReaderHelp needs { std.sys.Fs } {
+    if there(APT) { return angio.ReaderHelp { command: "sudo apt install $PACKAGE", can_install: there(PKEXEC) } }
+    if there("/usr/bin/dnf") { return angio.ReaderHelp { command: "sudo dnf install tesseract" } }
+    if there("/usr/bin/pacman") { return angio.ReaderHelp { command: "sudo pacman -S tesseract tesseract-data-eng" } }
+    angio.ReaderHelp {}
 }
 
-fn ended(exit: std.sys.Exit) fails { shunt.Trouble } {
+fn ended(exit: std.sys.Exit) fails { angio.Trouble } {
     match exit {
         .Code(code) => {
             if code == 0 { return }
@@ -134,7 +134,7 @@ fn ended(exit: std.sys.Exit) fails { shunt.Trouble } {
     }
 }
 
-fn watched(move child: std.sys.IoChild, leaving: () -> bool) -> Option<std.sys.Exit> needs { std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+fn watched(move child: std.sys.IoChild, leaving: () -> bool) -> Option<std.sys.Exit> needs { std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     let held = child
     let until = std.sys.Clock.now() + INSTALL_NS
     while !leaving() && std.sys.Clock.now() < until {
@@ -159,7 +159,7 @@ fn watched(move child: std.sys.IoChild, leaving: () -> bool) -> Option<std.sys.E
     .None
 }
 
-pub fn install(env: std.sys.EnvMap, leaving: () -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+pub fn install(env: std.sys.EnvMap, leaving: () -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     if !help().can_install { fail .Unsupported { what: "installing $PACKAGE" } }
     let cmd = std.sys.command(PKEXEC)
     for word in [APT, "-o", "DPkg::Lock::Timeout=120", "install", "-y", PACKAGE] { std.sys.arg(mut cmd, word) }
@@ -177,17 +177,17 @@ pub fn install(env: std.sys.EnvMap, leaving: () -> bool) needs { std.sys.Fs, std
     ended(exit)?
 }
 
-pub layer shunt.ImageReader.Tesseract(move env: std.sys.EnvMap, move languages: Vec<str>): shunt.ImageReader needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub layer angio.ImageReader.Tesseract(move env: std.sys.EnvMap, move languages: Vec<str>): angio.ImageReader needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     fn present() -> bool {
-        shunt.linux.find_program(env, "tesseract").is_some()
+        angio.linux.find_program(env, "tesseract").is_some()
     }
 
-    fn help() -> shunt.ReaderHelp { shunt.tesseract.help() }
+    fn help() -> angio.ReaderHelp { angio.tesseract.help() }
 
-    fn install(leaving: () -> bool) fails { shunt.Trouble } { shunt.tesseract.install(env, leaving)? }
+    fn install(leaving: () -> bool) fails { angio.Trouble } { angio.tesseract.install(env, leaving)? }
 
-    fn text(image: [u8], mime: str) -> str fails { shunt.Trouble } {
-        if !mime.starts_with("image/") { fail shunt.Trouble.Unsupported { what: "reading text in $mime" } }
-        shunt.tesseract.read(env, languages.view_of(), image)?
+    fn text(image: [u8], mime: str) -> str fails { angio.Trouble } {
+        if !mime.starts_with("image/") { fail angio.Trouble.Unsupported { what: "reading text in $mime" } }
+        angio.tesseract.read(env, languages.view_of(), image)?
     }
 }

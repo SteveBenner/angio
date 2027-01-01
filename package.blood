@@ -1,6 +1,6 @@
 Package {
-    name: "shunt"
-    version: "0.3.0"
+    name: "angio"
+    version: "0.4.0"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
@@ -24,7 +24,7 @@ Package {
             "bcopy", "kAXTrustedCheckOptionPrompt", "kCFRunLoopCommonModes",
             "kSecAttrAccessible", "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly", "kSecAttrAccount", "kSecAttrService", "kSecAttrSynchronizable", "kSecClass", "kSecClassGenericPassword", "kSecMatchLimit", "kSecMatchLimitOne", "kSecReturnData", "kSecValueData",
             "objc_autoreleasePoolPop", "objc_autoreleasePoolPush", "objc_release", "objc_retain",
-            "shunt_mac_ask_notices", "shunt_mac_cancel", "shunt_mac_hotkey", "shunt_mac_panel",
+            "angio_mac_ask_notices", "angio_mac_cancel", "angio_mac_hotkey", "angio_mac_panel",
             "pthread_main_np", "sel_registerName",
             "URL", "URLWithString:", "UTF8String", "absoluteString", "accessBehavior", "activateIgnoringOtherApps:", "addItem:", "addNotificationRequest:withCompletionHandler:", "addObject:", "alloc", "array", "autorelease",
             "bundleIdentifier", "button", "cancel", "changeCount", "clearContents", "count", "currentNotificationCenter",

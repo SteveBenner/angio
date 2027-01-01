@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 pub const WINDOW_WIDE: f32 = 880.0
 pub const WINDOW_TALL: f32 = 596.0
@@ -164,7 +164,7 @@ priv fn panel_filters(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout) {
     k.fill(mut v, ui.Rect.new(k.u(1.0), k.u(BODY_TOP) - k.u(1.0), k.u(p.wide - 2.0), k.u(1.0)), k.hairline)
 }
 
-priv fn row_age(s: State, row: shunt.Row) -> str {
+priv fn row_age(s: State, row: angio.Row) -> str {
     let parts = row.app.clone()
     let device = s.device_label(row.device)
     if !device.is_empty() {
@@ -176,7 +176,7 @@ priv fn row_age(s: State, row: shunt.Row) -> str {
     parts
 }
 
-priv fn row_title(row: shunt.Row) -> str {
+priv fn row_title(row: angio.Row) -> str {
     let title = one_line(row.title, 200u64)
     if !title.is_empty() { return title }
     let preview = one_line(row.preview, 200u64)
@@ -199,7 +199,7 @@ priv fn pick_style(k: Kit, chosen: bool) -> ui.Style {
     }
 }
 
-priv fn panel_lead(k: Kit, s: State, mut v: ui.View<PanelMsg>, row: shunt.Row, marked: bool, ground: ui.Color) {
+priv fn panel_lead(k: Kit, s: State, mut v: ui.View<PanelMsg>, row: angio.Row, marked: bool, ground: ui.Color) {
     let spot = ui.Rect.new(k.u(14.0), k.u(12.0), k.u(20.0), k.u(20.0))
     if marked {
         k.place(mut v, "check", spot, ui.Style { bg: .Some(k.accent), radius: k.u(5.0) }) { mut v =>
@@ -283,7 +283,7 @@ priv fn flat_marked(text: str, found: Vec<u64>) -> Shown {
     Shown { text: out, spans: spans }
 }
 
-priv fn row_shown(row: shunt.Row, needle: str) -> Shown {
+priv fn row_shown(row: angio.Row, needle: str) -> Shown {
     let title = one_line(row.title, 200u64)
     let preview = one_line(row.preview, 1200u64)
     if title.is_empty() && preview.is_empty() {
@@ -560,11 +560,11 @@ priv fn panel_empty_state(k: Kit, s: State, mut v: ui.View<PanelMsg>, p: Layout)
     if s.facts is .Some(facts) && facts.trouble is .Some(t) {
         match t {
             .Unsupported { what } if what.contains("clipboard") => {
-                panel_empty(k, mut v, p, .Warn, "Shunt cannot see the clipboard", "This desktop does not let Shunt read what you copy: $what", "Try again", .Retry)
+                panel_empty(k, mut v, p, .Warn, "Angio cannot see the clipboard", "This desktop does not let Angio read what you copy: $what", "Try again", .Retry)
                 return true
             }
             .Away { what } if what.contains("clipboard") => {
-                panel_empty(k, mut v, p, .Warn, "Shunt cannot see the clipboard", "$what is not running", "Try again", .Retry)
+                panel_empty(k, mut v, p, .Warn, "Angio cannot see the clipboard", "$what is not running", "Try again", .Retry)
                 return true
             }
             _ => (),

@@ -1,4 +1,4 @@
-namespace shunt_relay
+namespace angio_relay
 
 const STOP_LOOK_NS: u64 = 1_000_000_000
 

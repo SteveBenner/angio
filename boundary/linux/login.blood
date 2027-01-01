@@ -1,21 +1,21 @@
-namespace shunt.login
+namespace angio.login
 
-pub const FILE: str = "shunt.desktop"
+pub const FILE: str = "angio.desktop"
 
-pub fn folder(env: std.sys.EnvMap) -> str fails { shunt.Trouble } {
+pub fn folder(env: std.sys.EnvMap) -> str fails { angio.Trouble } {
     let config = env.get("XDG_CONFIG_HOME") ?? ""
     if config.starts_with("/") { return "$config/autostart" }
     let home = env.get("HOME") ?? ""
-    if !home.starts_with("/") { fail shunt.Trouble.Missing { what: "the home folder" } }
+    if !home.starts_with("/") { fail angio.Trouble.Missing { what: "the home folder" } }
     "$home/.config/autostart"
 }
 
-fn quoted(program: str) -> str fails { shunt.Trouble } {
+fn quoted(program: str) -> str fails { angio.Trouble } {
     let out = std.bytes.Bytes.new()
     out.push_byte('"')
     for i in 0..program.len {
         let b = program.byte(i)
-        if b < 0x20 { fail shunt.Trouble.Unsupported { what: "a program path with a control character" } }
+        if b < 0x20 { fail angio.Trouble.Unsupported { what: "a program path with a control character" } }
         if b == '"' || b == '`' || b == '$' || b == '\\' { out.push_str("\\\\") }
         if b == '%' { out.push_byte('%') }
         out.push_byte(b)
@@ -24,22 +24,22 @@ fn quoted(program: str) -> str fails { shunt.Trouble } {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-pub fn entry(program: str) -> str fails { shunt.Trouble } {
-    if !program.starts_with("/") { fail shunt.Trouble.Refused { why: "the program path is not a full path" } }
+pub fn entry(program: str) -> str fails { angio.Trouble } {
+    if !program.starts_with("/") { fail angio.Trouble.Refused { why: "the program path is not a full path" } }
     let exec = quoted(program)?
-    "[Desktop Entry]\nType=Application\nName=Shunt\nExec=$exec start\nIcon=io.github.SteveBenner.Shunt\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+    "[Desktop Entry]\nType=Application\nName=Angio\nExec=$exec start\nIcon=io.github.SteveBenner.Angio\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
 }
 
-pub fn set(env: std.sys.EnvMap, program: str, on: bool) needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn set(env: std.sys.EnvMap, program: str, on: bool) needs { std.sys.Fs } fails { angio.Trouble } {
     let into = folder(env)?
     let path = "$into/$FILE"
     if !on {
         std.sys.Fs.remove(path) catch { std.sys.IoError { kind, .. } => {
-            if !(kind is .NotFound) { fail shunt.Trouble.Refused { why: "the autostart file cannot be removed: ${kind.message()}" } }
+            if !(kind is .NotFound) { fail angio.Trouble.Refused { why: "the autostart file cannot be removed: ${kind.message()}" } }
         } }
         return
     }
     let body = entry(program)?
-    std.sys.Fs.make_dir_all(into) catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Refused { why: "the autostart folder cannot be made: ${kind.message()}" } }
-    std.sys.Fs.write_atomic(path, std.bytes.of_str(body)) catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Refused { why: "the autostart file cannot be written: ${kind.message()}" } }
+    std.sys.Fs.make_dir_all(into) catch { std.sys.IoError { kind, .. } => fail angio.Trouble.Refused { why: "the autostart folder cannot be made: ${kind.message()}" } }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(body)) catch { std.sys.IoError { kind, .. } => fail angio.Trouble.Refused { why: "the autostart file cannot be written: ${kind.message()}" } }
 }

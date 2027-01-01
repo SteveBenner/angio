@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const HISTORY_PRUNE: [str; 3] = ["Older than 90 days", "Larger than 10 MB", "Images"]
 
@@ -42,7 +42,7 @@ pub fn history_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
     }
 }
 
-priv fn history_meter(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, usage: shunt.Usage, cap: Option<u64>, y: f32) {
+priv fn history_meter(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, usage: angio.Usage, cap: Option<u64>, y: f32) {
     let most: u64 = if cap is .Some(bytes) { bytes } else { usage.bytes }
     let total = if most == 0u64 { 1u64 } else { most }
     let used = std.f32.min(1.0, (usage.bytes.to_f64() / total.to_f64()).to_f32())

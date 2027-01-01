@@ -1,4 +1,4 @@
-namespace shunt_relay
+namespace angio_relay
 
 pub const DEVICES_MAX: u64 = 64
 pub const RATE_PER_MINUTE: u64 = 600

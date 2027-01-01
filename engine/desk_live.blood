@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const LOOK_TEXT_MAX: u64 = 65_536
 const PUT_WAIT_MS: u64 = 2_000
@@ -7,16 +7,16 @@ const DAY_MS: i64 = 86_400_000
 const PARTS_SHOWN_MAX: u64 = 1_000
 const NAME_MAX: u64 = 128
 
-fn facts_of(c: Core) -> shunt.desk.Facts needs { std.sys.Clock } {
+fn facts_of(c: Core) -> angio.desk.Facts needs { std.sys.Clock } {
     let serial = c.serial.load(.Acquire)
     let at_ms = now_ms()
     let now_ns = std.sys.Clock.now()
     c.state.with { s =>
-        let reasons: Vec<shunt.desk.Reason> = []
-        for r in s.reasons { reasons.push(shunt.desk.Reason { rule: r.rule.clone(), clips: r.clips }) }
+        let reasons: Vec<angio.desk.Reason> = []
+        for r in s.reasons { reasons.push(angio.desk.Reason { rule: r.rule.clone(), clips: r.clips }) }
         let until: Option<i64> = .None
         if s.paused_until_ms is .Some(end) { if at_ms < end { until = .Some(end) } }
-        shunt.desk.Facts {
+        angio.desk.Facts {
             usage: s.usage.clone(),
             settings: s.settings.clone(),
             devices: s.devices.clone(),
@@ -39,12 +39,12 @@ fn facts_of(c: Core) -> shunt.desk.Facts needs { std.sys.Clock } {
     }
 }
 
-fn look_held(shop: Shop, id: str) -> shunt.desk.Look needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn look_held(shop: Shop, id: str) -> angio.desk.Look needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let slot = shop.stores[0].slot_for(id, .User)?
     let clip = shop.stores[0].clip(id, .User)?
     let held = shop.stores[0].marks_at(slot)
-    let marks = shunt.Marks {
+    let marks = angio.Marks {
         used: shop.stores[0].stamp_of_used(slot),
         pinned: shop.stores[0].heads[slot].pinned,
         title: held.title.clone(),
@@ -61,18 +61,18 @@ fn look_held(shop: Shop, id: str) -> shunt.desk.Look needs { shunt.store.Cypher,
             text = .Some(std.text.from_utf8_lossy(data.view_of()[0..to]))
         }
     }
-    let parts: Vec<shunt.Row> = []
+    let parts: Vec<angio.Row> = []
     for part in clip.parts {
         if parts.len() >= PARTS_SHOWN_MAX { break }
         if !shop.stores[0].slots.contains(part) { continue }
         let inner = shop.stores[0].clip(part, .User)?
         parts.push(row_of(shop, inner))
     }
-    shunt.desk.Look { clip, marks, text, cut, parts }
+    angio.desk.Look { clip, marks, text, cut, parts }
 }
 
-fn slots_to_prune(shop: Shop, how: shunt.desk.Prune, at_ms: i64) -> Vec<shunt.prune.Item> {
-    let out: Vec<shunt.prune.Item> = []
+fn slots_to_prune(shop: Shop, how: angio.desk.Prune, at_ms: i64) -> Vec<angio.prune.Item> {
+    let out: Vec<angio.prune.Item> = []
     if shop.stores.is_empty() { return out }
     let items = shop.stores[0].items()
     match how {
@@ -89,7 +89,7 @@ fn slots_to_prune(shop: Shop, how: shunt.desk.Prune, at_ms: i64) -> Vec<shunt.pr
         .ToCap { bytes } => {
             let total: u64 = 0
             for it in items { total += it.bytes }
-            let open: Vec<shunt.prune.Item> = []
+            let open: Vec<angio.prune.Item> = []
             for it in items { if !it.kept { open.push(it) } }
             open.sort_by_key() { it => it.used_ms }
             for it in open {
@@ -102,21 +102,21 @@ fn slots_to_prune(shop: Shop, how: shunt.desk.Prune, at_ms: i64) -> Vec<shunt.pr
     out
 }
 
-fn sum_of(items: Vec<shunt.prune.Item>) -> shunt.desk.Freed {
+fn sum_of(items: Vec<angio.prune.Item>) -> angio.desk.Freed {
     let bytes: u64 = 0
     for it in items { bytes += it.bytes }
-    shunt.desk.Freed { clips: items.len(), bytes }
+    angio.desk.Freed { clips: items.len(), bytes }
 }
 
-fn would_free_of(c: Core, how: shunt.desk.Prune) -> shunt.desk.Freed needs { std.sys.Clock } {
+fn would_free_of(c: Core, how: angio.desk.Prune) -> angio.desk.Freed needs { std.sys.Clock } {
     let at_ms = now_ms()
     c.shop.with { shop => sum_of(slots_to_prune(shop, how, at_ms)) }
 }
 
-fn ordered_held(shop: Shop, order: shunt.DeleteOrder) -> shunt.desk.Freed {
+fn ordered_held(shop: Shop, order: angio.DeleteOrder) -> angio.desk.Freed {
     let clips: u64 = 0
     let bytes: u64 = 0
-    if shop.stores.is_empty() { return shunt.desk.Freed { clips, bytes } }
+    if shop.stores.is_empty() { return angio.desk.Freed { clips, bytes } }
     let named: Set<str> = Set.new()
     for id in order.ids { let _ = named.insert(id.clone()) }
     let spared: Set<str> = Set.new()
@@ -133,51 +133,51 @@ fn ordered_held(shop: Shop, order: shunt.DeleteOrder) -> shunt.desk.Freed {
             bytes += it.bytes
         }
     }
-    shunt.desk.Freed { clips, bytes }
+    angio.desk.Freed { clips, bytes }
 }
 
-fn would_delete_of(c: Core, order: shunt.DeleteOrder) -> shunt.desk.Freed {
+fn would_delete_of(c: Core, order: angio.DeleteOrder) -> angio.desk.Freed {
     c.shop.with { shop => ordered_held(shop, order) }
 }
 
-fn delete_held(mut shop: Shop, order: shunt.DeleteOrder, only_here: bool, at_ms: i64) -> shunt.desk.Freed needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn delete_held(mut shop: Shop, order: angio.DeleteOrder, only_here: bool, at_ms: i64) -> angio.desk.Freed needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     let gone = shop.stores[0].delete(order, only_here, at_ms)?
-    shunt.desk.Freed { clips: gone.clips, bytes: gone.bytes }
+    angio.desk.Freed { clips: gone.clips, bytes: gone.bytes }
 }
 
-fn delete_clips(c: Core, order: shunt.DeleteOrder, only_here: bool) -> shunt.desk.Said needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn delete_clips(c: Core, order: angio.DeleteOrder, only_here: bool) -> angio.desk.Said needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let at_ms = now_ms()
     let freed = c.shop.with { mut shop => delete_held(mut shop, order, only_here, at_ms)? }
     c.changed()
     .Freed { freed }
 }
 
-fn prune_held(shop: Shop, how: shunt.desk.Prune, at_ms: i64) -> Vec<str> {
+fn prune_held(shop: Shop, how: angio.desk.Prune, at_ms: i64) -> Vec<str> {
     let ids: Vec<str> = []
     for it in slots_to_prune(shop, how, at_ms) { ids.push(shop.stores[0].ids[it.slot].clone()) }
     ids
 }
 
-fn change_held(mut shop: Shop, act: shunt.Act, id: str, text: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn change_held(mut shop: Shop, act: angio.Act, id: str, text: str, at_ms: i64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].change(act, id, text, at_ms)?
 }
 
-fn change_clip(c: Core, act: shunt.Act, id: str, text: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn change_clip(c: Core, act: angio.Act, id: str, text: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let at_ms = now_ms()
     c.shop.with { mut shop => change_held(mut shop, act, id, text, at_ms)? }
     c.changed()
 }
 
-fn snippet_held(mut shop: Shop, title: str, folder: str, text: str, verdict: shunt.Verdict, replaces: Option<str>, at_ms: i64) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn snippet_held(mut shop: Shop, title: str, folder: str, text: str, verdict: angio.Verdict, replaces: Option<str>, at_ms: i64) -> str needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].snippet(title, folder, text, verdict, replaces, at_ms)?
 }
 
-fn make_snippet(c: Core, replaces: Option<str>, title: str, folder: str, text: str) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn make_snippet(c: Core, replaces: Option<str>, title: str, folder: str, text: str) -> str needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     if text.is_empty() { fail .Missing { what: "text" } }
-    let matter = shunt.Matter {
+    let matter = angio.Matter {
         text: "$text\n$title\n$folder",
         app: "",
         link: "",
@@ -187,7 +187,7 @@ fn make_snippet(c: Core, replaces: Option<str>, title: str, folder: str, text: s
         image_text: .None,
         whole: true,
     }
-    let verdict = shunt.judge(matter) { false }
+    let verdict = angio.judge(matter) { false }
     let at_ms = now_ms()
     let id = c.shop.with { mut shop => snippet_held(mut shop, title, folder, text, verdict, replaces, at_ms)? }
     c.saw_verdict(id, verdict)
@@ -196,12 +196,12 @@ fn make_snippet(c: Core, replaces: Option<str>, title: str, folder: str, text: s
     id
 }
 
-fn bundle_new(mut shop: Shop, ids: Vec<str>, at_ms: i64) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn bundle_new(mut shop: Shop, ids: Vec<str>, at_ms: i64) -> str needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].bundle(ids, "Bundle of ${ids.len()} clips", at_ms)?
 }
 
-fn make_bundle(c: Core, ids: Vec<str>) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn make_bundle(c: Core, ids: Vec<str>) -> str needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let at_ms = now_ms()
     let id = c.shop.with { mut shop => bundle_new(mut shop, ids, at_ms)? }
     judge_one(c, id)?
@@ -209,46 +209,46 @@ fn make_bundle(c: Core, ids: Vec<str>) -> str needs { shunt.store.Cypher, std.sy
     id
 }
 
-fn settings_held(mut shop: Shop, next: shunt.Settings, evict: bool) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn settings_held(mut shop: Shop, next: angio.Settings, evict: bool) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].save_settings(next)?
     if evict { let _over = shop.stores[0].hold_cap(std.u32.MAX)? }
 }
 
-fn keep_settings(c: Core, next: shunt.Settings, evict: bool) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn keep_settings(c: Core, next: angio.Settings, evict: bool) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     c.shop.with { mut shop => settings_held(mut shop, next, evict)? }
     c.state.with { mut s => s.settings = next.clone() }
     c.changed()
 }
 
-fn mirror_ready(shop: Shop, place: shunt.MirrorPlace) needs { std.sys.Fs } fails { shunt.Trouble } {
+fn mirror_ready(shop: Shop, place: angio.MirrorPlace) needs { std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].setup_mirror(place)?
 }
 
-fn add_mirror(c: Core, folder: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn add_mirror(c: Core, folder: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if folder.is_empty() { fail .Missing { what: "folder" } }
     let next = c.settings()
-    if next.mirrors.len() >= shunt.MIRRORS_MAX { fail .Refused { why: "at most three mirrors" } }
+    if next.mirrors.len() >= angio.MIRRORS_MAX { fail .Refused { why: "at most three mirrors" } }
     for m in next.mirrors { if m.folder == folder { fail .Refused { why: "this folder is a mirror already" } } }
     let data = try { std.sys.Random.bytes(8)? } catch {
         std.os.Errno { .. } => fail .Broken { why: "no random bytes from the system" }
     }
-    let place = shunt.MirrorPlace { id: std.enc.hex_str(data.view_of()), folder: folder.clone() }
+    let place = angio.MirrorPlace { id: std.enc.hex_str(data.view_of()), folder: folder.clone() }
     c.shop.with { shop => mirror_ready(shop, place)? }
     next.mirrors.push(place)
     keep_settings(c, next, false)?
 }
 
-fn drop_mirror(c: Core, id: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn drop_mirror(c: Core, id: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let next = c.settings()
-    let kept: Vec<shunt.MirrorPlace> = []
+    let kept: Vec<angio.MirrorPlace> = []
     for m in next.mirrors { if m.id != id { kept.push(m.clone()) } }
     if kept.len() == next.mirrors.len() { fail .Missing { what: "mirror" } }
     next.mirrors = kept
     keep_settings(c, next, false)?
     c.state.with { mut s =>
-        let held: Vec<shunt.MirrorReport> = []
+        let held: Vec<angio.MirrorReport> = []
         for r in s.mirrors { if r.place.id != id { held.push(r.clone()) } }
         s.mirrors = held
     }
@@ -259,7 +259,7 @@ fn unread_images(shop: Shop) -> Vec<str> {
     if shop.stores.is_empty() { return ids }
     for slot in 0..shop.stores[0].heads.len() {
         let h = shop.stores[0].heads[slot]
-        if h.gone || shunt.store.kind_of(h.kind) != .Image { continue }
+        if h.gone || angio.store.kind_of(h.kind) != .Image { continue }
         if shop.stores[0].marks_at(slot).image_text is .None { ids.push(shop.stores[0].ids[slot].clone()) }
     }
     ids
@@ -270,38 +270,38 @@ fn set_target(c: Core, target: str) {
     c.touched()
 }
 
-fn wait_for_board(digest: str) needs { shunt.Board, std.sys.Clock } fails { shunt.Trouble } {
+fn wait_for_board(digest: str) needs { angio.Board, std.sys.Clock } fails { angio.Trouble } {
     let until = now_ms() + PUT_WAIT_MS.to_i64()
     loop {
-        let seen = try shunt.Board.read_now()
+        let seen = try angio.Board.read_now()
         if seen is .Ok(capture) { if digest_of(capture.payloads) == digest { return } }
         if now_ms() >= until { fail .TimedOut { what: "the clipboard" } }
         pause_ms(10)
     }
 }
 
-fn holds_text(payloads: [shunt.Payload]) -> bool {
+fn holds_text(payloads: [angio.Payload]) -> bool {
     for one in payloads { if one.mime.starts_with("text/plain") { return true } }
     false
 }
 
-fn paste_payloads(c: Core, move payloads: Vec<shunt.Payload>) needs { shunt.Board, shunt.Hands, std.sys.Clock } fails { shunt.Trouble } {
+fn paste_payloads(c: Core, move payloads: Vec<angio.Payload>) needs { angio.Board, angio.Hands, std.sys.Clock } fails { angio.Trouble } {
     let digest = digest_of(payloads)
     let text = holds_text(payloads.view_of())
     put_board(c, move payloads)?
     wait_for_board(digest)?
-    let pasted = try shunt.Hands.paste(text)
-    if pasted is .Err(_) { fail .Refused { why: "The clip was only copied. Press ${shunt.window.paste_keys(c.setup.platform)}" } }
+    let pasted = try angio.Hands.paste(text)
+    if pasted is .Err(_) { fail .Refused { why: "The clip was only copied. Press ${angio.window.paste_keys(c.setup.platform)}" } }
 }
 
-fn paste_clip(c: Core, id: str, plain: bool) needs { shunt.Board, shunt.Hands, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn paste_clip(c: Core, id: str, plain: bool) needs { angio.Board, angio.Hands, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let payloads = c.shop.with { shop => payloads_held(shop, id, .User, plain)? }
     paste_payloads(c, move payloads)?
     count_use(c, id)?
     set_target(c, "paste")
 }
 
-fn set_paused(c: Core, until: Option<i64>) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn set_paused(c: Core, until: Option<i64>) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     c.state.with { mut s => s.paused_until_ms = until }
     c.touched()
     let next = c.settings()
@@ -309,7 +309,7 @@ fn set_paused(c: Core, until: Option<i64>) needs { shunt.store.Cypher, std.sys.F
     keep_settings(c, next, false)?
 }
 
-fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt.Board, shunt.Hands, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn wish_done(c: Core, w: angio.desk.Wish) -> angio.desk.Said needs { Sync, angio.Board, angio.Hands, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     match w {
         .Paste { id, plain } => paste_clip(c, id, plain)?
         .Copy { id } => copy_clip(c, id, .User)?
@@ -320,9 +320,9 @@ fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt
         }
         .Mark { id, sensitive } => {
             change_clip(c, .Judge, id, if sensitive { "sensitive" } else { "clear" })?
-            c.saw_verdict(id, shunt.Verdict { standing: if sensitive { .Sensitive } else { .Clear }, rule: "user", rules_version: shunt.RULES_VERSION, by_user: true })
+            c.saw_verdict(id, angio.Verdict { standing: if sensitive { .Sensitive } else { .Clear }, rule: "user", rules_version: angio.RULES_VERSION, by_user: true })
         }
-        .DeleteClips { ids, only_here } => return delete_clips(c, shunt.DeleteOrder { ids: ids.clone() }, only_here)?
+        .DeleteClips { ids, only_here } => return delete_clips(c, angio.DeleteOrder { ids: ids.clone() }, only_here)?
         .SendTo { ids, device } => {
             Sync.send_to(ids.clone(), device)?
             set_target(c, "device:$device")
@@ -347,8 +347,8 @@ fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt
         .PruneNow { how } => {
             let at_ms = now_ms()
             let ids = c.shop.with { shop => prune_held(shop, how, at_ms) }
-            if ids.is_empty() { return .Freed { freed: shunt.desk.Freed { clips: 0, bytes: 0 } } }
-            return delete_clips(c, shunt.DeleteOrder { ids }, true)?
+            if ids.is_empty() { return .Freed { freed: angio.desk.Freed { clips: 0, bytes: 0 } } }
+            return delete_clips(c, angio.DeleteOrder { ids }, true)?
         }
         .DeleteRange { order, only_here } => return delete_clips(c, order.clone(), only_here)?
         .AddMirror { folder } => add_mirror(c, folder)?
@@ -392,7 +392,7 @@ fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt
             keep_settings(c, next, false)?
         }
         .StartAtLogin { on } => {
-            shunt.Hands.start_at_login(on)?
+            angio.Hands.start_at_login(on)?
             let next = c.settings()
             next.start_at_login = on
             keep_settings(c, next, false)?
@@ -443,7 +443,7 @@ fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt
         .SaveRecovery { folder } => save_code(c, folder)?
         .CopySecret { text } => {
             if text.is_empty() { fail .Missing { what: "text" } }
-            let payloads: Vec<shunt.Payload> = [shunt.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) }]
+            let payloads: Vec<angio.Payload> = [angio.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) }]
             let digest = digest_of(payloads)
             let until = now_ms() + SECRET_MS
             c.state.with { mut s => s.secret = .Some((digest.clone(), until)) }
@@ -460,52 +460,52 @@ fn wish_done(c: Core, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt
     .Done
 }
 
-fn wished(core: std.sync.Shared<Core>, w: shunt.desk.Wish) -> shunt.desk.Said needs { Sync, shunt.Board, shunt.Hands, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    let done: Result<shunt.desk.Said, shunt.Trouble> = std.sync.Shared.with(core) { c => try wish_done(c, w) }
+fn wished(core: std.sync.Shared<Core>, w: angio.desk.Wish) -> angio.desk.Said needs { Sync, angio.Board, angio.Hands, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    let done: Result<angio.desk.Said, angio.Trouble> = std.sync.Shared.with(core) { c => try wish_done(c, w) }
     done?
 }
 
-fn looked(core: std.sync.Shared<Core>, id: str) -> shunt.desk.Look needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
-    let done: Result<shunt.desk.Look, shunt.Trouble> = std.sync.Shared.with(core) { c => c.shop.with { shop => try look_held(shop, id) } }
+fn looked(core: std.sync.Shared<Core>, id: str) -> angio.desk.Look needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
+    let done: Result<angio.desk.Look, angio.Trouble> = std.sync.Shared.with(core) { c => c.shop.with { shop => try look_held(shop, id) } }
     done?
 }
 
-fn pictured(core: std.sync.Shared<Core>, id: str, side: u32) -> shunt.desk.Picture needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
-    let done: Result<shunt.desk.Picture, shunt.Trouble> = std.sync.Shared.with(core) { c => try picture_of(c, id, side) }
+fn pictured(core: std.sync.Shared<Core>, id: str, side: u32) -> angio.desk.Picture needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
+    let done: Result<angio.desk.Picture, angio.Trouble> = std.sync.Shared.with(core) { c => try picture_of(c, id, side) }
     done?
 }
 
-pub layer shunt.desk.Desk.Live(move core: std.sync.Shared<Core>): shunt.desk.Desk needs { Sync, shunt.Board, shunt.Hands, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub layer angio.desk.Desk.Live(move core: std.sync.Shared<Core>): angio.desk.Desk needs { Sync, angio.Board, angio.Hands, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     defer drop_core(move core)
 
-    fn facts() -> shunt.desk.Facts {
+    fn facts() -> angio.desk.Facts {
         std.sync.Shared.with(core) { c => facts_of(c) }
     }
-    fn page(ask: shunt.Ask) -> shunt.Page {
+    fn page(ask: angio.Ask) -> angio.Page {
         std.sync.Shared.with(core) { c => page_of(c, ask, .User) }
     }
-    fn look(id: str) -> shunt.desk.Look fails { shunt.Trouble } {
+    fn look(id: str) -> angio.desk.Look fails { angio.Trouble } {
         looked(core, id)?
     }
-    fn picture(id: str, side: u32) -> shunt.desk.Picture fails { shunt.Trouble } {
+    fn picture(id: str, side: u32) -> angio.desk.Picture fails { angio.Trouble } {
         pictured(core, id, side)?
     }
-    fn would_free(how: shunt.desk.Prune) -> shunt.desk.Freed {
+    fn would_free(how: angio.desk.Prune) -> angio.desk.Freed {
         std.sync.Shared.with(core) { c => would_free_of(c, how) }
     }
-    fn would_delete(order: shunt.DeleteOrder) -> shunt.desk.Freed {
+    fn would_delete(order: angio.DeleteOrder) -> angio.desk.Freed {
         std.sync.Shared.with(core) { c => would_delete_of(c, order) }
     }
-    fn pick_folder(title: str) -> Option<str> fails { shunt.Trouble } {
-        shunt.Hands.pick_folder(title)?
+    fn pick_folder(title: str) -> Option<str> fails { angio.Trouble } {
+        angio.Hands.pick_folder(title)?
     }
-    fn pairing_code() -> str fails { shunt.Trouble } {
+    fn pairing_code() -> str fails { angio.Trouble } {
         Sync.pairing_code()?
     }
-    fn recovery_code() -> str fails { shunt.Trouble } {
+    fn recovery_code() -> str fails { angio.Trouble } {
         recovery_code_now()?
     }
-    fn wish(move w: shunt.desk.Wish) -> shunt.desk.Said fails { shunt.Trouble } {
+    fn wish(move w: angio.desk.Wish) -> angio.desk.Said fails { angio.Trouble } {
         let held = w
         wished(core, held)?
     }

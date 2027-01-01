@@ -1,41 +1,41 @@
-namespace shunt.merge
+namespace angio.merge
 
 @derive(std.Json)
 pub struct Range {
     from_ms: i64
     to_ms: i64
-    at: shunt.Stamp
+    at: angio.Stamp
     except: Vec<str>
 }
 
 @derive(std.Json)
 pub struct Marks {
-    pinned_at: shunt.Stamp
+    pinned_at: angio.Stamp
     title: Option<str> = .None
-    title_at: shunt.Stamp
+    title_at: angio.Stamp
     folder: Option<str> = .None
-    folder_at: shunt.Stamp
+    folder_at: angio.Stamp
     image_text: Option<str> = .None
-    image_at: shunt.Stamp
-    verdict: Option<shunt.Verdict> = .None
-    judged_at: shunt.Stamp
+    image_at: angio.Stamp
+    verdict: Option<angio.Verdict> = .None
+    judged_at: angio.Stamp
 }
 
 pub fn Marks.new() -> Marks {
     Marks {
-        pinned_at: shunt.clock.zero(),
-        title_at: shunt.clock.zero(),
-        folder_at: shunt.clock.zero(),
-        image_at: shunt.clock.zero(),
-        judged_at: shunt.clock.zero(),
+        pinned_at: angio.clock.zero(),
+        title_at: angio.clock.zero(),
+        folder_at: angio.clock.zero(),
+        image_at: angio.clock.zero(),
+        judged_at: angio.clock.zero(),
     }
 }
 
 pub fn changed_since_judged(m: Marks) -> bool {
-    shunt.clock.later(m.title_at, m.judged_at) || shunt.clock.later(m.folder_at, m.judged_at) || shunt.clock.later(m.image_at, m.judged_at)
+    angio.clock.later(m.title_at, m.judged_at) || angio.clock.later(m.folder_at, m.judged_at) || angio.clock.later(m.image_at, m.judged_at)
 }
 
-pub fn kept(kind: shunt.Kind, pinned: bool) -> bool {
+pub fn kept(kind: angio.Kind, pinned: bool) -> bool {
     pinned || kind == .Snippet
 }
 
@@ -53,10 +53,10 @@ pub fn listed(sorted: Vec<str>, id: str) -> bool {
     false
 }
 
-pub fn within(from_ms: i64, to_ms: i64, at: shunt.Stamp, made: shunt.Stamp) -> bool {
-    made.wall_ms >= from_ms && made.wall_ms <= to_ms && !shunt.clock.later(made, at)
+pub fn within(from_ms: i64, to_ms: i64, at: angio.Stamp, made: angio.Stamp) -> bool {
+    made.wall_ms >= from_ms && made.wall_ms <= to_ms && !angio.clock.later(made, at)
 }
 
-pub fn covers(r: Range, made: shunt.Stamp, id: str) -> bool {
+pub fn covers(r: Range, made: angio.Stamp, id: str) -> bool {
     within(r.from_ms, r.to_ms, r.at, made) && !listed(r.except, id)
 }

@@ -1,0 +1,15 @@
+{
+  "name": "angio",
+  "owner": {
+    "name": "angio"
+  },
+  "description": "Lets agents read and append to the user's Angio clipboard history through the angio command.",
+  "plugins": [
+    {
+      "name": "angio",
+      "source": "./",
+      "description": "Lets agents read and append to the user's Angio clipboard history through the angio command.",
+      "version": "0.1.0"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "angio",
+  "version": "0.1.0",
+  "description": "Lets agents read and append to the user's Angio clipboard history through the angio command.",
+  "skills": [
+    "./skills/angio"
+  ]
+}

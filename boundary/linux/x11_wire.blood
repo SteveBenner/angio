@@ -1,4 +1,4 @@
-namespace shunt.x11
+namespace angio.x11
 
 pub const WAIT_NS: u64 = 2_000_000_000
 pub const PACKET_BYTES: u64 = 32
@@ -44,21 +44,21 @@ pub struct Property {
     pub after: u64
 }
 
-pub fn broken(why: str) -> shunt.Trouble { shunt.Trouble.Broken { why: "X11: $why" } }
+pub fn broken(why: str) -> angio.Trouble { angio.Trouble.Broken { why: "X11: $why" } }
 
-fn io_trouble(e: std.sys.IoError) -> shunt.Trouble { broken(e.kind.message()) }
+fn io_trouble(e: std.sys.IoError) -> angio.Trouble { broken(e.kind.message()) }
 
-pub fn display_number(display: str) -> str fails { shunt.Trouble } {
-    if display.len == 0 { fail shunt.Trouble.Missing { what: "an X display" } }
+pub fn display_number(display: str) -> str fails { angio.Trouble } {
+    if display.len == 0 { fail angio.Trouble.Missing { what: "an X display" } }
     let rest = if display.starts_with("unix:") { display[5..display.len].clone() } else { display.clone() }
-    if !rest.starts_with(":") { fail shunt.Trouble.Unsupported { what: "an X display over tcp" } }
+    if !rest.starts_with(":") { fail angio.Trouble.Unsupported { what: "an X display over tcp" } }
     let number = ""
     for code in std.bytes.of_str(rest[1..rest.len].clone()) {
         if code == '.' { break }
-        if code < '0' || code > '9' || number.len > 4 { fail shunt.Trouble.Unsupported { what: "an X display name that is not a number" } }
+        if code < '0' || code > '9' || number.len > 4 { fail angio.Trouble.Unsupported { what: "an X display name that is not a number" } }
         number.push_byte(code)
     }
-    if number.len == 0 { fail shunt.Trouble.Unsupported { what: "an X display name without a number" } }
+    if number.len == 0 { fail angio.Trouble.Unsupported { what: "an X display name without a number" } }
     number
 }
 
@@ -111,7 +111,7 @@ fn authority(path: str, number: str) -> Vec<u8> needs { std.sys.Fs } {
     }
 }
 
-pub fn wait_fd(fd: i32, interest: std.sys.Interest, wait_ns: u64) -> bool needs { std.sys.Poll } fails { shunt.Trouble } {
+pub fn wait_fd(fd: i32, interest: std.sys.Interest, wait_ns: u64) -> bool needs { std.sys.Poll } fails { angio.Trouble } {
     let opened = try std.sys.Poll.open()
     let .Ok(poller) = move opened else { fail broken("no poller") }
     let found = poll_once(mut poller, fd, interest, wait_ns)
@@ -133,7 +133,7 @@ fn poll_once(mut p: std.sys.Poller, fd: i32, interest: std.sys.Interest, wait_ns
 
 pub fn Conn.raw(c: Conn) -> i32 { c.fd.borrow().raw_fd() }
 
-pub fn receive(mut c: Conn) -> bool needs { std.sys.Net } fails { shunt.Trouble } {
+pub fn receive(mut c: Conn) -> bool needs { std.sys.Net } fails { angio.Trouble } {
     let got = try std.sys.Net.recv_upto(c.fd, mut c.inbox, RECEIVE_BYTES)
     match got {
         .Ok(n) => {
@@ -146,7 +146,7 @@ pub fn receive(mut c: Conn) -> bool needs { std.sys.Net } fails { shunt.Trouble 
     }
 }
 
-fn take_packet(mut c: Conn) -> Option<Vec<u8>> fails { shunt.Trouble } {
+fn take_packet(mut c: Conn) -> Option<Vec<u8>> fails { angio.Trouble } {
     if c.inbox.len() < PACKET_BYTES { return .None }
     let size = PACKET_BYTES
     let first = c.inbox.view_of()[0]
@@ -161,12 +161,12 @@ fn take_packet(mut c: Conn) -> Option<Vec<u8>> fails { shunt.Trouble } {
     .Some(out)
 }
 
-fn queue_event(mut c: Conn, move packet: Vec<u8>) fails { shunt.Trouble } {
+fn queue_event(mut c: Conn, move packet: Vec<u8>) fails { angio.Trouble } {
     if c.events.len() >= EVENTS_MAX { fail broken("too many waiting events") }
     c.events.push(move packet)
 }
 
-pub fn Conn.collect(mut c: Conn) needs { std.sys.Net } fails { shunt.Trouble } {
+pub fn Conn.collect(mut c: Conn) needs { std.sys.Net } fails { angio.Trouble } {
     loop {
         let got = take_packet(mut c)?
         if move got is .Some(packet) {
@@ -186,7 +186,7 @@ pub fn Conn.next_event(mut c: Conn) -> Option<Vec<u8>> {
     }
 }
 
-fn send_all(mut c: Conn, bytes: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn send_all(mut c: Conn, bytes: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let from: u64 = 0
     let began = std.sys.Clock.now()
     while from < bytes.len() {
@@ -198,14 +198,14 @@ fn send_all(mut c: Conn, bytes: std.bytes.Bytes) needs { std.sys.Net, std.sys.Po
             }
         }
         if from < bytes.len() {
-            if std.sys.Clock.now() - began > WAIT_NS { fail shunt.Trouble.TimedOut { what: "sending to the X server" } }
+            if std.sys.Clock.now() - began > WAIT_NS { fail angio.Trouble.TimedOut { what: "sending to the X server" } }
             let _ = receive(mut c)?
             let _ = wait_fd(c.raw(), std.sys.Interest.of(.Writable), 10_000_000)?
         }
     }
 }
 
-pub fn Conn.request(mut c: Conn, opcode: u8, second: u8, body: [u8]) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.request(mut c: Conn, opcode: u8, second: u8, body: [u8]) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let words = 1 + (body.len() + 3) / 4
     if words > 65_535 { fail broken("a request that is too large") }
     let out = std.bytes.Bytes.with_capacity(words * 4)
@@ -219,7 +219,7 @@ pub fn Conn.request(mut c: Conn, opcode: u8, second: u8, body: [u8]) -> u32 need
     c.seq
 }
 
-pub fn Conn.reply(mut c: Conn, seq: u32) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.reply(mut c: Conn, seq: u32) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let began = std.sys.Clock.now()
     loop {
         let got = take_packet(mut c)?
@@ -232,12 +232,12 @@ pub fn Conn.reply(mut c: Conn, seq: u32) -> Vec<u8> needs { std.sys.Net, std.sys
             if packet[0] == 0 { fail broken("error ${packet[1]} from request ${packet[10]}") }
             return packet
         }
-        if std.sys.Clock.now() - began > WAIT_NS { fail shunt.Trouble.TimedOut { what: "the X server" } }
+        if std.sys.Clock.now() - began > WAIT_NS { fail angio.Trouble.TimedOut { what: "the X server" } }
         if !receive(mut c)? { let _ = wait_fd(c.raw(), std.sys.Interest.of(.Readable), 100_000_000)? }
     }
 }
 
-pub fn Conn.wait_event(mut c: Conn, wanted: (view Vec<u8>) -> bool, until_ns: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.wait_event(mut c: Conn, wanted: (view Vec<u8>) -> bool, until_ns: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     loop {
         c.collect()?
         for i in 0..c.events.len() {
@@ -255,7 +255,7 @@ pub fn Conn.wait_event(mut c: Conn, wanted: (view Vec<u8>) -> bool, until_ns: u6
     }
 }
 
-pub fn Conn.atom(mut c: Conn, name: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.atom(mut c: Conn, name: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put16(mut body, name.len)
     put16(mut body, 0)
@@ -265,7 +265,7 @@ pub fn Conn.atom(mut c: Conn, name: str) -> u32 needs { std.sys.Net, std.sys.Pol
     get32(reply.view_of(), 8)
 }
 
-pub fn Conn.atom_name(mut c: Conn, atom: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.atom_name(mut c: Conn, atom: u32) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, atom)
     let seq = c.request(17, 0, body.view_of())?
@@ -275,13 +275,13 @@ pub fn Conn.atom_name(mut c: Conn, atom: u32) -> str needs { std.sys.Net, std.sy
     std.text.from_utf8_lossy(reply.view_of()[PACKET_BYTES..PACKET_BYTES + size])
 }
 
-pub fn Conn.sync(mut c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.sync(mut c: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let none: Vec<u8> = []
     let seq = c.request(43, 0, none.view_of())?
     let _ = c.reply(seq)?
 }
 
-pub fn Conn.change_property(mut c: Conn, window: u32, mode: u8, property: u32, kind: u32, format: u8, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.change_property(mut c: Conn, window: u32, mode: u8, property: u32, kind: u32, format: u8, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, window)
     put32(mut body, property)
@@ -293,14 +293,14 @@ pub fn Conn.change_property(mut c: Conn, window: u32, mode: u8, property: u32, k
     let _ = c.request(18, mode, body.view_of())?
 }
 
-pub fn Conn.delete_property(mut c: Conn, window: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.delete_property(mut c: Conn, window: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, window)
     put32(mut body, property)
     let _ = c.request(19, 0, body.view_of())?
 }
 
-pub fn Conn.property(mut c: Conn, window: u32, name: u32, offset_words: u32, words: u32) -> Option<Property> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.property(mut c: Conn, window: u32, name: u32, offset_words: u32, words: u32) -> Option<Property> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, window)
     put32(mut body, name)
@@ -318,7 +318,7 @@ pub fn Conn.property(mut c: Conn, window: u32, name: u32, offset_words: u32, wor
     .Some(Property { kind, format, data: reply.view_of()[PACKET_BYTES..PACKET_BYTES + size].to_vec(), after })
 }
 
-pub fn Conn.new_window(mut c: Conn) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.new_window(mut c: Conn) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     c.next_id += 1
     let id = c.id_base | c.next_id
     let body: Vec<u8> = []
@@ -337,7 +337,7 @@ pub fn Conn.new_window(mut c: Conn) -> u32 needs { std.sys.Net, std.sys.Poll, st
     id
 }
 
-pub fn Conn.watch_window(mut c: Conn, window: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.watch_window(mut c: Conn, window: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, window)
     put32(mut body, 0x800)
@@ -345,7 +345,7 @@ pub fn Conn.watch_window(mut c: Conn, window: u32) needs { std.sys.Net, std.sys.
     let _ = c.request(2, 0, body.view_of())?
 }
 
-pub fn Conn.selection_owner(mut c: Conn, selection: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.selection_owner(mut c: Conn, selection: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, selection)
     let seq = c.request(23, 0, body.view_of())?
@@ -353,7 +353,7 @@ pub fn Conn.selection_owner(mut c: Conn, selection: u32) -> u32 needs { std.sys.
     get32(reply.view_of(), 8)
 }
 
-pub fn Conn.own_selection(mut c: Conn, window: u32, selection: u32, time: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.own_selection(mut c: Conn, window: u32, selection: u32, time: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, window)
     put32(mut body, selection)
@@ -361,7 +361,7 @@ pub fn Conn.own_selection(mut c: Conn, window: u32, selection: u32, time: u32) n
     let _ = c.request(22, 0, body.view_of())?
 }
 
-pub fn Conn.convert(mut c: Conn, window: u32, selection: u32, target: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.convert(mut c: Conn, window: u32, selection: u32, target: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, window)
     put32(mut body, selection)
@@ -371,7 +371,7 @@ pub fn Conn.convert(mut c: Conn, window: u32, selection: u32, target: u32, prope
     let _ = c.request(24, 0, body.view_of())?
 }
 
-pub fn Conn.notify_selection(mut c: Conn, requestor: u32, time: u32, selection: u32, target: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.notify_selection(mut c: Conn, requestor: u32, time: u32, selection: u32, target: u32, property: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, requestor)
     put32(mut body, 0)
@@ -387,11 +387,11 @@ pub fn Conn.notify_selection(mut c: Conn, requestor: u32, time: u32, selection: 
     let _ = c.request(25, 0, body.view_of())?
 }
 
-pub fn Conn.server_time(mut c: Conn, window: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.server_time(mut c: Conn, window: u32) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let none: Vec<u8> = []
     c.change_property(window, 2, WM_NAME_ATOM, STRING_ATOM, 8, none.view_of())?
     let got = c.wait_event({ packet => (packet[0] & 0x7f) == PROPERTY_NOTIFY && get32(packet.view_of(), 4) == window && get32(packet.view_of(), 8) == WM_NAME_ATOM }, std.sys.Clock.now() + WAIT_NS)?
-    let .Some(event) = move got else { fail shunt.Trouble.TimedOut { what: "the X server time" } }
+    let .Some(event) = move got else { fail angio.Trouble.TimedOut { what: "the X server time" } }
     get32(event.view_of(), 12)
 }
 
@@ -401,18 +401,18 @@ pub struct Fixes {
     pub first_event: u8
 }
 
-pub fn Conn.extension(mut c: Conn, name: str) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.extension(mut c: Conn, name: str) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put16(mut body, name.len)
     put16(mut body, 0)
     body.push_bytes(std.bytes.of_str(name))
     let seq = c.request(98, 0, body.view_of())?
     let found = c.reply(seq)?
-    if found[8] == 0 { fail shunt.Trouble.Unsupported { what: "an X server without $name" } }
+    if found[8] == 0 { fail angio.Trouble.Unsupported { what: "an X server without $name" } }
     Fixes { major: found[9], first_event: found[10] }
 }
 
-pub fn Conn.xfixes(mut c: Conn) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.xfixes(mut c: Conn) -> Fixes needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let fixes = c.extension("XFIXES")?
     let version: Vec<u8> = []
     put32(mut version, 5)
@@ -422,7 +422,7 @@ pub fn Conn.xfixes(mut c: Conn) -> Fixes needs { std.sys.Net, std.sys.Poll, std.
     fixes
 }
 
-pub fn Conn.watch_selection(mut c: Conn, fixes: Fixes, window: u32, selection: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Conn.watch_selection(mut c: Conn, fixes: Fixes, window: u32, selection: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let body: Vec<u8> = []
     put32(mut body, window)
     put32(mut body, selection)
@@ -436,7 +436,7 @@ pub fn Conn.close(move c: Conn) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move fd)
 }
 
-fn hello(mut c: Conn, number: str, xauthority: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn hello(mut c: Conn, number: str, xauthority: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let secret = authority(xauthority, number)
     let name = if secret.is_empty() { "" } else { COOKIE_NAME.clone() }
     let out = std.bytes.Bytes.new()
@@ -455,11 +455,11 @@ fn hello(mut c: Conn, number: str, xauthority: str) needs { std.sys.Fs, std.sys.
     let began = std.sys.Clock.now()
     let size: u64 = 8
     while c.inbox.len() < size {
-        if std.sys.Clock.now() - began > WAIT_NS { fail shunt.Trouble.TimedOut { what: "the X server greeting" } }
+        if std.sys.Clock.now() - began > WAIT_NS { fail angio.Trouble.TimedOut { what: "the X server greeting" } }
         if !receive(mut c)? { let _ = wait_fd(c.raw(), std.sys.Interest.of(.Readable), 100_000_000)? }
         if c.inbox.len() >= 8 { size = 8 + get16(c.inbox.view_of(), 6).to_u64() * 4 }
     }
-    if c.inbox.view_of()[0] != 1 { fail shunt.Trouble.Refused { why: "the X server refused the connection" } }
+    if c.inbox.view_of()[0] != 1 { fail angio.Trouble.Refused { why: "the X server refused the connection" } }
     let rest = c.inbox.view_range(8, size).to_vec()
     c.inbox.consume(size)
     if rest.len() < 32 { fail broken("a short greeting") }
@@ -471,11 +471,11 @@ fn hello(mut c: Conn, number: str, xauthority: str) needs { std.sys.Fs, std.sys.
     c.root = get32(rest.view_of(), screen)
 }
 
-pub fn open(display: str, xauthority: str) -> Conn needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn open(display: str, xauthority: str) -> Conn needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let number = display_number(display)?
     let dialed = provide { std.sys.Unix.Live } { try std.sys.Unix.connect("/tmp/.X11-unix/X$number") }
     match move dialed {
-        .Err(e) => fail shunt.Trouble.Away { what: "the X server: ${e.kind.message()}" }
+        .Err(e) => fail angio.Trouble.Away { what: "the X server: ${e.kind.message()}" }
         .Ok(fd) => {
             let c = Conn { fd: move fd, inbox: std.bytes.Bytes.new(), events: [], seq: 0, root: 0, id_base: 0, next_id: 0 }
             let ready = try std.sys.Net.set_nonblocking(c.fd, true)

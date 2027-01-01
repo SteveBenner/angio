@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 priv fn Store.owned_here(s: Store, slot: u64) -> bool {
     let h = s.heads[slot]
@@ -6,54 +6,54 @@ priv fn Store.owned_here(s: Store, slot: u64) -> bool {
     h.pinned && s.marks_at(slot).pinned_at.device == s.device
 }
 
-pub fn Store.save_own(mut s: Store, change: shunt.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.save_own(mut s: Store, change: angio.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let .Some(order) = change.order else { return }
     let except = order.except.clone()
     except.sort()
     let named: Set<str> = Set.new()
     for id in order.ids { named.insert(id.clone()) }
-    let range = shunt.merge.Range { from_ms: order.from_ms, to_ms: order.to_ms, at: change.at.clone(), except }
+    let range = angio.merge.Range { from_ms: order.from_ms, to_ms: order.to_ms, at: change.at.clone(), except }
     let found: Vec<str> = []
     for slot in 0..s.heads.len() {
         if s.heads[slot].gone || !s.owned_here(slot) { continue }
         if named.contains(s.ids[slot]) { continue }
-        if shunt.merge.covers(range, s.made_of(slot), s.ids[slot]) { found.push(s.ids[slot].clone()) }
+        if angio.merge.covers(range, s.made_of(slot), s.ids[slot]) { found.push(s.ids[slot].clone()) }
     }
     for id in found {
         if s.slots.lookup(id) is .Some(slot) { s.copy_after(slot.to_u64(), change.at)? }
     }
 }
 
-priv fn Store.copy_after(mut s: Store, slot: u64, order_at: shunt.Stamp) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+priv fn Store.copy_after(mut s: Store, slot: u64, order_at: angio.Stamp) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let clip = s.read_clip(slot)?
     let marks = s.marks_at(slot)
     let verdict = effective(clip.verdict, marks)
     let made = s.stamp_at(now_ms())
-    if !shunt.clock.later(made, order_at) {
-        made = shunt.Stamp { wall_ms: order_at.wall_ms, count: order_at.count + 1u32, device: s.device.clone() }
+    if !angio.clock.later(made, order_at) {
+        made = angio.Stamp { wall_ms: order_at.wall_ms, count: order_at.count + 1u32, device: s.device.clone() }
     }
     let id = random_hex(ID_BYTES)?
     clip.id = id.clone()
     clip.made = made.clone()
     if marks.title is .Some(title) { clip.title = title.clone() }
     clip.verdict = verdict.clone()
-    s.emit(shunt.Change { at: made, act: .Add, id: id.clone(), clip: .Some(move clip) })?
+    s.emit(angio.Change { at: made, act: .Add, id: id.clone(), clip: .Some(move clip) })?
     let pinned = s.stamp_at(now_ms())
-    s.emit(shunt.Change { at: pinned, act: .Pin, id: id.clone() })?
+    s.emit(angio.Change { at: pinned, act: .Pin, id: id.clone() })?
     let marked = false
     if marks.folder is .Some(folder) {
         let at = s.stamp_at(now_ms())
-        s.emit(shunt.Change { at, act: .Folder, id: id.clone(), text: folder.clone() })?
+        s.emit(angio.Change { at, act: .Folder, id: id.clone(), text: folder.clone() })?
         marked = true
     }
     if marks.image_text is .Some(seen) {
         let at = s.stamp_at(now_ms())
-        s.emit(shunt.Change { at, act: .ImageText, id: id.clone(), text: seen.clone() })?
+        s.emit(angio.Change { at, act: .ImageText, id: id.clone(), text: seen.clone() })?
         marked = true
     }
     if marked || verdict.by_user {
         let at = s.stamp_at(now_ms())
-        s.emit(shunt.Change { at, act: .Judge, id: id.clone(), verdict: .Some(verdict.clone()) })?
+        s.emit(angio.Change { at, act: .Judge, id: id.clone(), verdict: .Some(verdict.clone()) })?
     }
     s.settle()
     s.bloom_pending()

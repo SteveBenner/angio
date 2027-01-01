@@ -1,19 +1,19 @@
-# Shunt for agents
+# Angio for agents
 
-A plugin that lets coding agents read and append to the Shunt clipboard history through the `shunt` command. It holds one skill and two hooks. There is no MCP server.
+A plugin that lets coding agents read and append to the Angio clipboard history through the `angio` command. It holds one skill and two hooks. There is no MCP server.
 
-The hooks run `shunt hint start` and `shunt hint prompt`. They never block, have a 2 second limit, and print nothing when `shunt` is not installed or not running. They print no content, title, link, file name, or search text.
+The hooks run `angio hint start` and `angio hint prompt`. They never block, have a 2 second limit, and print nothing when `angio` is not installed or not running. They print no content, title, link, file name, or search text.
 
 ## Install
 
-For Claude Code, run this in the folder of the Shunt repository:
+For Claude Code, run this in the folder of the Angio repository:
 
 ```sh
-claude plugin marketplace add ./plugin/shunt
-claude plugin install shunt@shunt
+claude plugin marketplace add ./plugin/angio
+claude plugin install angio@angio
 ```
 
-For another agent, copy the folder `skills/shunt` into its skills folder. That gives it the skill without the hints.
+For another agent, copy the folder `skills/angio` into its skills folder. That gives it the skill without the hints.
 
 ## What each harness cannot do
 

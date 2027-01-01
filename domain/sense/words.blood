@@ -1,4 +1,4 @@
-namespace shunt
+namespace angio
 
 priv const SENSE_PLAIN: str = " required incorrect wrong invalid correct empty missing weak strong set unset unchanged needed short long different sensitive case-sensitive secure safe insecure reset optional stored hashed encrypted here there below above okay fine valid mandatory protected changed updated none null nothing not too the your our their this that these those same new old for and but with from its blank out open closed gone expired used saved sent shown hidden visible masked entered checked verified case-insensitive important private public secret yours mine ours unknown available unavailable disabled enabled accepted rejected field name page form box file manager policy length reset recovery login erforderlich falsch richtig leer nicht requis requerida obligatoria incorrecta "
 

@@ -1,4 +1,4 @@
-namespace shunt.shortcut
+namespace angio.shortcut
 
 const MODIFIERS_MAX: u64 = 8
 

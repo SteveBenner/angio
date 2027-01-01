@@ -1,4 +1,4 @@
-namespace shunt.host.mac
+namespace angio.host.mac
 
 const DEFAULTS: str = "/usr/bin/defaults"
 const OPEN: str = "/usr/bin/open"
@@ -11,29 +11,29 @@ const REST_MS: i64 = 200
 const ACCESSORY: i64 = 1
 
 linear struct State {
-    tray: Option<shunt.mac.tray_app.Tray>
-    listener: Option<shunt.mac.shortcut.Listener>
-    mood: shunt.tray_app.Mood
+    tray: Option<angio.mac.tray_app.Tray>
+    listener: Option<angio.mac.shortcut.Listener>
+    mood: angio.tray_app.Mood
     keys: str
     bound: str
     settled: bool
 }
 
 fn new_state() -> std.sync.Mutex<State> {
-    std.sync.Mutex.new(State { tray: .None, listener: .None, mood: shunt.tray_app.Mood {}, keys: "", bound: "", settled: false })
+    std.sync.Mutex.new(State { tray: .None, listener: .None, mood: angio.tray_app.Mood {}, keys: "", bound: "", settled: false })
 }
 
-fn end_state(move held: std.sync.Mutex<State>) needs { shunt.mac.Sys, shunt.mac.tray_app.Bar, shunt.mac.shortcut.Carbon } {
+fn end_state(move held: std.sync.Mutex<State>) needs { angio.mac.Sys, angio.mac.tray_app.Bar, angio.mac.shortcut.Carbon } {
     let State { tray, listener, .. } = std.sync.Mutex.into_inner(move held)
     if move tray is .Some(shown) { shown.end() }
     if move listener is .Some(kept) { kept.end() }
 }
 
-fn State.tray_turn(mut s: State, env: std.sys.EnvMap, mut out: Vec<shunt.host.Signal>) needs { shunt.mac.Sys, shunt.mac.tray_app.Bar, shunt.mac.notice.Center } {
+fn State.tray_turn(mut s: State, env: std.sys.EnvMap, mut out: Vec<angio.host.Signal>) needs { angio.mac.Sys, angio.mac.tray_app.Bar, angio.mac.notice.Center } {
     let held = std.mem.replace(mut s.tray, .None)
     match move held {
         .None => {
-            let shown = try shunt.mac.tray_app.show(env, s.mood)
+            let shown = try angio.mac.tray_app.show(env, s.mood)
             if move shown is .Ok(tray) {
                 let empty = std.mem.replace(mut s.tray, .Some(move tray))
                 if move empty is .Some(old) { old.end() }
@@ -41,8 +41,8 @@ fn State.tray_turn(mut s: State, env: std.sys.EnvMap, mut out: Vec<shunt.host.Si
         }
         .Some(tray) => {
             let kept = tray
-            let _set: Result<(), shunt.Trouble> = try kept.set(s.mood)
-            let chosen: Result<Vec<shunt.tray_app.Choice>, shunt.Trouble> = try kept.turn()
+            let _set: Result<(), angio.Trouble> = try kept.set(s.mood)
+            let chosen: Result<Vec<angio.tray_app.Choice>, angio.Trouble> = try kept.turn()
             if chosen is .Ok(list) { for choice in list { out.push(.Chosen { choice }) } }
             let empty = std.mem.replace(mut s.tray, .Some(move kept))
             if move empty is .Some(old) { old.end() }
@@ -50,39 +50,39 @@ fn State.tray_turn(mut s: State, env: std.sys.EnvMap, mut out: Vec<shunt.host.Si
     }
 }
 
-fn State.keys_turn(mut s: State, env: std.sys.EnvMap, mut out: Vec<shunt.host.Signal>) needs { shunt.mac.Sys, shunt.mac.shortcut.Carbon } {
+fn State.keys_turn(mut s: State, env: std.sys.EnvMap, mut out: Vec<angio.host.Signal>) needs { angio.mac.Sys, angio.mac.shortcut.Carbon } {
     if s.keys != s.bound {
         s.bound = s.keys.clone()
         let old = std.mem.replace(mut s.listener, .None)
         if move old is .Some(kept) { kept.end() }
         if !s.bound.is_empty() {
-            let made = try shunt.mac.shortcut.listen(env, shunt.host.APP_ID, s.bound)
+            let made = try angio.mac.shortcut.listen(env, angio.host.APP_ID, s.bound)
             match move made {
                 .Ok(listener) => {
                     let empty = std.mem.replace(mut s.listener, .Some(move listener))
                     if move empty is .Some(before) { before.end() }
                     out.push(.Bound { keys: .Ready })
                 }
-                .Err(e) => out.push(.Bound { keys: if e is .Refused { .. } { shunt.host.Keys.Refused } else { shunt.host.Keys.Missing } })
+                .Err(e) => out.push(.Bound { keys: if e is .Refused { .. } { angio.host.Keys.Refused } else { angio.host.Keys.Missing } })
             }
         }
     }
     let held = std.mem.replace(mut s.listener, .None)
     if move held is .Some(kept) {
         let listener = kept
-        let presses: Result<u64, shunt.Trouble> = try listener.turn()
+        let presses: Result<u64, angio.Trouble> = try listener.turn()
         if presses is .Ok(n) { if n > 0 { out.push(.Pressed { held: false }) } }
         let empty = std.mem.replace(mut s.listener, .Some(move listener))
         if move empty is .Some(before) { before.end() }
     }
 }
 
-fn State.turn(mut s: State, env: std.sys.EnvMap) -> Vec<shunt.host.Signal> needs { shunt.mac.Sys, shunt.mac.tray_app.Bar, shunt.mac.notice.Center, shunt.mac.shortcut.Carbon } {
+fn State.turn(mut s: State, env: std.sys.EnvMap) -> Vec<angio.host.Signal> needs { angio.mac.Sys, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon } {
     if !s.settled {
         s.settled = true
-        let _ = shunt.mac.Sys.set_activation_policy(shunt.mac.application(), ACCESSORY)
+        let _ = angio.mac.Sys.set_activation_policy(angio.mac.application(), ACCESSORY)
     }
-    let out: Vec<shunt.host.Signal> = []
+    let out: Vec<angio.host.Signal> = []
     s.tray_turn(env, mut out)
     s.keys_turn(env, mut out)
     out
@@ -100,7 +100,7 @@ fn is_dark() -> bool needs { std.sys.Process, std.sys.Clock } {
     output.ok() && output.text().trim() == "Dark"
 }
 
-fn look_lane(hear: (shunt.host.Signal) -> bool) needs { std.sys.Process, std.sys.Clock } {
+fn look_lane(hear: (angio.host.Signal) -> bool) needs { std.sys.Process, std.sys.Clock } {
     let last: Option<bool> = .None
     let waited = LOOK_MS
     while hear(.Nothing) {
@@ -123,27 +123,27 @@ fn computer_name() -> str needs { std.sys.Process, std.sys.Clock } {
     ""
 }
 
-pub layer shunt.host.Front.Mac(move env: std.sys.EnvMap): shunt.host.Front needs { shunt.mac.Sys, shunt.mac.tray_app.Bar, shunt.mac.notice.Center, shunt.mac.shortcut.Carbon, std.sys.Process, std.sys.Clock } {
+pub layer angio.host.Front.Mac(move env: std.sys.EnvMap): angio.host.Front needs { angio.mac.Sys, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon, std.sys.Process, std.sys.Clock } {
     let held: std.sync.Mutex<State> = new_state()
     defer end_state(move held)
 
-    fn keep_tray(_hear: (shunt.host.Signal) -> bool) {}
+    fn keep_tray(_hear: (angio.host.Signal) -> bool) {}
 
-    fn keep_keys(_hear: (shunt.host.Signal) -> bool) {}
+    fn keep_keys(_hear: (angio.host.Signal) -> bool) {}
 
-    fn keep_look(hear: (shunt.host.Signal) -> bool) { look_lane(hear) }
+    fn keep_look(hear: (angio.host.Signal) -> bool) { look_lane(hear) }
 
-    fn keep_ear(_hear: (shunt.host.Signal) -> bool) {}
+    fn keep_ear(_hear: (angio.host.Signal) -> bool) {}
 
     fn hear_keys(_on: bool) {}
 
-    fn holder(keys: str) -> Option<str> { shunt.mac.shortcut.holder(keys) }
+    fn holder(keys: str) -> Option<str> { angio.mac.shortcut.holder(keys) }
 
-    fn turn() -> Vec<shunt.host.Signal> { held.with { mut s => s.turn(env) } }
+    fn turn() -> Vec<angio.host.Signal> { held.with { mut s => s.turn(env) } }
 
     fn turn_ms() -> Option<i64> { .Some(TURN_MS) }
 
-    fn mood(mood: shunt.tray_app.Mood) { held.with { mut s => s.mood = mood } }
+    fn mood(mood: angio.tray_app.Mood) { held.with { mut s => s.mood = mood } }
 
     fn keys(spoken: str) { held.with { mut s => s.keys = spoken.clone() } }
 
@@ -157,8 +157,8 @@ pub layer shunt.host.Front.Mac(move env: std.sys.EnvMap): shunt.host.Front needs
 
     fn take_clicks(_title: str, _at: ui.Rect) {}
 
-    fn open_file(path: str) fails { shunt.Trouble } {
-        let .Some(output) = ran([OPEN.clone(), path.clone()]) else { fail shunt.Trouble.Missing { what: OPEN } }
-        if !output.ok() { fail shunt.Trouble.Refused { why: "the file could not be opened" } }
+    fn open_file(path: str) fails { angio.Trouble } {
+        let .Some(output) = ran([OPEN.clone(), path.clone()]) else { fail angio.Trouble.Missing { what: OPEN } }
+        if !output.ok() { fail angio.Trouble.Refused { why: "the file could not be opened" } }
     }
 }

@@ -1,4 +1,4 @@
-namespace shunt.markdown_bundle
+namespace angio.markdown_bundle
 
 fn longest_backticks(text: str) -> u64 {
     let best: u64 = 0
@@ -21,25 +21,25 @@ fn fence_for(text: str) -> str {
     fence
 }
 
-fn flat(text: str) -> str { shunt.wire.one_line(text, 2_048) }
+fn flat(text: str) -> str { angio.wire.one_line(text, 2_048) }
 
 fn push_fact(mut out: str, name: str, value: str) {
     if value.is_empty() { return }
     out.push("- $name: ${flat(value)}\n")
 }
 
-pub fn render(bundle: shunt.wire.Bundle) -> str {
+pub fn render(bundle: angio.wire.Bundle) -> str {
     let head = if bundle.row.title.is_empty() { "Bundle" } else { flat(bundle.row.title) }
     let out = "# $head\n"
     let number: u64 = 0
     for piece in bundle.pieces {
         number += 1
-        let name = if piece.row.title.is_empty() { shunt.wire.kind_word(piece.row.kind) } else { flat(piece.row.title) }
+        let name = if piece.row.title.is_empty() { angio.wire.kind_word(piece.row.kind) } else { flat(piece.row.title) }
         out.push("\n## $number. $name\n\n")
         push_fact(mut out, "App", piece.row.app)
         push_fact(mut out, "Link", piece.row.link)
         push_fact(mut out, "Device", piece.row.device)
-        push_fact(mut out, "Time", shunt.wire.time_text(piece.row.at_ms))
+        push_fact(mut out, "Time", angio.wire.time_text(piece.row.at_ms))
         if piece.row.kind == .Image {
             out.push("\nImage ${piece.row.id}, ${piece.row.width}x${piece.row.height}, ${piece.row.bytes} bytes\n")
         } else {

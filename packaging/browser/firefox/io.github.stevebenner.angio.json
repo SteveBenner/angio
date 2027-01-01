@@ -1,0 +1,7 @@
+{
+  "name": "io.github.stevebenner.angio",
+  "description": "Angio",
+  "path": "@ANGIO_PROGRAM@",
+  "type": "stdio",
+  "allowed_extensions": ["angio@stevebenner.github.io"]
+}

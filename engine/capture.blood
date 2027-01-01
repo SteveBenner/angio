@@ -1,9 +1,9 @@
-namespace shunt.engine
+namespace angio.engine
 
 const OWN_WINDOW_MS: i64 = 10_000
 const WATCH_RETRY_MS: i64 = 2_000
 
-pub fn size_of(payloads: Vec<shunt.Payload>) -> u64 {
+pub fn size_of(payloads: Vec<angio.Payload>) -> u64 {
     let total: u64 = 0
     for p in payloads { total += p.data.len() }
     total
@@ -17,7 +17,7 @@ fn is_textual_mime(mime: str) -> bool {
     mime.starts_with("text/") || mime == "UTF8_STRING" || mime == "STRING" || mime == "application/rtf" || mime == "x-special/gnome-copied-files"
 }
 
-pub fn kind_of_payloads(payloads: Vec<shunt.Payload>) -> shunt.Kind {
+pub fn kind_of_payloads(payloads: Vec<angio.Payload>) -> angio.Kind {
     let image = false
     let files = false
     let rich = false
@@ -35,7 +35,7 @@ pub fn kind_of_payloads(payloads: Vec<shunt.Payload>) -> shunt.Kind {
     .Other
 }
 
-pub fn text_of_payloads(payloads: Vec<shunt.Payload>) -> str {
+pub fn text_of_payloads(payloads: Vec<angio.Payload>) -> str {
     let out = ""
     for p in payloads {
         if !is_textual_mime(p.mime) { continue }
@@ -47,13 +47,13 @@ pub fn text_of_payloads(payloads: Vec<shunt.Payload>) -> str {
     out
 }
 
-pub fn judged_capture(capture: shunt.Capture, title: str) -> shunt.Verdict {
+pub fn judged_capture(capture: angio.Capture, title: str) -> angio.Verdict {
     let text = text_of_payloads(capture.payloads)
     if !title.is_empty() {
         text.push("\n")
         text.push(title)
     }
-    let matter = shunt.Matter {
+    let matter = angio.Matter {
         text,
         app: capture.app.clone(),
         link: capture.link.clone(),
@@ -63,10 +63,10 @@ pub fn judged_capture(capture: shunt.Capture, title: str) -> shunt.Verdict {
         image_text: .None,
         whole: true,
     }
-    shunt.judge(matter) { false }
+    angio.judge(matter) { false }
 }
 
-pub fn queue_capture(c: Core, move capture: shunt.Capture) -> bool needs { std.sys.Fs, std.sys.Clock } {
+pub fn queue_capture(c: Core, move capture: angio.Capture) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if c.deaf.swap(false, .AcqRel) { c.set_trouble(.None) }
     let bytes = size_of(capture.payloads)
     let noted = false
@@ -88,14 +88,14 @@ pub fn queue_capture(c: Core, move capture: shunt.Capture) -> bool needs { std.s
     !c.is_closing()
 }
 
-fn add_held(mut shop: Shop, capture: shunt.Capture, source: shunt.Source, verdict: shunt.Verdict, at_ms: i64) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn add_held(mut shop: Shop, capture: angio.Capture, source: angio.Source, verdict: angio.Verdict, at_ms: i64) -> str needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].add(capture, source, verdict, at_ms)?
 }
 
-pub fn add_clip(c: Core, capture: shunt.Capture, origin: shunt.Origin, title: str) -> str needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn add_clip(c: Core, capture: angio.Capture, origin: angio.Origin, title: str) -> str needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let verdict = judged_capture(capture, title)
-    let source = shunt.Source { origin, app: capture.app.clone(), link: capture.link.clone() }
+    let source = angio.Source { origin, app: capture.app.clone(), link: capture.link.clone() }
     let at_ms = now_ms()
     let id = c.shop.with { mut shop => add_held(mut shop, capture, source, verdict, at_ms)? }
     c.saw_app(capture.app)
@@ -108,7 +108,7 @@ pub fn add_clip(c: Core, capture: shunt.Capture, origin: shunt.Origin, title: st
     id
 }
 
-fn wanted(c: Core, capture: shunt.Capture, at_ms: i64) -> bool {
+fn wanted(c: Core, capture: angio.Capture, at_ms: i64) -> bool {
     if capture.payloads.is_empty() && capture.too_large is .None { return false }
     let digest = digest_of(capture.payloads)
     if c.is_ours(digest, at_ms) { return false }
@@ -127,7 +127,7 @@ fn wanted(c: Core, capture: shunt.Capture, at_ms: i64) -> bool {
     }
 }
 
-fn take_in(c: Core, capture: shunt.Capture) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+fn take_in(c: Core, capture: angio.Capture) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if !wanted(c, capture, now_ms()) { return }
     match try add_clip(c, capture, .Clipboard, "") {
         .Ok(_) => {
@@ -142,7 +142,7 @@ fn take_in(c: Core, capture: shunt.Capture) needs { shunt.store.Cypher, std.sys.
     }
 }
 
-pub fn adding_lane(c: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub fn adding_lane(c: Core) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     loop {
         match try c.captures.recv() {
             .Ok(capture) => {
@@ -157,9 +157,9 @@ pub fn adding_lane(c: Core) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Rand
     }
 }
 
-fn watching(c: Core) needs { shunt.Board, std.sys.Fs, std.sys.Clock } {
+fn watching(c: Core) needs { angio.Board, std.sys.Fs, std.sys.Clock } {
     while !c.is_closing() && !std.tasks.scope_cancelled() {
-        let ended = try shunt.Board.watch() { move capture => queue_capture(c, move capture) }
+        let ended = try angio.Board.watch() { move capture => queue_capture(c, move capture) }
         match ended {
             .Ok(_) => break
             .Err(e) => {
@@ -172,26 +172,26 @@ fn watching(c: Core) needs { shunt.Board, std.sys.Fs, std.sys.Clock } {
     }
 }
 
-pub fn watch_lane(c: Core) needs { shunt.Board, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn watch_lane(c: Core) needs { angio.Board, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     scope {
         let watch = fork { watching(c) }
         c.over.wait()
         std.tasks.Task.cancel(move watch)
-        shunt.Board.leave()
+        angio.Board.leave()
     }
 }
 
-pub fn put_board(c: Core, move payloads: Vec<shunt.Payload>) needs { shunt.Board, std.sys.Clock } fails { shunt.Trouble } {
+pub fn put_board(c: Core, move payloads: Vec<angio.Payload>) needs { angio.Board, std.sys.Clock } fails { angio.Trouble } {
     c.put_by_us(digest_of(payloads), now_ms() + OWN_WINDOW_MS)
-    shunt.Board.put(move payloads)?
+    angio.Board.put(move payloads)?
 }
 
-pub fn put_text(c: Core, text: str) needs { shunt.Board, std.sys.Clock } fails { shunt.Trouble } {
-    let payloads: Vec<shunt.Payload> = [shunt.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) }]
+pub fn put_text(c: Core, text: str) needs { angio.Board, std.sys.Clock } fails { angio.Trouble } {
+    let payloads: Vec<angio.Payload> = [angio.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) }]
     put_board(c, move payloads)?
 }
 
-fn piece_of(shop: Shop, id: str, reader: shunt.Reader) -> Option<shunt.wire.Piece> needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn piece_of(shop: Shop, id: str, reader: angio.Reader) -> Option<angio.wire.Piece> needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     let clip = shop.stores[0].clip(id, reader)?
     let row = row_of(shop, clip)
     let text = ""
@@ -199,10 +199,10 @@ fn piece_of(shop: Shop, id: str, reader: shunt.Reader) -> Option<shunt.wire.Piec
         let slot = shop.stores[0].slot_for(id, reader)?
         text = std.text.from_utf8_lossy(shop.stores[0].plain_text(slot)?.view_of())
     }
-    .Some(shunt.wire.Piece { row, text })
+    .Some(angio.wire.Piece { row, text })
 }
 
-pub fn row_of(shop: Shop, clip: shunt.Clip) -> shunt.Row {
+pub fn row_of(shop: Shop, clip: angio.Clip) -> angio.Row {
     let pinned = false
     let at_ms = clip.made.wall_ms
     let by_command = false
@@ -211,7 +211,7 @@ pub fn row_of(shop: Shop, clip: shunt.Clip) -> shunt.Row {
         pinned = shop.stores[0].heads[slot.to_u64()].pinned
         at_ms = shop.stores[0].heads[slot.to_u64()].used_ms
     }
-    shunt.Row {
+    angio.Row {
         id: clip.id.clone(),
         kind: clip.kind,
         title: clip.title.clone(),
@@ -230,11 +230,11 @@ pub fn row_of(shop: Shop, clip: shunt.Clip) -> shunt.Row {
     }
 }
 
-pub fn bundle_held(shop: Shop, id: str, reader: shunt.Reader) -> shunt.wire.Bundle needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn bundle_held(shop: Shop, id: str, reader: angio.Reader) -> angio.wire.Bundle needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let clip = shop.stores[0].clip(id, reader)?
     if clip.kind != .Bundle { fail .Missing { what: "bundle" } }
-    let pieces: Vec<shunt.wire.Piece> = []
+    let pieces: Vec<angio.wire.Piece> = []
     let left_out: u64 = 0
     for part in clip.parts {
         if !shop.stores[0].slots.contains(part) { continue }
@@ -246,44 +246,44 @@ pub fn bundle_held(shop: Shop, id: str, reader: shunt.Reader) -> shunt.wire.Bund
             }
         }
     }
-    shunt.wire.Bundle { row: row_of(shop, clip), pieces, left_out }
+    angio.wire.Bundle { row: row_of(shop, clip), pieces, left_out }
 }
 
-pub fn payloads_held(shop: Shop, id: str, reader: shunt.Reader, plain: bool) -> Vec<shunt.Payload> needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn payloads_held(shop: Shop, id: str, reader: angio.Reader, plain: bool) -> Vec<angio.Payload> needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let clip = shop.stores[0].clip(id, reader)?
-    let out: Vec<shunt.Payload> = []
+    let out: Vec<angio.Payload> = []
     if clip.kind == .Bundle {
-        let text = shunt.markdown_bundle.render(bundle_held(shop, id, reader)?)
-        out.push(shunt.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) })
+        let text = angio.markdown_bundle.render(bundle_held(shop, id, reader)?)
+        out.push(angio.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) })
         return out
     }
     for f in clip.formats {
         if plain && !is_plain_mime(f.mime) { continue }
-        out.push(shunt.Payload { mime: f.mime.clone(), data: shop.stores[0].format_bytes(f)? })
+        out.push(angio.Payload { mime: f.mime.clone(), data: shop.stores[0].format_bytes(f)? })
         if plain { break }
     }
     if out.is_empty() { fail .Unsupported { what: if plain { "this clip holds no plain text" } else { "this clip holds nothing to copy" } } }
     out
 }
 
-fn used_held(mut shop: Shop, id: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn used_held(mut shop: Shop, id: str, at_ms: i64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].change(.Use, id, "", at_ms)?
 }
 
-pub fn count_use(c: Core, id: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn count_use(c: Core, id: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let at_ms = now_ms()
     c.shop.with { mut shop => used_held(mut shop, id, at_ms)? }
     c.changed()
 }
 
-pub fn put_clip(c: Core, id: str, reader: shunt.Reader) needs { shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+pub fn put_clip(c: Core, id: str, reader: angio.Reader) needs { angio.Board, angio.store.Cypher, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
     let payloads = c.shop.with { shop => payloads_held(shop, id, reader, false)? }
     put_board(c, move payloads)?
 }
 
-pub fn copy_clip(c: Core, id: str, reader: shunt.Reader) needs { shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn copy_clip(c: Core, id: str, reader: angio.Reader) needs { angio.Board, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     put_clip(c, id, reader)?
     count_use(c, id)?
 }

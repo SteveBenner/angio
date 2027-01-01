@@ -1,9 +1,9 @@
 schema: rplugin/v1
-id: shunt
-name: Shunt
+id: angio
+name: Angio
 version: 0.1.0
 rplugin: ">= 1.19.0"
-description: Lets agents read and append to the user's Shunt clipboard history through the shunt command.
+description: Lets agents read and append to the user's Angio clipboard history through the angio command.
 ports:
   required: []
   optional: []
@@ -15,9 +15,9 @@ corpora:
   consumes: []
 contents:
   skills:
-    - { id: shunt, path: skills/shunt/SKILL.md }
+    - { id: angio, path: skills/angio/SKILL.md }
   agents: []
-  hooks: hooks/shunt.hooks.yml
+  hooks: hooks/angio.hooks.yml
 native: true
 compatibility:
   harnesses:

@@ -1,8 +1,8 @@
-namespace shunt.host
+namespace angio.host
 
-pub const APP_ID: str = "io.github.SteveBenner.Shunt"
-pub const PANEL_TITLE: str = "Shunt"
-pub const SETTINGS_TITLE: str = "Shunt Settings"
+pub const APP_ID: str = "io.github.SteveBenner.Angio"
+pub const PANEL_TITLE: str = "Angio"
+pub const SETTINGS_TITLE: str = "Angio Settings"
 
 @derive(std.Eq, Copy, std.Show)
 pub enum Keys { Ready, Custom, Refused, Missing }
@@ -14,7 +14,7 @@ pub enum Signal {
     Released
     Rekeyed { keys: str }
     Struck { keys: str }
-    Chosen { choice: shunt.tray_app.Choice }
+    Chosen { choice: angio.tray_app.Choice }
     Dark { on: bool }
     Reduced { on: bool }
     Bound { keys: Keys }
@@ -29,12 +29,12 @@ pub shareable service Front {
     fn holder(keys: str) -> Option<str>
     fn turn() -> Vec<Signal>
     fn turn_ms() -> Option<i64>
-    fn mood(mood: shunt.tray_app.Mood)
+    fn mood(mood: angio.tray_app.Mood)
     fn keys(spoken: str)
     fn dress(title: str, bare: bool) -> bool
     fn take_keyboard(title: str)
     fn take_clicks(title: str, at: ui.Rect)
-    fn open_file(path: str) fails { shunt.Trouble }
+    fn open_file(path: str) fails { angio.Trouble }
     fn own_name() -> str
     fn leave()
 }
@@ -54,14 +54,14 @@ pub struct Pulse {
     pub offers_reader: bool = false
 }
 
-pub fn pulse_of(c: shunt.engine.Core) -> Pulse needs { std.sys.Clock } {
+pub fn pulse_of(c: angio.engine.Core) -> Pulse needs { std.sys.Clock } {
     let serial = c.serial.load(.Acquire)
     let deaf = c.deaf.load(.Acquire)
-    let at_ms = shunt.engine.now_ms()
+    let at_ms = angio.engine.now_ms()
     let opened = c.shop.with { shop => !shop.stores.is_empty() }
     c.state.with { s =>
         let too_large: Option<u64> = if s.trouble is .Some(.TooLarge { bytes }) { .Some(bytes) } else { .None }
-        let limit = if s.settings.cap_bytes is .Some(cap) { std.num.min(shunt.CLIP_MAX_BYTES, cap / 2) } else { shunt.CLIP_MAX_BYTES }
+        let limit = if s.settings.cap_bytes is .Some(cap) { std.num.min(angio.CLIP_MAX_BYTES, cap / 2) } else { angio.CLIP_MAX_BYTES }
         Pulse {
             serial,
             ready: opened || s.trouble.is_some(),
@@ -71,7 +71,7 @@ pub fn pulse_of(c: shunt.engine.Core) -> Pulse needs { std.sys.Clock } {
             deaf,
             shortcut: s.settings.shortcut.clone(),
             nameless: s.settings.device_name.is_empty(),
-            percent: shunt.window.settings_percent(s.usage.bytes, s.settings.cap_bytes),
+            percent: angio.window.settings_percent(s.usage.bytes, s.settings.cap_bytes),
             too_large,
             limit,
             offers_reader: !s.first_start && !s.can_read && s.reader.step == .Missing && s.settings.read_images && !s.settings.reader_asked,

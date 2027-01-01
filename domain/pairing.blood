@@ -1,4 +1,4 @@
-namespace shunt
+namespace angio
 
 pub const PAIR_LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ"
 pub const PAIR_DIGITS: str = "23456789"
@@ -221,9 +221,9 @@ pub fn pair_forget(mut secret: Vec<u8>) needs { PairingCrypto } {
 
 pub fn pair_keys(secret: [u8]) -> PairKeys needs { PairingCrypto } fails { Trouble } {
     if secret.len() != PAIR_SECRET_BYTES { fail .Refused { why: "a pairing secret has 16 bytes" } }
-    let slot = pair_derive(secret, "shunt.pair.slot.v1", 16)
-    let answer = pair_derive(secret, "shunt.pair.answer.v1", 16)
-    let key = pair_derive(secret, "shunt.pair.key.v1", 32)
+    let slot = pair_derive(secret, "angio.pair.slot.v1", 16)
+    let answer = pair_derive(secret, "angio.pair.answer.v1", 16)
+    let key = pair_derive(secret, "angio.pair.key.v1", 32)
     PairKeys { slot: std.enc.hex_str(slot.view_of()), answer_slot: std.enc.hex_str(answer.view_of()), key }
 }
 
@@ -268,11 +268,11 @@ pub fn pair_seal(invite: PairInvite, keys: PairKeys) -> Vec<u8> needs { PairingC
     if invite.keys.len() == 0 || invite.keys.len() > PAIR_EPOCHS_MAX || invite.devices.len() > PAIR_PEERS_MAX || invite.removed.len() > PAIR_REMOVED_MAX {
         fail .Refused { why: "the pairing message holds too many keys or devices, or none" }
     }
-    pair_wrap(keys, "shunt.pair.v1|${keys.slot}", std.json.encode(invite))?
+    pair_wrap(keys, "angio.pair.v1|${keys.slot}", std.json.encode(invite))?
 }
 
 pub fn pair_open(sealed: [u8], keys: PairKeys) -> PairInvite needs { PairingCrypto } fails { Trouble } {
-    let plain = pair_unwrap(keys, "shunt.pair.v1|${keys.slot}", sealed)?
+    let plain = pair_unwrap(keys, "angio.pair.v1|${keys.slot}", sealed)?
     let invite = try {
         std.json.decode_bytes<PairInvite>(plain.view_of())?
     } catch {
@@ -294,11 +294,11 @@ priv fn pair_answer_good(answer: PairAnswer) -> bool {
 
 pub fn pair_answer_seal(answer: PairAnswer, keys: PairKeys) -> Vec<u8> needs { PairingCrypto, std.sys.Random } fails { Trouble } {
     if !pair_answer_good(answer) { fail .Refused { why: "the device id, name, platform, or key is not usable" } }
-    pair_wrap(keys, "shunt.pair.answer.v1|${keys.answer_slot}", std.json.encode(answer))?
+    pair_wrap(keys, "angio.pair.answer.v1|${keys.answer_slot}", std.json.encode(answer))?
 }
 
 pub fn pair_answer_open(sealed: [u8], keys: PairKeys) -> PairAnswer needs { PairingCrypto } fails { Trouble } {
-    let plain = pair_unwrap(keys, "shunt.pair.answer.v1|${keys.answer_slot}", sealed)?
+    let plain = pair_unwrap(keys, "angio.pair.answer.v1|${keys.answer_slot}", sealed)?
     let answer = try {
         std.json.decode_bytes<PairAnswer>(plain.view_of())?
     } catch {
@@ -327,7 +327,7 @@ priv fn pair_message_key(fresh_shared: [u8], static_shared: [u8], fresh_public: 
     let both: Vec<u8> = []
     both.push_bytes(fresh_shared)
     both.push_bytes(static_shared)
-    let message = std.bytes.of_str("shunt.sealed.v1")
+    let message = std.bytes.of_str("angio.sealed.v1")
     message.push_bytes(fresh_public)
     message.push_bytes(sender_public)
     message.push_bytes(recipient_public)
@@ -474,7 +474,7 @@ pub fn pair_peers(pinned: [Pinned]) -> Vec<PairPeer> {
 }
 
 priv fn pair_introduction_bound(vault: str, intro: Introduction) -> str {
-    "shunt.introduce.v1|$vault|${intro.sender}|${intro.device}|${intro.public}|${intro.recipient}"
+    "angio.introduce.v1|$vault|${intro.sender}|${intro.device}|${intro.public}|${intro.recipient}"
 }
 
 pub fn introduce_seal(vault: str, sender: str, own: DeviceKeys, recipient: str, recipient_public: [u8], device: str, public: [u8]) -> Introduction needs { PairingCrypto, std.sys.Random } fails { Trouble } {
@@ -522,7 +522,7 @@ priv fn pair_removed_good(removed: [str], sender: str, recipient: str) fails { T
 }
 
 priv fn pair_epoch_bound(vault: str, sender: str, recipient: str, epoch: u64, removed: [str]) -> str {
-    let out = "shunt.epoch.v3|$vault|$sender|$recipient|$epoch|"
+    let out = "angio.epoch.v3|$vault|$sender|$recipient|$epoch|"
     for id in removed {
         out.push(id)
         out.push(",")

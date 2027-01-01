@@ -1,4 +1,4 @@
-namespace shunt.door
+namespace angio.door
 
 const CONNECTIONS_MAX: u64 = 32
 const BACKLOG: i32 = 256
@@ -22,11 +22,11 @@ const BROWSER_NAME_MAX: u64 = 64
 const BROWSER_TICK_NS: u64 = 50_000_000
 
 pub shareable service Browsers {
-    fn visit(args: shunt.wire.Args) -> Option<shunt.wire.JobLine>
+    fn visit(args: angio.wire.Args) -> Option<angio.wire.JobLine>
 }
 
 pub layer Browsers.None: Browsers {
-    fn visit(_args: shunt.wire.Args) -> Option<shunt.wire.JobLine> { .None }
+    fn visit(_args: angio.wire.Args) -> Option<angio.wire.JobLine> { .None }
 }
 
 fn plain_word(text: str, most: u64) -> bool {
@@ -37,10 +37,10 @@ fn plain_word(text: str, most: u64) -> bool {
     true
 }
 
-fn visit_allowed(args: shunt.wire.Args) -> bool {
+fn visit_allowed(args: angio.wire.Args) -> bool {
     if !plain_word(args.from, BROWSER_NAME_MAX) || args.chats.len() > 8 { return false }
     for chat in args.chats {
-        if !plain_word(chat.id, shunt.wire.ID_BYTES_MAX) || !(chat.site == "claude" || chat.site == "chatgpt") { return false }
+        if !plain_word(chat.id, angio.wire.ID_BYTES_MAX) || !(chat.site == "claude" || chat.site == "chatgpt") { return false }
     }
     if !args.job.is_empty() && !plain_word(args.job, BROWSER_NAME_MAX) { return false }
     match args.outcome {
@@ -54,11 +54,11 @@ pub fn peer_allowed(peer_uid: u32, own_uid: Option<u32>) -> bool {
     peer_uid == me
 }
 
-fn refused(why: str) -> shunt.Trouble { shunt.Trouble.Refused { why: why.clone() } }
+fn refused(why: str) -> angio.Trouble { angio.Trouble.Refused { why: why.clone() } }
 
-fn broken(why: str) -> shunt.Trouble { shunt.Trouble.Broken { why: why.clone() } }
+fn broken(why: str) -> angio.Trouble { angio.Trouble.Broken { why: why.clone() } }
 
-fn private_folder(folder: str) needs { std.sys.Fs, std.os.Libc } fails { shunt.Trouble } {
+fn private_folder(folder: str) needs { std.sys.Fs, std.os.Libc } fails { angio.Trouble } {
     std.sys.Fs.make_dir_all(folder) catch { _ => fail broken("the door folder cannot be made") }
     let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_directory() | std.os.o_nofollow()
     let fd = std.os.open(folder, flags, 0u32) catch { _ => fail refused("the door folder cannot be used") }
@@ -68,7 +68,7 @@ fn private_folder(folder: str) needs { std.sys.Fs, std.os.Libc } fails { shunt.T
     std.os.fchmod(fd.borrow().raw_fd(), FOLDER_MODE) catch { _ => fail broken("the door folder cannot be made private") }
 }
 
-fn clear_dead(path: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { shunt.Trouble } {
+fn clear_dead(path: str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { angio.Trouble } {
     let found = try std.sys.Fs.lstat(path)
     match found {
         .Ok(st) => {
@@ -95,31 +95,31 @@ fn answer_line(mut out: std.bytes.Bytes, text: str) {
     out.push_byte('\n')
 }
 
-fn fault(mut out: std.bytes.Bytes, line: shunt.wire.ErrorLine) {
+fn fault(mut out: std.bytes.Bytes, line: angio.wire.ErrorLine) {
     answer_line(mut out, std.json.encode(line))
 }
 
 fn say_done(mut out: std.bytes.Bytes) {
-    answer_line(mut out, std.json.encode(shunt.wire.DoneLine { line: "done" }))
+    answer_line(mut out, std.json.encode(angio.wire.DoneLine { line: "done" }))
 }
 
 fn put_content(mut out: std.bytes.Bytes, mime: str, data: [u8]) {
-    let head = shunt.wire.ContentLine { line: "content", mime: mime.clone(), bytes: data.len() }
+    let head = angio.wire.ContentLine { line: "content", mime: mime.clone(), bytes: data.len() }
     answer_line(mut out, std.json.encode(head))
     out.push_bytes(data)
 }
 
-fn known_id(id: str, mut out: std.bytes.Bytes) -> Option<str> needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+fn known_id(id: str, mut out: std.bytes.Bytes) -> Option<str> needs { angio.wire.Shelf } fails { angio.Trouble } {
     if id != "latest" { return .Some(id.clone()) }
-    let found = try shunt.wire.Shelf.latest(.None)
+    let found = try angio.wire.Shelf.latest(.None)
     if found is .Err(.Hidden) {
-        fault(mut out, shunt.wire.error_line("hidden", shunt.wire.NEWEST_HIDDEN))
+        fault(mut out, angio.wire.error_line("hidden", angio.wire.NEWEST_HIDDEN))
         return .None
     }
     .Some(found?)
 }
 
-fn pick_mime(shown: shunt.wire.Shown, wanted: str) -> Option<str> {
+fn pick_mime(shown: angio.wire.Shown, wanted: str) -> Option<str> {
     if !wanted.is_empty() {
         for f in shown.formats {
             if f.mime == wanted { return .Some(f.mime.clone()) }
@@ -140,98 +140,98 @@ fn pick_mime(shown: shunt.wire.Shown, wanted: str) -> Option<str> {
     .Some(shown.formats[0].mime.clone())
 }
 
-fn list_rows(args: shunt.wire.Args, text: str, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
-    let kind: Option<shunt.Kind> = .None
+fn list_rows(args: angio.wire.Args, text: str, mut out: std.bytes.Bytes) needs { angio.wire.Shelf } fails { angio.Trouble } {
+    let kind: Option<angio.Kind> = .None
     if !args.kind.is_empty() {
-        kind = shunt.wire.kind_from(args.kind)
+        kind = angio.wire.kind_from(args.kind)
         if kind is .None {
-            fault(mut out, shunt.wire.error_line("usage", "no such kind"))
+            fault(mut out, angio.wire.error_line("usage", "no such kind"))
             return
         }
     }
-    if args.limit == 0 || args.limit > shunt.wire.LIMIT_MAX || args.cursor.len() > shunt.wire.CURSOR_BYTES_MAX || text.len() > shunt.wire.SEARCH_BYTES_MAX || args.since_ms < 0 {
-        fault(mut out, shunt.wire.error_line("usage", "a value is out of range"))
+    if args.limit == 0 || args.limit > angio.wire.LIMIT_MAX || args.cursor.len() > angio.wire.CURSOR_BYTES_MAX || text.len() > angio.wire.SEARCH_BYTES_MAX || args.since_ms < 0 {
+        fault(mut out, angio.wire.error_line("usage", "a value is out of range"))
         return
     }
-    let ask = shunt.Ask { text: text.clone(), kind, since_ms: args.since_ms, limit: args.limit, cursor: args.cursor.clone() }
-    let page = shunt.wire.Shelf.page(ask)
+    let ask = angio.Ask { text: text.clone(), kind, since_ms: args.since_ms, limit: args.limit, cursor: args.cursor.clone() }
+    let page = angio.wire.Shelf.page(ask)
     if page.trouble is .Some(t) { fail t.clone() }
     let sent: u64 = 0
     for row in page.rows {
         if sent >= args.limit { break }
-        answer_line(mut out, std.json.encode(shunt.wire.clip_line(row)))
+        answer_line(mut out, std.json.encode(angio.wire.clip_line(row)))
         sent += 1
     }
-    let last = shunt.wire.PageLine { line: "page", cursor: page.cursor.clone(), hidden: page.hidden, newer_hidden: page.newer_hidden }
+    let last = angio.wire.PageLine { line: "page", cursor: page.cursor.clone(), hidden: page.hidden, newer_hidden: page.newer_hidden }
     answer_line(mut out, std.json.encode(last))
 }
 
-fn show(args: shunt.wire.Args, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
+fn show(args: angio.wire.Args, mut out: std.bytes.Bytes) needs { angio.wire.Shelf } fails { angio.Trouble } {
     let .Some(id) = known_id(args.id, mut out)? else { return }
-    let shown = shunt.wire.Shelf.clip(id)?
+    let shown = angio.wire.Shelf.clip(id)?
     if args.meta {
-        answer_line(mut out, std.json.encode(shunt.wire.shown_line(shown)))
+        answer_line(mut out, std.json.encode(angio.wire.shown_line(shown)))
         return
     }
     let .Some(mime) = pick_mime(shown, args.mime) else { fail .Missing { what: "format" } }
-    let payload = shunt.wire.Shelf.payload(id, mime)?
-    if payload.data.len() > shunt.CLIP_MAX_BYTES { fail .TooLarge { bytes: payload.data.len() } }
-    answer_line(mut out, std.json.encode(shunt.wire.shown_line(shown)))
+    let payload = angio.wire.Shelf.payload(id, mime)?
+    if payload.data.len() > angio.CLIP_MAX_BYTES { fail .TooLarge { bytes: payload.data.len() } }
+    answer_line(mut out, std.json.encode(angio.wire.shown_line(shown)))
     put_content(mut out, payload.mime, payload.data.view_of())
 }
 
-fn bundle(args: shunt.wire.Args, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
-    let id = if args.id == "latest" { shunt.wire.Shelf.latest(.Some(.Bundle))? } else { args.id.clone() }
-    let parts = shunt.wire.Shelf.bundle(id)?
-    let text = shunt.markdown_bundle.render(parts)
+fn bundle(args: angio.wire.Args, mut out: std.bytes.Bytes) needs { angio.wire.Shelf } fails { angio.Trouble } {
+    let id = if args.id == "latest" { angio.wire.Shelf.latest(.Some(.Bundle))? } else { args.id.clone() }
+    let parts = angio.wire.Shelf.bundle(id)?
+    let text = angio.markdown_bundle.render(parts)
     put_content(mut out, "text/markdown", std.bytes.of_str(text))
 }
 
-fn devices(mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
-    let found = shunt.wire.Shelf.devices()?
+fn devices(mut out: std.bytes.Bytes) needs { angio.wire.Shelf } fails { angio.Trouble } {
+    let found = angio.wire.Shelf.devices()?
     let count: u64 = 0
     for d in found {
-        if count >= shunt.wire.ANSWER_LINES_MAX - 1 { break }
-        let line = shunt.wire.DeviceLine { line: "device", name: d.name.clone(), platform: d.platform.clone(), seen: if d.seen_ms > 0 { shunt.wire.time_text(d.seen_ms) } else { "" }, this_one: d.this_one }
+        if count >= angio.wire.ANSWER_LINES_MAX - 1 { break }
+        let line = angio.wire.DeviceLine { line: "device", name: d.name.clone(), platform: d.platform.clone(), seen: if d.seen_ms > 0 { angio.wire.time_text(d.seen_ms) } else { "" }, this_one: d.this_one }
         answer_line(mut out, std.json.encode(line))
         count += 1
     }
-    answer_line(mut out, std.json.encode(shunt.wire.EndLine { line: "end", count }))
+    answer_line(mut out, std.json.encode(angio.wire.EndLine { line: "end", count }))
 }
 
-fn status(mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
-    let s = shunt.wire.Shelf.status()?
-    let mirrors: Vec<shunt.wire.MirrorLine> = []
+fn status(mut out: std.bytes.Bytes) needs { angio.wire.Shelf } fails { angio.Trouble } {
+    let s = angio.wire.Shelf.status()?
+    let mirrors: Vec<angio.wire.MirrorLine> = []
     for m in s.mirrors {
-        mirrors.push(shunt.wire.MirrorLine { folder: m.folder.clone(), state: m.state.clone(), waiting_bytes: m.waiting_bytes, note: m.note.clone() })
+        mirrors.push(angio.wire.MirrorLine { folder: m.folder.clone(), state: m.state.clone(), waiting_bytes: m.waiting_bytes, note: m.note.clone() })
     }
-    let line = shunt.wire.StatusLine {
+    let line = angio.wire.StatusLine {
         line: "status",
-        version: shunt.VERSION.clone(),
-        contract: shunt.CONTRACT,
+        version: angio.VERSION.clone(),
+        contract: angio.CONTRACT,
         clips: s.clips,
         bytes: s.bytes,
         pinned: s.pinned,
         hidden: s.hidden,
         agent_bytes: s.agent_bytes,
-        oldest: if s.oldest_ms > 0 { shunt.wire.time_text(s.oldest_ms) } else { "" },
+        oldest: if s.oldest_ms > 0 { angio.wire.time_text(s.oldest_ms) } else { "" },
         mirrors,
         relay: s.relay.clone(),
     }
     answer_line(mut out, std.json.encode(line))
 }
 
-fn open_window(id: str, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf } fails { shunt.Trouble } {
-    let opened = try shunt.wire.Shelf.open_window(id)
+fn open_window(id: str, mut out: std.bytes.Bytes) needs { angio.wire.Shelf } fails { angio.Trouble } {
+    let opened = try angio.wire.Shelf.open_window(id)
     if opened is .Err(e) {
         if !(e is .Hidden | .Missing { .. }) { fail e.clone() }
     }
     say_done(mut out)
 }
 
-fn add(args: shunt.wire.Args, move data: Vec<u8>, mut seen: Vec<u64>, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf, std.sys.Clock } fails { shunt.Trouble } {
-    if data.is_empty() || shunt.wire.chars_of(args.title) > shunt.wire.TITLE_CHARS_MAX || args.from.len() > shunt.wire.NAME_CHARS_MAX || args.to.len() > shunt.wire.NAME_CHARS_MAX || args.file.len() > shunt.wire.NAME_CHARS_MAX * 4 {
-        fault(mut out, shunt.wire.error_line("usage", "nothing to add, or a value is too long"))
+fn add(args: angio.wire.Args, move data: Vec<u8>, mut seen: Vec<u64>, mut out: std.bytes.Bytes) needs { angio.wire.Shelf, std.sys.Clock } fails { angio.Trouble } {
+    if data.is_empty() || angio.wire.chars_of(args.title) > angio.wire.TITLE_CHARS_MAX || args.from.len() > angio.wire.NAME_CHARS_MAX || args.to.len() > angio.wire.NAME_CHARS_MAX || args.file.len() > angio.wire.NAME_CHARS_MAX * 4 {
+        fault(mut out, angio.wire.error_line("usage", "nothing to add, or a value is too long"))
         return
     }
     let now = std.sys.Clock.now()
@@ -243,24 +243,24 @@ fn add(args: shunt.wire.Args, move data: Vec<u8>, mut seen: Vec<u64>, mut out: s
         (RATE_WINDOW_NS - (now - seen[0])) / 1_000_000_000 + 1
     }
     if wait > 0 {
-        let line = shunt.wire.ErrorLine { line: "error", code: "rate", message: "too many clips, wait $wait seconds", wait }
+        let line = angio.wire.ErrorLine { line: "error", code: "rate", message: "too many clips, wait $wait seconds", wait }
         fault(mut out, line)
         return
     }
-    let entry = shunt.wire.Entry { data: move data, title: args.title.clone(), from: args.from.clone(), file_name: args.file.clone(), copy: args.copy, to: args.to.clone() }
-    let id = shunt.wire.Shelf.add(move entry)?
-    answer_line(mut out, std.json.encode(shunt.wire.AddedLine { line: "added", id }))
+    let entry = angio.wire.Entry { data: move data, title: args.title.clone(), from: args.from.clone(), file_name: args.file.clone(), copy: args.copy, to: args.to.clone() }
+    let id = angio.wire.Shelf.add(move entry)?
+    answer_line(mut out, std.json.encode(angio.wire.AddedLine { line: "added", id }))
 }
 
-fn perform(request: shunt.wire.Request, move data: Vec<u8>, mut seen: Vec<u64>, mut out: std.bytes.Bytes) needs { shunt.wire.Shelf, std.sys.Clock } fails { shunt.Trouble } {
+fn perform(request: angio.wire.Request, move data: Vec<u8>, mut seen: Vec<u64>, mut out: std.bytes.Bytes) needs { angio.wire.Shelf, std.sys.Clock } fails { angio.Trouble } {
     let args = request.args
-    if args.id.len() > shunt.wire.ID_BYTES_MAX {
-        fault(mut out, shunt.wire.error_line("usage", "the id is too long"))
+    if args.id.len() > angio.wire.ID_BYTES_MAX {
+        fault(mut out, angio.wire.error_line("usage", "the id is too long"))
         return
     }
     match request.verb {
         "version" => {
-            let line = shunt.wire.VersionLine { app: "shunt", version: shunt.VERSION.clone(), contract: shunt.CONTRACT, running: true }
+            let line = angio.wire.VersionLine { app: "angio", version: angio.VERSION.clone(), contract: angio.CONTRACT, running: true }
             answer_line(mut out, std.json.encode(line))
         }
         "list" => list_rows(args, "", mut out)?
@@ -270,21 +270,21 @@ fn perform(request: shunt.wire.Request, move data: Vec<u8>, mut seen: Vec<u64>, 
         "add" => add(args, move data, mut seen, mut out)?
         "copy" => {
             let .Some(id) = known_id(args.id, mut out)? else { return }
-            shunt.wire.Shelf.copy(id)?
+            angio.wire.Shelf.copy(id)?
             say_done(mut out)
         }
         "open" => open_window(args.id, mut out)?
         "devices" => devices(mut out)?
         "status" => status(mut out)?
         "quit" => {
-            shunt.wire.Shelf.quit()?
+            angio.wire.Shelf.quit()?
             say_done(mut out)
         }
         verb => {
-            if shunt.wire.absent(verb) {
-                fault(mut out, shunt.wire.error_line("only-user", "only you can do this, in the Shunt window"))
+            if angio.wire.absent(verb) {
+                fault(mut out, angio.wire.error_line("only-user", "only you can do this, in the Angio window"))
             } else {
-                fault(mut out, shunt.wire.error_line("usage", "no such request"))
+                fault(mut out, angio.wire.error_line("usage", "no such request"))
             }
         }
     }
@@ -302,10 +302,10 @@ linear struct Caller {
     out: std.bytes.Bytes
     sent: u64
     answering: bool
-    request: Option<shunt.wire.Request>
+    request: Option<angio.wire.Request>
     quiet_until: u64
     until: u64
-    waiting: Option<shunt.wire.Args>
+    waiting: Option<angio.wire.Args>
 }
 
 fn begin_answer(mut c: Caller) needs { std.sys.Clock } {
@@ -316,30 +316,30 @@ fn begin_answer(mut c: Caller) needs { std.sys.Clock } {
     c.until = std.u64.saturating_add(now, ANSWER_NS)
 }
 
-fn settle(mut c: Caller, request: shunt.wire.Request, move data: Vec<u8>, mut seen: Vec<u64>) needs { shunt.wire.Shelf, std.sys.Clock } {
+fn settle(mut c: Caller, request: angio.wire.Request, move data: Vec<u8>, mut seen: Vec<u64>) needs { angio.wire.Shelf, std.sys.Clock } {
     let done = try perform(request, move data, mut seen, mut c.out)
     if done is .Err(t) {
         c.out.clear()
-        fault(mut c.out, shunt.wire.trouble_line(t))
+        fault(mut c.out, angio.wire.trouble_line(t))
     }
     begin_answer(mut c)
 }
 
 fn refuse(mut c: Caller, code: str, message: str) needs { std.sys.Clock } {
-    fault(mut c.out, shunt.wire.error_line(code, message))
+    fault(mut c.out, angio.wire.error_line(code, message))
     begin_answer(mut c)
 }
 
-fn give_job(mut c: Caller, job: Option<shunt.wire.JobLine>) needs { std.sys.Clock } {
+fn give_job(mut c: Caller, job: Option<angio.wire.JobLine>) needs { std.sys.Clock } {
     if job is .Some(line) {
         answer_line(mut c.out, std.json.encode(line))
     } else {
-        answer_line(mut c.out, std.json.encode(shunt.wire.DoneLine { line: "none" }))
+        answer_line(mut c.out, std.json.encode(angio.wire.DoneLine { line: "none" }))
     }
     begin_answer(mut c)
 }
 
-fn greet(mut c: Caller, args: shunt.wire.Args, mut parked: u64) needs { Browsers, std.sys.Clock } {
+fn greet(mut c: Caller, args: angio.wire.Args, mut parked: u64) needs { Browsers, std.sys.Clock } {
     if !visit_allowed(args) {
         refuse(mut c, "usage", "the request cannot be read")
         return
@@ -377,25 +377,25 @@ fn attend_waiting(mut c: Caller) -> bool needs { Browsers, std.sys.Net, std.sys.
     true
 }
 
-fn digest(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) needs { shunt.wire.Shelf, Browsers, std.sys.Clock } {
+fn digest(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) needs { angio.wire.Shelf, Browsers, std.sys.Clock } {
     if c.request is .None {
         let at = std.bytes.find_byte(c.pending.view_of(), 0, c.pending.len(), '\n')
-        if at >= shunt.wire.REQUEST_LINE_MAX {
+        if at >= angio.wire.REQUEST_LINE_MAX {
             refuse(mut c, "too-large", "the request line is too long")
             return
         }
         if at >= c.pending.len() { return }
-        let decoded: Result<shunt.wire.Request, std.json.Bad> = try std.json.decode_bytes<shunt.wire.Request>(c.pending.view_range(0, at))
+        let decoded: Result<angio.wire.Request, std.json.Bad> = try std.json.decode_bytes<angio.wire.Request>(c.pending.view_range(0, at))
         c.pending.consume(at + 1)
         let .Ok(request) = move decoded else {
             refuse(mut c, "usage", "the request cannot be read")
             return
         }
-        if request.contract != shunt.CONTRACT {
+        if request.contract != angio.CONTRACT {
             refuse(mut c, "contract", "this contract number is not served")
             return
         }
-        if request.args.bytes > shunt.CLIP_MAX_BYTES {
+        if request.args.bytes > angio.CLIP_MAX_BYTES {
             refuse(mut c, "too-large", "the content is too large")
             return
         }
@@ -417,7 +417,7 @@ fn digest(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) needs { shunt.wire
     settle(mut c, request, move data, mut seen)
 }
 
-fn hear(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) -> bool needs { shunt.wire.Shelf, Browsers, std.sys.Net, std.sys.Clock } {
+fn hear(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) -> bool needs { angio.wire.Shelf, Browsers, std.sys.Net, std.sys.Clock } {
     let got = try std.sys.Net.recv_upto(c.fd, mut c.pending, CHUNK)
     match got {
         .Ok(n) => {
@@ -445,7 +445,7 @@ fn tell(mut c: Caller) -> bool needs { std.sys.Net, std.sys.Clock } {
     c.sent < c.out.len()
 }
 
-fn step(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) -> bool needs { shunt.wire.Shelf, Browsers, std.sys.Net, std.sys.Clock } {
+fn step(mut c: Caller, mut seen: Vec<u64>, mut parked: u64) -> bool needs { angio.wire.Shelf, Browsers, std.sys.Net, std.sys.Clock } {
     if c.waiting is .Some(_) {
         if !attend_waiting(mut c) { return false }
         if c.waiting is .Some(_) { return true }
@@ -535,7 +535,7 @@ fn admit(listener: std.os.Fd, mut callers: Vec<Caller>, mut lively_until: u64) n
     }
 }
 
-fn attend(listener: std.os.Fd, stop: () -> bool) needs { shunt.wire.Shelf, Browsers, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn attend(listener: std.os.Fd, stop: () -> bool) needs { angio.wire.Shelf, Browsers, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let callers = Vec.new_linear<Caller>()
     let seen: Vec<u64> = []
     let closing: u64 = 0
@@ -564,21 +564,21 @@ fn attend(listener: std.os.Fd, stop: () -> bool) needs { shunt.wire.Shelf, Brows
 }
 
 pub fn knock(folder: str) needs { std.sys.Unix, std.sys.Net } {
-    if (try std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}")) is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
+    if (try std.sys.Unix.connect("$folder/${angio.wire.SOCKET_NAME}")) is .Ok(fd) { std.sys.Net.close_quiet(move fd) }
 }
 
-pub fn serve(folder: str, stop: () -> bool) needs { shunt.wire.Shelf, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { shunt.Trouble } {
+pub fn serve(folder: str, stop: () -> bool) needs { angio.wire.Shelf, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { angio.Trouble } {
     provide { Browsers.None } {
         serve_browsers(folder) { stop() }?
     }
 }
 
-pub fn serve_browsers(folder: str, stop: () -> bool) needs { shunt.wire.Shelf, Browsers, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { shunt.Trouble } {
+pub fn serve_browsers(folder: str, stop: () -> bool) needs { angio.wire.Shelf, Browsers, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Clock, std.os.Libc } fails { angio.Trouble } {
     private_folder(folder)?
     let held = std.sys.Fs.try_lock_path("$folder/door.lock") catch { _ => fail broken("the door lock cannot be opened") }
     let .Some(lock) = move held else { fail refused("the door is already served") }
     defer std.sys.Fs.Lock.release(move lock)
-    let path = "$folder/${shunt.wire.SOCKET_NAME}"
+    let path = "$folder/${angio.wire.SOCKET_NAME}"
     clear_dead(path)?
     let listener = std.sys.Unix.listen_with_mode(path, BACKLOG, SOCKET_MODE) catch { _ => fail broken("the socket cannot be opened") }
     defer std.sys.Net.close_quiet(move listener)

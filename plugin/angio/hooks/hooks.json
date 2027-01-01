@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c \"command -v shunt >/dev/null 2>&1 && shunt hint start 2>/dev/null; exit 0\"",
+            "command": "sh -c \"command -v angio >/dev/null 2>&1 && angio hint start 2>/dev/null; exit 0\"",
             "timeout": 2
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c \"command -v shunt >/dev/null 2>&1 && shunt hint prompt 2>/dev/null; exit 0\"",
+            "command": "sh -c \"command -v angio >/dev/null 2>&1 && angio hint prompt 2>/dev/null; exit 0\"",
             "timeout": 2
           }
         ]

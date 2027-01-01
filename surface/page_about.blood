@@ -1,12 +1,12 @@
-namespace shunt.window
+namespace angio.window
 
 pub fn draw_about(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
     ctl_title(k, mut v, "About")
     ctl_icon(k, mut v, "mark", .Drop, 0.0, 64.0, 32.0, k.text)
-    ctl_text(k, mut v, "Shunt", .Strong, k.text, 44.0, 60.0, 300.0, .Left)
-    ctl_text(k, mut v, "Version ${shunt.VERSION}, contract ${shunt.CONTRACT}", .Meta, k.text_quiet, 44.0, 82.0, 400.0, .Left)
-    let y = ctl_row(k, mut v, 112.0, "Your history", "~/.shunt, encrypted", 672.0)
-    y = ctl_row(k, mut v, y, "Log", "~/.shunt/shunt.log. It never holds clip text, titles, or searches.", 672.0)
+    ctl_text(k, mut v, "Angio", .Strong, k.text, 44.0, 60.0, 300.0, .Left)
+    ctl_text(k, mut v, "Version ${angio.VERSION}, contract ${angio.CONTRACT}", .Meta, k.text_quiet, 44.0, 82.0, 400.0, .Left)
+    let y = ctl_row(k, mut v, 112.0, "Your history", "~/.angio, encrypted", 672.0)
+    y = ctl_row(k, mut v, y, "Log", "~/.angio/angio.log. It never holds clip text, titles, or searches.", 672.0)
     y = ctl_row(k, mut v, y, "What leaves this computer", "Only encrypted records, to your relay and your mirrors.", 672.0)
-    let _ = ctl_row(k, mut v, y, "Commands for agents", "shunt list, find, show, bundle, add, and copy. They never delete.", 672.0)
+    let _ = ctl_row(k, mut v, y, "Commands for agents", "angio list, find, show, bundle, add, and copy. They never delete.", 672.0)
 }

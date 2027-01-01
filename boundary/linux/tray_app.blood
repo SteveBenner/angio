@@ -1,7 +1,7 @@
-namespace shunt.tray_app
+namespace angio.tray_app
 
-const APP_NAME: str = "shunt"
-const TITLE: str = "Shunt"
+const APP_NAME: str = "angio"
+const TITLE: str = "Angio"
 const WAIT_NS: u64 = 2_000_000_000
 const SMALL: u32 = 22
 const LARGE: u32 = 44
@@ -109,7 +109,7 @@ pub fn icon(mood: Mood, side: u32) -> blib_linux_desk.tray.Icon {
 }
 
 fn menu(mood: Mood) -> Vec<blib_linux_desk.tray.Item> {
-    let out: Vec<blib_linux_desk.tray.Item> = [blib_linux_desk.tray.Item { id: OPEN_ID, label: "Open Shunt" }]
+    let out: Vec<blib_linux_desk.tray.Item> = [blib_linux_desk.tray.Item { id: OPEN_ID, label: "Open Angio" }]
     if mood.paused {
         out.push(blib_linux_desk.tray.Item { id: RESUME_ID, label: "Resume" })
     } else {
@@ -152,26 +152,26 @@ pub fn choice(id: i32) -> Option<Choice> {
     else { .None }
 }
 
-pub fn show(env: std.sys.EnvMap, mood: Mood) -> Tray needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
-    let shown = try blib_linux_desk.tray.show(shunt.linux.bus_address(env), face(mood), WAIT_NS)
+pub fn show(env: std.sys.EnvMap, mood: Mood) -> Tray needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
+    let shown = try blib_linux_desk.tray.show(angio.linux.bus_address(env), face(mood), WAIT_NS)
     match move shown {
         .Ok(inner) => Tray { inner: move inner, mood }
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
     }
 }
 
-pub fn Tray.set(mut t: Tray, mood: Mood) needs { std.sys.Net, std.sys.Poll } fails { shunt.Trouble } {
+pub fn Tray.set(mut t: Tray, mood: Mood) needs { std.sys.Net, std.sys.Poll } fails { angio.Trouble } {
     if t.mood == mood { return }
     let changed: Result<(), blib_linux_desk.Trouble> = try t.inner.change(face(mood))
-    if changed is .Err(e) { fail shunt.linux.from_desk(e) }
+    if changed is .Err(e) { fail angio.linux.from_desk(e) }
     t.mood = mood
 }
 
-pub fn Tray.turn(mut t: Tray) -> Vec<Choice> needs { std.sys.Net, std.sys.Poll, std.sys.Process } fails { shunt.Trouble } {
+pub fn Tray.turn(mut t: Tray) -> Vec<Choice> needs { std.sys.Net, std.sys.Poll, std.sys.Process } fails { angio.Trouble } {
     let heard: Result<Vec<i32>, blib_linux_desk.Trouble> = try t.inner.turn()
     let out: Vec<Choice> = []
     match heard {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(ids) => {
             for id in ids {
                 if choice(id) is .Some(chosen) { out.push(chosen) }

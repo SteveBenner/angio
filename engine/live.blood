@@ -1,11 +1,11 @@
-namespace shunt.host
+namespace angio.host
 
 const FULL_PERCENT: u64 = 90
 const LEAVE_MS: u64 = 1_500
 const KEYS_DOWN_NS: u64 = 30_000_000_000
 const TAP_NS: u64 = 400_000_000
 
-fn mood_of(p: Pulse) -> shunt.tray_app.Mood { shunt.tray_app.Mood { paused: p.paused, agents_see_all: p.agents_see_all, no_clipboard: p.deaf } }
+fn mood_of(p: Pulse) -> angio.tray_app.Mood { angio.tray_app.Mood { paused: p.paused, agents_see_all: p.agents_see_all, no_clipboard: p.deaf } }
 
 fn hide(mut f: Face) {
     f.shown = false
@@ -22,7 +22,7 @@ fn placed(mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost } {
     if seen is .Some(display) { f.place(display) }
 }
 
-fn show(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
+fn show(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
     if f.settings_shown && f.settings.first {
         f.keyboard_tries = 0
         return
@@ -38,11 +38,11 @@ fn show(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<W
     let _ = r.send(mut f, .Panel, .Panel { msg: .Opened }, { mut s, move msg, mut cmds => face_update(mut s, move msg, mut cmds) })
 }
 
-fn open_settings(core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, first: bool) needs { ui.WindowHost, std.sys.Clock } {
+fn open_settings(core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, first: bool) needs { ui.WindowHost, std.sys.Clock } {
     if f.settings_shown { return }
     placed(mut f, mut r)
     let room = f.settings.room
-    f.settings = shunt.window.SettingsState.new(f.dark)
+    f.settings = angio.window.SettingsState.new(f.dark)
     f.settings.room = room
     f.settings.reduced = f.reduced
     f.settings.zone_s = zone_s()
@@ -55,9 +55,9 @@ fn open_settings(core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win,
     core.window_opened()
 }
 
-fn close_settings(core: shunt.engine.Core, mut f: Face) {
+fn close_settings(core: angio.engine.Core, mut f: Face) {
     let room = f.settings.room
-    f.settings = shunt.window.SettingsState.new(f.dark)
+    f.settings = angio.window.SettingsState.new(f.dark)
     f.settings.room = room
     f.settings_shown = false
     core.window_closed()
@@ -67,7 +67,7 @@ fn raise_settings(mut f: Face) { f.settings_tries = KEYBOARD_TRIES }
 
 fn first_is_due(f: Face) -> bool { if f.pulse is .Some(p) { p.ready && p.first_start } else { false } }
 
-fn wanted_open(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
+fn wanted_open(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
     if !(f.pulse is .Some(p) && p.ready) {
         f.open_due = .Some("")
         return
@@ -85,16 +85,16 @@ fn wanted_open(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.R
     show(mail, core, mut f, mut r)
 }
 
-fn quiet(mail: Mail, move wish: shunt.desk.Wish) { let _ = mail.hand(.Quiet { wish: move wish }) }
+fn quiet(mail: Mail, move wish: angio.desk.Wish) { let _ = mail.hand(.Quiet { wish: move wish }) }
 
-fn tell(mail: Mail, kind: str, body: str) { let _ = mail.hand(.Notice { kind: kind.clone(), title: "Shunt", body: body.clone() }) }
+fn tell(mail: Mail, kind: str, body: str) { let _ = mail.hand(.Notice { kind: kind.clone(), title: "Angio", body: body.clone() }) }
 
 fn send_keys(mut f: Face, spoken: str) needs { Front } {
     f.keys_sent = spoken.clone()
     Front.keys(spoken)
 }
 
-fn heed_pulse(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, move now: Pulse) needs { ui.WindowHost, Front, std.sys.Clock } {
+fn heed_pulse(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, move now: Pulse) needs { ui.WindowHost, Front, std.sys.Clock } {
     let new_mood = true
     let grew_full = false
     let new_large = now.too_large.is_some()
@@ -106,8 +106,8 @@ fn heed_pulse(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Ru
     if new_mood { Front.mood(mood_of(now)) }
     if now.ready && now.nameless && !f.name_asked { f.name_asked = mail.hand(.Name) }
     if (!now.first_start || f.keys_asked) && f.keys_sent != now.shortcut { send_keys(mut f, now.shortcut) }
-    if grew_full { tell(mail, "almost_full", shunt.window.notice_almost_full(now.percent)) }
-    if new_large { if now.too_large is .Some(bytes) { tell(mail, "too_large", shunt.window.notice_too_large(bytes, now.limit)) } }
+    if grew_full { tell(mail, "almost_full", angio.window.notice_almost_full(now.percent)) }
+    if new_large { if now.too_large is .Some(bytes) { tell(mail, "too_large", angio.window.notice_too_large(bytes, now.limit)) } }
     f.pulse = .Some(move now)
     f.panel.errands.push(.Facts)
     if f.settings_shown { f.settings.errands.push(.Facts) }
@@ -121,7 +121,7 @@ fn heed_pulse(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Ru
     }
 }
 
-fn heed_word(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, word: shunt.engine.Word) needs { ui.WindowHost, std.sys.Clock } {
+fn heed_word(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, word: angio.engine.Word) needs { ui.WindowHost, std.sys.Clock } {
     match word {
         .OpenWindow { .. } => {
             wanted_open(mail, core, mut f, mut r)
@@ -130,11 +130,11 @@ fn heed_word(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Run
         .Quit => f.leaving = true
         .AskPaste => { let _ = mail.hand(.Consent) }
         .OpenGuide => { let _ = mail.hand(.Guide) }
-        .Received { from, clips, copied } => tell(mail, "received", shunt.window.notice_received(from, clips, copied, core.setup.platform))
+        .Received { from, clips, copied } => tell(mail, "received", angio.window.notice_received(from, clips, copied, core.setup.platform))
     }
 }
 
-fn heed_choice(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, choice: shunt.tray_app.Choice) needs { ui.WindowHost, std.sys.Clock } {
+fn heed_choice(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, choice: angio.tray_app.Choice) needs { ui.WindowHost, std.sys.Clock } {
     match choice {
         .Open => wanted_open(mail, core, mut f, mut r)
         .Pause { minutes } => quiet(mail, .Pause { minutes })
@@ -146,7 +146,7 @@ fn heed_choice(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.R
     }
 }
 
-fn heed_signal(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, signal: Signal) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
+fn heed_signal(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, signal: Signal) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
     match signal {
         .Nothing => {}
         .Pressed { held } => {
@@ -172,17 +172,17 @@ fn heed_signal(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.R
         }
         .Bound { keys } => {
             f.keys_custom = keys is .Custom
-            shunt.engine.note(core, "shortcut", "$keys ${f.keys_sent}")
+            angio.engine.note(core, "shortcut", "$keys ${f.keys_sent}")
             if keys is .Refused {
                 quiet(mail, .Shortcut { keys: "" })
-                tell(mail, "shortcut", "Shunt has no shortcut, because it was not allowed. Choose keys in Settings, or open Shunt from the top bar.")
+                tell(mail, "shortcut", "Angio has no shortcut, because it was not allowed. Choose keys in Settings, or open Angio from the top bar.")
             }
-            if keys is .Missing { tell(mail, "shortcut", "This desktop gave Shunt no shortcut. Add one in the system's keyboard settings with the command shunt.") }
+            if keys is .Missing { tell(mail, "shortcut", "This desktop gave Angio no shortcut. Add one in the system's keyboard settings with the command angio.") }
         }
     }
 }
 
-fn heed_letter(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, move letter: Letter) needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Clock } {
+fn heed_letter(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>, move letter: Letter) needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Clock } {
     match move letter {
         .Answer { win, answer } => {
             let msg: Msg = if win is .Panel { .Panel { msg: .Heard { answer: move answer } } } else { .Settings { msg: .Heard { answer: move answer } } }
@@ -195,8 +195,8 @@ fn heed_letter(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.R
 }
 
 fn work_windows(mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, std.sys.Clock } {
-    let to_panel: Option<shunt.window.PanelMsg> = .None
-    let _ = r.with_window(.Panel) { mut w => to_panel = shunt.window.panel_window_work(mut f.panel, mut w) }
+    let to_panel: Option<angio.window.PanelMsg> = .None
+    let _ = r.with_window(.Panel) { mut w => to_panel = angio.window.panel_window_work(mut f.panel, mut w) }
     if move to_panel is .Some(msg) { let _ = r.send(mut f, .Panel, .Panel { msg: move msg }, { mut s, move one, mut cmds => face_update(mut s, move one, mut cmds) }) }
     if f.settings_shown && f.settings.paste_wanted {
         f.settings.paste_wanted = false
@@ -217,7 +217,7 @@ fn mind_clicks(mut f: Face) needs { Front } {
         return
     }
     if !f.dressed || f.panel.hold.is_some() { return }
-    let ground = shunt.window.panel_ground(f.panel)
+    let ground = angio.window.panel_ground(f.panel)
     let dense = f.dense
     let next = ui.Rect.new(ground.x * dense, ground.y * dense, ground.w * dense, ground.h * dense)
     if f.ground is .Some(known) && known == next { return }
@@ -261,7 +261,7 @@ fn send_errands(mail: Mail, mut f: Face) {
     }
 }
 
-fn carry(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+fn carry(mail: Mail, core: angio.engine.Core, mut f: Face, mut r: ui.app.Runner<Win, Msg>) needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Net, std.sys.Clock } {
     f.clock()
     dress_up(mut f)
     if f.mail_due {
@@ -297,10 +297,10 @@ fn carry(mail: Mail, core: shunt.engine.Core, mut f: Face, mut r: ui.app.Runner<
     if f.leaving || core.is_closing() { r.request_quit() }
 }
 
-fn window_loop(mail: Mail, core: shunt.engine.Core) needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Net, std.sys.Clock } {
+fn window_loop(mail: Mail, core: angio.engine.Core) needs { ui.WindowHost, Front, std.sys.Fs, std.sys.Net, std.sys.Clock } {
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
-    r.set_fonts(shunt.window.fonts())
+    r.set_fonts(angio.window.fonts())
     r.set_quit_policy(ui.app.QuitPolicy.Explicit)
     let f = Face.new()
     f.clock()
@@ -321,15 +321,15 @@ fn still_there(mail: Mail) -> bool { mail.working.load(.Acquire) > 0 || mail.fro
 fn leave_lanes(mail: Mail) needs { std.sys.Clock, std.os.Libc } {
     let waited: u64 = 0
     while still_there(mail) && waited < LEAVE_MS {
-        shunt.engine.pause_ms(20)
+        angio.engine.pause_ms(20)
         waited += 20
     }
     if still_there(mail) { std.os.exit(0u8) }
 }
 
-fn work(mail: Mail, core: std.sync.Shared<shunt.engine.Core>) needs { ui.WindowHost, Front, shunt.engine.Sync, shunt.desk.Desk, shunt.Board, shunt.Hands, shunt.hands.Consent, shunt.notice.Notices, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
+fn work(mail: Mail, core: std.sync.Shared<angio.engine.Core>) needs { ui.WindowHost, Front, angio.engine.Sync, angio.desk.Desk, angio.Board, angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } {
     scope {
-        let engine = fork { shunt.engine.run(core.share()) }
+        let engine = fork { angio.engine.run(core.share()) }
         let pulse = fork { pulse_lane(mail, core) }
         let find = fork { job_lane(mail, core, mail.find) }
         let look = fork { job_lane(mail, core, mail.show) }
@@ -343,7 +343,7 @@ fn work(mail: Mail, core: std.sync.Shared<shunt.engine.Core>) needs { ui.WindowH
         let ear = fork { ear_lane(mail) }
         std.sync.Shared.with(core) { c => window_loop(mail, c) }
         mail.close()
-        shunt.engine.stop(core)
+        angio.engine.stop(core)
         Front.leave()
         std.tasks.Task.join_ok(move engine)
         leave_lanes(mail)
@@ -361,10 +361,10 @@ fn work(mail: Mail, core: std.sync.Shared<shunt.engine.Core>) needs { ui.WindowH
     }
 }
 
-pub fn live(move setup: shunt.engine.Setup) needs { ui.WindowHost, Front, shunt.engine.Sync, shunt.Board, shunt.Hands, shunt.hands.Consent, shunt.notice.Notices, shunt.ImageReader, shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { shunt.Trouble } {
+pub fn live(move setup: angio.engine.Setup) needs { ui.WindowHost, Front, angio.engine.Sync, angio.Board, angio.Hands, angio.hands.Consent, angio.notice.Notices, angio.ImageReader, angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { angio.Trouble } {
     let mail = Mail.open()?
-    let core = shunt.engine.open_core(move setup)
-    provide { shunt.desk.Desk.Live(core.share()) } { work(mail, core) }
-    shunt.engine.drop_core(move core)
+    let core = angio.engine.open_core(move setup)
+    provide { angio.desk.Desk.Live(core.share()) } { work(mail, core) }
+    angio.engine.drop_core(move core)
     mail.shut()
 }

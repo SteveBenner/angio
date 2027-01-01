@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const KIT_UI_REGULAR: u8 = 16u8
 priv const KIT_UI_MEDIUM: u8 = 17u8

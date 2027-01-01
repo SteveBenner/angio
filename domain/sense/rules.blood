@@ -1,4 +1,4 @@
-namespace shunt
+namespace angio
 
 pub const RULES_VERSION: u32 = 1
 

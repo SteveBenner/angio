@@ -1,15 +1,15 @@
-namespace shunt.window
+namespace angio.window
 
 pub const READER_DIALOG_WIDE: f32 = 480.0
 pub const READER_DIALOG_TALL: f32 = 268.0
 pub const READER_LOOK_MS: i64 = 2_000
 
-pub fn reader_due(facts: shunt.desk.Facts) -> bool {
+pub fn reader_due(facts: angio.desk.Facts) -> bool {
     !facts.can_read_images && facts.reader.step == .Missing && facts.settings.read_images && !facts.settings.reader_asked
 }
 
-priv fn reader_of(s: SettingsState) -> shunt.desk.Reader {
-    if s.facts is .Some(facts) { facts.reader.clone() } else { shunt.desk.Reader {} }
+priv fn reader_of(s: SettingsState) -> angio.desk.Reader {
+    if s.facts is .Some(facts) { facts.reader.clone() } else { angio.desk.Reader {} }
 }
 
 priv fn reader_main(s: SettingsState) -> SettingsAct {
@@ -83,15 +83,15 @@ pub fn reader_press(mut s: SettingsState, act: SettingsAct, mut cmds: ui.Cmds<Se
     }
 }
 
-priv fn reader_words(now: shunt.desk.Reader) -> str {
+priv fn reader_words(now: angio.desk.Reader) -> str {
     match now.step {
-        .Ready => "Tesseract is installed. Shunt now reads the pictures in your history too, and you find them by their words.",
+        .Ready => "Tesseract is installed. Angio now reads the pictures in your history too, and you find them by their words.",
         .Installing => "Installing Tesseract. Your system asks for your password first. You can hide this and go on working.",
         .Failed => now.why.clone(),
         .Missing => if now.can_install {
-            "Shunt can find screenshots and photos by the words in them. For that, this computer needs Tesseract, a free program of about 22 MB. The reading happens here, not on a server."
+            "Angio can find screenshots and photos by the words in them. For that, this computer needs Tesseract, a free program of about 22 MB. The reading happens here, not on a server."
         } else {
-            "Shunt can find screenshots and photos by the words in them. For that, this computer needs Tesseract, a free program. Install it, and Shunt notices by itself."
+            "Angio can find screenshots and photos by the words in them. For that, this computer needs Tesseract, a free program. Install it, and Angio notices by itself."
         },
     }
 }

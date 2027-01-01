@@ -1,6 +1,6 @@
 # Roadmap
 
-Shunt should carry any piece of context between devices, networks, services, and agents, and keep it private on the way. This is the order. Nothing here has a date.
+Angio should carry any piece of context between devices, networks, services, and agents, and keep it private on the way. This is the order. Nothing here has a date.
 
 ## Next
 
@@ -11,7 +11,7 @@ Shunt should carry any piece of context between devices, networks, services, and
 
 ## iPhone
 
-Send to Shunt from the share sheet, and share from Shunt to any app. iOS does not let an app read the clipboard in the background, so clips come in through the share sheet, a keyboard, a Shortcuts action, and the open app.
+Send to Angio from the share sheet, and share from Angio to any app. iOS does not let an app read the clipboard in the background, so clips come in through the share sheet, a keyboard, a Shortcuts action, and the open app.
 
 - The memory limits reported for extensions are 48 MB for a keyboard and 120 MB for a share extension. Apple does not publish them, so they have to be measured on a phone.
 - Notices need a push key that belongs to the published app. A relay that you host cannot send them by itself.

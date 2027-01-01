@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-app=io.github.SteveBenner.Shunt
+app=io.github.SteveBenner.Angio
 here="$(cd "$(dirname "$0")" && pwd)"
 home="${HOME:?}"
 data="${XDG_DATA_HOME:-}"
@@ -11,15 +11,15 @@ config="${XDG_CONFIG_HOME:-}"
 bin="$home/.local/bin"
 entry="$data/applications/$app.desktop"
 sides="16 24 32 48 64 128 256"
-host=io.github.stevebenner.shunt.json
+host=io.github.stevebenner.angio.json
 firefox_hosts="$HOME/.mozilla/native-messaging-hosts"
 chrome_hosts="$config/google-chrome/NativeMessagingHosts"
 chromium_hosts="$config/chromium/NativeMessagingHosts"
-extension="$data/shunt/browser"
+extension="$data/angio/browser"
 extension_files="manifest.json background.js content.js icons/16.png icons/32.png icons/48.png icons/128.png"
-guide="$HOME/.local/share/doc/shunt/relay.md"
+guide="$HOME/.local/share/doc/angio/relay.md"
 keys=org.gnome.settings-daemon.plugins.media-keys
-binding=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/shunt/
+binding=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/angio/
 
 put() {
   local from="$1" to="$2" mode="$3"
@@ -46,7 +46,7 @@ put_host() {
   local from="$here/../browser/$1/$host" to="$2/$host" line
   mkdir -p "$2"
   while IFS= read -r line || [ -n "$line" ]; do
-    printf '%s\n' "${line//@SHUNT_PROGRAM@/"$bin/shunt"}"
+    printf '%s\n' "${line//@ANGIO_PROGRAM@/"$bin/angio"}"
   done <"$from" >"$to.new"
   chmod 644 "$to.new"
   mv -f "$to.new" "$to"
@@ -75,7 +75,7 @@ install)
   case "$bin" in
   *['"`$\%']*) echo "this home folder's path cannot be written into a menu entry: $bin" >&2; exit 1 ;;
   esac
-  put "$program" "$bin/shunt" 755
+  put "$program" "$bin/angio" 755
   put "$here/../../relay/README.md" "$guide" 644
   for part in $extension_files; do put "$here/../../browser/$part" "$extension/$part" 644; done
   put_manifest
@@ -85,10 +85,10 @@ install)
   mkdir -p "$(dirname "$entry")"
   while IFS= read -r line; do
     case "$line" in
-    Exec=*) printf 'Exec="%s/shunt"\n' "$bin" ;;
+    Exec=*) printf 'Exec="%s/angio"\n' "$bin" ;;
     *) printf '%s\n' "$line" ;;
     esac
-  done <"$here/shunt.desktop" >"$entry.new"
+  done <"$here/angio.desktop" >"$entry.new"
   chmod 644 "$entry.new"
   mv -f "$entry.new" "$entry"
   if [ -d "$HOME/.mozilla" ] || [ -d "$HOME/snap/firefox/common/.mozilla" ]; then
@@ -96,25 +96,25 @@ install)
   fi
   if [ -d "$config/google-chrome" ]; then put_host chrome "$chrome_hosts"; fi
   if [ -d "$config/chromium" ]; then put_host chrome "$chromium_hosts"; fi
-  echo "installed $bin/shunt"
-  if "$bin/shunt" status >/dev/null 2>&1; then
-    echo "Shunt is still running the earlier program. Quit it from its icon and start it again."
+  echo "installed $bin/angio"
+  if "$bin/angio" status >/dev/null 2>&1; then
+    echo "Angio is still running the earlier program. Quit it from its icon and start it again."
   fi
   ;;
 uninstall)
-  if [ -x "$bin/shunt" ]; then "$bin/shunt" quit >/dev/null 2>&1 || true; fi
+  if [ -x "$bin/angio" ]; then "$bin/angio" quit >/dev/null 2>&1 || true; fi
   drop_shortcut
   rm -f "$guide"
   rmdir "$(dirname "$guide")" 2>/dev/null || true
   for part in $extension_files; do rm -f "$extension/$part"; done
-  rmdir "$extension/icons" "$extension" "$data/shunt" 2>/dev/null || true
-  rm -f "$bin/shunt" "$entry" "$config/autostart/shunt.desktop"
+  rmdir "$extension/icons" "$extension" "$data/angio" 2>/dev/null || true
+  rm -f "$bin/angio" "$entry" "$config/autostart/angio.desktop"
   for side in $sides; do
     rm -f "$data/icons/hicolor/${side}x$side/apps/$app.png"
   done
   rm -f "$firefox_hosts/$host" "$chrome_hosts/$host" "$chromium_hosts/$host"
   echo "removed the program, its guide, menu entry, icons, shortcut, login entry, browser manifests, and the extension's folder"
-  echo "your clips in ~/.shunt and their key in the keyring are kept"
+  echo "your clips in ~/.angio and their key in the keyring are kept"
   ;;
 *)
   echo "usage: install.sh install PROGRAM | uninstall" >&2

@@ -28,21 +28,21 @@ def main():
     given = ask.parse_args()
     version = (ROOT / 'VERSION').read_text().strip()
     said = subprocess.run([str(given.program.resolve()), 'version'], capture_output=True, text=True).stdout
-    if not said.startswith(f'shunt {version},'):
+    if not said.startswith(f'angio {version},'):
         sys.exit(f'the program says {said.strip()!r}, not {version}')
     at = int(subprocess.run(['git', '-C', str(ROOT), 'log', '-1', '--format=%ct'], capture_output=True, text=True, check=True).stdout)
     inside = [(name, ROOT / name) for name in FILES]
     for folder in FOLDERS:
         inside += [(str(path.relative_to(ROOT)), path) for path in sorted((ROOT / folder).rglob('*')) if path.is_file()]
-    held = [('shunt', given.program.read_bytes(), True), ('shunt-relay', given.relay.read_bytes(), True)]
+    held = [('angio', given.program.read_bytes(), True), ('angio-relay', given.relay.read_bytes(), True)]
     held += [(name, path.read_bytes(), path.stat().st_mode & 0o100) for name, path in sorted(inside)]
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode='w', format=tarfile.PAX_FORMAT) as box:
         for name, data, runs in held:
-            item, body = entry(f'shunt-{version}/{name}', data, runs, at)
+            item, body = entry(f'angio-{version}/{name}', data, runs, at)
             box.addfile(item, body)
     given.out.mkdir(parents=True, exist_ok=True)
-    name = f'shunt-{version}-linux-x86_64.tar.gz'
+    name = f'angio-{version}-linux-x86_64.tar.gz'
     packed = gzip.compress(raw.getvalue(), 9, mtime=at)
     (given.out / name).write_bytes(packed)
     (given.out / 'SHA256SUMS').write_text(f'{hashlib.sha256(packed).hexdigest()}  {name}\n')

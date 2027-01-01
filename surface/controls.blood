@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 pub fn ctl_rect(k: Kit, x: f32, y: f32, w: f32, h: f32) -> ui.Rect {
     ui.Rect.new(k.u(x), k.u(y), k.u(w), k.u(h))

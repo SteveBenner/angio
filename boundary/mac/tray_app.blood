@@ -1,4 +1,4 @@
-namespace shunt.mac.tray_app
+namespace angio.mac.tray_app
 
 const ICON_PIXELS: u32 = 44
 const ICON_POINTS: f64 = 18.0
@@ -17,70 +17,70 @@ const CHOICES_MAX: u64 = 32
 pub shareable extern service Bar {
     @target(os: "macos")
     @objc("systemStatusBar")
-    fn system(class: shunt.mac.Obj) -> shunt.mac.Obj
+    fn system(class: angio.mac.Obj) -> angio.mac.Obj
     @target(os: "macos")
     @objc("statusItemWithLength:")
-    fn new_item(bar: shunt.mac.Obj, length: f64) -> shunt.mac.Obj
+    fn new_item(bar: angio.mac.Obj, length: f64) -> angio.mac.Obj
     @target(os: "macos")
     @objc("removeStatusItem:")
-    fn remove_item(bar: shunt.mac.Obj, item: shunt.mac.Obj)
+    fn remove_item(bar: angio.mac.Obj, item: angio.mac.Obj)
     @target(os: "macos")
     @objc("button")
-    fn button(item: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    fn button(item: angio.mac.Obj) -> Option<angio.mac.Obj>
     @target(os: "macos")
     @objc("isVisible")
-    fn visible(item: shunt.mac.Obj) -> bool
+    fn visible(item: angio.mac.Obj) -> bool
     @target(os: "macos")
     @objc("setMenu:")
-    fn set_menu(item: shunt.mac.Obj, menu: shunt.mac.Obj)
+    fn set_menu(item: angio.mac.Obj, menu: angio.mac.Obj)
     @target(os: "macos")
     @objc("setImage:")
-    fn set_image(button: shunt.mac.Obj, image: shunt.mac.Obj)
+    fn set_image(button: angio.mac.Obj, image: angio.mac.Obj)
     @target(os: "macos")
     @objc("setToolTip:")
-    fn set_tool_tip(button: shunt.mac.Obj, text: shunt.mac.Obj)
+    fn set_tool_tip(button: angio.mac.Obj, text: angio.mac.Obj)
     @target(os: "macos")
     @objc("initWithData:")
-    fn image_from(image: shunt.mac.Obj, data: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    fn image_from(image: angio.mac.Obj, data: angio.mac.Obj) -> Option<angio.mac.Obj>
     @target(os: "macos")
     @objc("setTemplate:")
-    fn set_template(image: shunt.mac.Obj, on: bool)
+    fn set_template(image: angio.mac.Obj, on: bool)
     @target(os: "macos")
     @objc("setSize:")
-    fn set_size(image: shunt.mac.Obj, move size: shunt.mac.Size)
+    fn set_size(image: angio.mac.Obj, move size: angio.mac.Size)
     @target(os: "macos")
     @objc("initWithTitle:")
-    fn menu_titled(menu: shunt.mac.Obj, title: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    fn menu_titled(menu: angio.mac.Obj, title: angio.mac.Obj) -> Option<angio.mac.Obj>
     @target(os: "macos")
     @objc("setAutoenablesItems:")
-    fn set_autoenables(menu: shunt.mac.Obj, on: bool)
+    fn set_autoenables(menu: angio.mac.Obj, on: bool)
     @target(os: "macos")
     @objc("addItem:")
-    fn add_item(menu: shunt.mac.Obj, item: shunt.mac.Obj)
+    fn add_item(menu: angio.mac.Obj, item: angio.mac.Obj)
     @target(os: "macos")
     @objc("initWithTitle:action:keyEquivalent:")
-    fn item_titled(item: shunt.mac.Obj, title: shunt.mac.Obj, action: Option<shunt.mac.Obj>, key: shunt.mac.Obj) -> Option<shunt.mac.Obj>
+    fn item_titled(item: angio.mac.Obj, title: angio.mac.Obj, action: Option<angio.mac.Obj>, key: angio.mac.Obj) -> Option<angio.mac.Obj>
     @target(os: "macos")
     @objc("separatorItem")
-    fn separator(class: shunt.mac.Obj) -> shunt.mac.Obj
+    fn separator(class: angio.mac.Obj) -> angio.mac.Obj
     @target(os: "macos")
     @objc("setTarget:")
-    fn set_target(item: shunt.mac.Obj, target: shunt.mac.Obj)
+    fn set_target(item: angio.mac.Obj, target: angio.mac.Obj)
     @target(os: "macos")
     @objc("setTag:")
-    fn set_tag(item: shunt.mac.Obj, tag: i64)
+    fn set_tag(item: angio.mac.Obj, tag: i64)
     @target(os: "macos")
     @objc("tag")
-    fn tag(item: shunt.mac.Obj) -> i64
+    fn tag(item: angio.mac.Obj) -> i64
     @target(os: "macos")
     @objc("setSubmenu:")
-    fn set_submenu(item: shunt.mac.Obj, menu: shunt.mac.Obj)
+    fn set_submenu(item: angio.mac.Obj, menu: angio.mac.Obj)
 }
 
 pub linear struct Tray {
-    item: shunt.mac.Obj
-    inbox: shunt.mac.Obj
-    mood: shunt.tray_app.Mood
+    item: angio.mac.Obj
+    inbox: angio.mac.Obj
+    mood: angio.tray_app.Mood
     shown: bool
 }
 
@@ -97,43 +97,43 @@ fn rgba(icon: blib_linux_desk.tray.Icon) -> image.Image {
     image.Image { w: icon.side, h: icon.side, pixels }
 }
 
-fn picture(mood: shunt.tray_app.Mood) -> shunt.mac.Obj needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
-    let encoded: Result<Vec<u8>, image.Error> = try image.png_encode(rgba(shunt.tray_app.icon(mood, ICON_PIXELS)))
-    let .Ok(png) = move encoded else { fail shunt.Trouble.Broken { why: "the menu bar picture could not be made" } }
-    let made = Bar.image_from(shunt.mac.Sys.alloc(shunt.mac.Sys.image_class()), shunt.mac.data(png.view_of())?)
-    let .Some(fresh) = made else { fail shunt.Trouble.Broken { why: "the system did not take the menu bar picture" } }
-    let out = shunt.mac.Sys.autorelease(fresh)
+fn picture(mood: angio.tray_app.Mood) -> angio.mac.Obj needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
+    let encoded: Result<Vec<u8>, image.Error> = try image.png_encode(rgba(angio.tray_app.icon(mood, ICON_PIXELS)))
+    let .Ok(png) = move encoded else { fail angio.Trouble.Broken { why: "the menu bar picture could not be made" } }
+    let made = Bar.image_from(angio.mac.Sys.alloc(angio.mac.Sys.image_class()), angio.mac.data(png.view_of())?)
+    let .Some(fresh) = made else { fail angio.Trouble.Broken { why: "the system did not take the menu bar picture" } }
+    let out = angio.mac.Sys.autorelease(fresh)
     Bar.set_template(out, true)
-    let size = shunt.mac.Size { width: ICON_POINTS, height: ICON_POINTS }
+    let size = angio.mac.Size { width: ICON_POINTS, height: ICON_POINTS }
     Bar.set_size(out, move size)
     out
 }
 
-fn empty_menu() -> shunt.mac.Obj needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
-    let made = Bar.menu_titled(shunt.mac.Sys.alloc(shunt.mac.Sys.menu_class()), shunt.mac.string("")?)
-    let .Some(fresh) = made else { fail shunt.Trouble.Broken { why: "the system gave no menu" } }
-    let menu = shunt.mac.Sys.autorelease(fresh)
+fn empty_menu() -> angio.mac.Obj needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
+    let made = Bar.menu_titled(angio.mac.Sys.alloc(angio.mac.Sys.menu_class()), angio.mac.string("")?)
+    let .Some(fresh) = made else { fail angio.Trouble.Broken { why: "the system gave no menu" } }
+    let menu = angio.mac.Sys.autorelease(fresh)
     Bar.set_autoenables(menu, false)
     menu
 }
 
-fn row(menu: shunt.mac.Obj, label: str, action: Option<shunt.mac.Obj>) -> shunt.mac.Obj needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
-    let made = Bar.item_titled(shunt.mac.Sys.alloc(shunt.mac.Sys.menu_item_class()), shunt.mac.string(label)?, action, shunt.mac.string("")?)
-    let .Some(fresh) = made else { fail shunt.Trouble.Broken { why: "the system gave no menu entry" } }
-    let item = shunt.mac.Sys.autorelease(fresh)
+fn row(menu: angio.mac.Obj, label: str, action: Option<angio.mac.Obj>) -> angio.mac.Obj needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
+    let made = Bar.item_titled(angio.mac.Sys.alloc(angio.mac.Sys.menu_item_class()), angio.mac.string(label)?, action, angio.mac.string("")?)
+    let .Some(fresh) = made else { fail angio.Trouble.Broken { why: "the system gave no menu entry" } }
+    let item = angio.mac.Sys.autorelease(fresh)
     Bar.add_item(menu, item)
     item
 }
 
-fn choosable(menu: shunt.mac.Obj, label: str, id: i64, inbox: shunt.mac.Obj) needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
-    let item = row(menu, label, .Some(shunt.mac.Sys.selector(std.ffi.cstr_static("addObject:"))))?
+fn choosable(menu: angio.mac.Obj, label: str, id: i64, inbox: angio.mac.Obj) needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
+    let item = row(menu, label, .Some(angio.mac.Sys.selector(std.ffi.cstr_static("addObject:"))))?
     Bar.set_target(item, inbox)
     Bar.set_tag(item, id)
 }
 
-fn menu_for(mood: shunt.tray_app.Mood, inbox: shunt.mac.Obj) -> shunt.mac.Obj needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
+fn menu_for(mood: angio.tray_app.Mood, inbox: angio.mac.Obj) -> angio.mac.Obj needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
     let menu = empty_menu()?
-    choosable(menu, "Open Shunt", OPEN_ID, inbox)?
+    choosable(menu, "Open Angio", OPEN_ID, inbox)?
     if mood.paused {
         choosable(menu, "Resume", RESUME_ID, inbox)?
     } else {
@@ -146,62 +146,62 @@ fn menu_for(mood: shunt.tray_app.Mood, inbox: shunt.mac.Obj) -> shunt.mac.Obj ne
         Bar.set_submenu(parent, under)
     }
     choosable(menu, "Settings", SETTINGS_ID, inbox)?
-    Bar.add_item(menu, Bar.separator(shunt.mac.Sys.menu_item_class()))
+    Bar.add_item(menu, Bar.separator(angio.mac.Sys.menu_item_class()))
     choosable(menu, "Quit", QUIT_ID, inbox)?
     menu
 }
 
-fn apply(item: shunt.mac.Obj, inbox: shunt.mac.Obj, mood: shunt.tray_app.Mood) needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
-    let pool = shunt.mac.Sys.pool_push()
-    defer shunt.mac.Sys.pool_pop(pool)
-    let .Some(button) = Bar.button(item) else { fail shunt.Trouble.Unsupported { what: "a menu bar entry" } }
+fn apply(item: angio.mac.Obj, inbox: angio.mac.Obj, mood: angio.tray_app.Mood) needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let .Some(button) = Bar.button(item) else { fail angio.Trouble.Unsupported { what: "a menu bar entry" } }
     Bar.set_image(button, picture(mood)?)
-    Bar.set_tool_tip(button, shunt.mac.string(shunt.tray_app.words(mood))?)
+    Bar.set_tool_tip(button, angio.mac.string(angio.tray_app.words(mood))?)
     Bar.set_menu(item, menu_for(mood, inbox)?)
 }
 
-pub fn show(_env: std.sys.EnvMap, mood: shunt.tray_app.Mood) -> Tray needs { shunt.mac.Sys, Bar, shunt.mac.notice.Center } fails { shunt.Trouble } {
-    shunt.mac.require_main("the menu bar entry")?
-    let pool = shunt.mac.Sys.pool_push()
-    defer shunt.mac.Sys.pool_pop(pool)
-    let app = shunt.mac.application()
-    let _ = shunt.mac.Sys.set_activation_policy(app, ACCESSORY)
-    if !shunt.mac.Sys.is_running(app) { shunt.mac.Sys.finish_launching(app) }
-    let bar = Bar.system(shunt.mac.Sys.status_bar_class())
-    let item = shunt.mac.Sys.retain(Bar.new_item(bar, VARIABLE_LENGTH))
-    let inbox = shunt.mac.Sys.retain(shunt.mac.Sys.array_new(shunt.mac.Sys.array_class()))
-    let applied: Result<(), shunt.Trouble> = try apply(item, inbox, mood)
+pub fn show(_env: std.sys.EnvMap, mood: angio.tray_app.Mood) -> Tray needs { angio.mac.Sys, Bar, angio.mac.notice.Center } fails { angio.Trouble } {
+    angio.mac.require_main("the menu bar entry")?
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let app = angio.mac.application()
+    let _ = angio.mac.Sys.set_activation_policy(app, ACCESSORY)
+    if !angio.mac.Sys.is_running(app) { angio.mac.Sys.finish_launching(app) }
+    let bar = Bar.system(angio.mac.Sys.status_bar_class())
+    let item = angio.mac.Sys.retain(Bar.new_item(bar, VARIABLE_LENGTH))
+    let inbox = angio.mac.Sys.retain(angio.mac.Sys.array_new(angio.mac.Sys.array_class()))
+    let applied: Result<(), angio.Trouble> = try apply(item, inbox, mood)
     if applied is .Err(e) {
         Bar.remove_item(bar, item)
-        shunt.mac.Sys.release(item)
-        shunt.mac.Sys.release(inbox)
+        angio.mac.Sys.release(item)
+        angio.mac.Sys.release(inbox)
         fail e.clone()
     }
-    shunt.mac.notice.allow()
+    angio.mac.notice.allow()
     Tray { item, inbox, mood, shown: Bar.visible(item) }
 }
 
-pub fn Tray.set(mut t: Tray, mood: shunt.tray_app.Mood) needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
+pub fn Tray.set(mut t: Tray, mood: angio.tray_app.Mood) needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
     if t.mood == mood { return }
-    shunt.mac.require_main("the menu bar entry")?
+    angio.mac.require_main("the menu bar entry")?
     apply(t.item, t.inbox, mood)?
     t.mood = mood
 }
 
-pub fn Tray.turn(mut t: Tray) -> Vec<shunt.tray_app.Choice> needs { shunt.mac.Sys, Bar } fails { shunt.Trouble } {
-    shunt.mac.require_main("the menu bar entry")?
-    shunt.mac.pump()
-    let pool = shunt.mac.Sys.pool_push()
-    defer shunt.mac.Sys.pool_pop(pool)
+pub fn Tray.turn(mut t: Tray) -> Vec<angio.tray_app.Choice> needs { angio.mac.Sys, Bar } fails { angio.Trouble } {
+    angio.mac.require_main("the menu bar entry")?
+    angio.mac.pump()
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
     t.shown = Bar.visible(t.item)
-    let out: Vec<shunt.tray_app.Choice> = []
-    let n = std.num.min(shunt.mac.Sys.count(t.inbox), CHOICES_MAX)
+    let out: Vec<angio.tray_app.Choice> = []
+    let n = std.num.min(angio.mac.Sys.count(t.inbox), CHOICES_MAX)
     for i in 0..n {
-        let id = Bar.tag(shunt.mac.Sys.at(t.inbox, i))
+        let id = Bar.tag(angio.mac.Sys.at(t.inbox, i))
         if id < OPEN_ID || id > QUIT_ID { continue }
-        if shunt.tray_app.choice(id.to_i32()) is .Some(chosen) { out.push(chosen) }
+        if angio.tray_app.choice(id.to_i32()) is .Some(chosen) { out.push(chosen) }
     }
-    shunt.mac.Sys.clear(t.inbox)
+    angio.mac.Sys.clear(t.inbox)
     out
 }
 
@@ -209,11 +209,11 @@ pub fn Tray.hosted(t: Tray) -> bool { t.shown }
 
 pub fn Tray.wake_fd(_t: Tray) -> i32 { -1 }
 
-pub fn Tray.end(move t: Tray) needs { shunt.mac.Sys, Bar } {
+pub fn Tray.end(move t: Tray) needs { angio.mac.Sys, Bar } {
     let Tray { item, inbox, .. } = move t
-    let pool = shunt.mac.Sys.pool_push()
-    Bar.remove_item(Bar.system(shunt.mac.Sys.status_bar_class()), item)
-    shunt.mac.Sys.release(item)
-    shunt.mac.Sys.release(inbox)
-    shunt.mac.Sys.pool_pop(pool)
+    let pool = angio.mac.Sys.pool_push()
+    Bar.remove_item(Bar.system(angio.mac.Sys.status_bar_class()), item)
+    angio.mac.Sys.release(item)
+    angio.mac.Sys.release(inbox)
+    angio.mac.Sys.pool_pop(pool)
 }

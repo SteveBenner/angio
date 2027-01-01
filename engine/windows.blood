@@ -1,4 +1,4 @@
-namespace shunt.host
+namespace angio.host
 
 const KEYBOARD_MS: i64 = 40
 pub const KEYBOARD_TRIES: u64 = 40
@@ -6,8 +6,8 @@ const AGE_SECONDS: i64 = 30
 const SCREEN_REST: f32 = 1.0
 
 pub enum Msg {
-    Panel { msg: shunt.window.PanelMsg }
-    Settings { msg: shunt.window.SettingsMsg }
+    Panel { msg: angio.window.PanelMsg }
+    Settings { msg: angio.window.SettingsMsg }
     PanelChanged { info: ui.WindowInfo }
     SettingsChanged { info: ui.WindowInfo }
     MailCame
@@ -16,8 +16,8 @@ pub enum Msg {
 }
 
 pub struct Face {
-    pub panel: shunt.window.State
-    pub settings: shunt.window.SettingsState
+    pub panel: angio.window.State
+    pub settings: angio.window.SettingsState
     pub shown: bool = false
     pub settings_shown: bool = false
     pub spot: ui.app.Point
@@ -50,12 +50,12 @@ pub struct Face {
 }
 
 pub fn Face.new() -> Face {
-    Face { panel: shunt.window.State.new(true), settings: shunt.window.SettingsState.new(true), spot: ui.app.Point.new(0.0, 0.0) }
+    Face { panel: angio.window.State.new(true), settings: angio.window.SettingsState.new(true), spot: ui.app.Point.new(0.0, 0.0) }
 }
 
 pub fn Face.clock(mut f: Face) needs { ui.WindowHost, std.sys.Clock } {
     let now = ui.WindowHost.now_ns()
-    let wall = shunt.engine.now_ms()
+    let wall = angio.engine.now_ms()
     f.panel.clock(now, wall)
     f.settings.clock(now, wall)
 }
@@ -80,15 +80,15 @@ fn look(f: Face, kind: ui.app.WindowKind, dark: bool) -> ui.app.WindowSpec {
 }
 
 fn panel_kind(f: Face) -> ui.app.WindowKind {
-    let size = shunt.window.panel_size(f.panel)
+    let size = angio.window.panel_size(f.panel)
     if f.nudged { size.h -= 1.0 }
     ui.app.WindowKind.FloatingPanel { size, origin: .Some(f.spot), focus: ui.PanelFocus.Activating, visible: f.shown }
 }
 
-pub fn settings_size(s: shunt.window.SettingsState) -> ui.Size {
+pub fn settings_size(s: angio.window.SettingsState) -> ui.Size {
     let scale = s.scale()
-    if s.first { return ui.Size { w: shunt.window.FIRST_WIDE * scale, h: shunt.window.FIRST_TALL * scale } }
-    ui.Size { w: shunt.window.SETTINGS_WIDE * scale, h: shunt.window.SETTINGS_TALL * scale }
+    if s.first { return ui.Size { w: angio.window.FIRST_WIDE * scale, h: angio.window.FIRST_TALL * scale } }
+    ui.Size { w: angio.window.SETTINGS_WIDE * scale, h: angio.window.SETTINGS_TALL * scale }
 }
 
 fn settings_kind(f: Face) -> ui.app.WindowKind {
@@ -114,33 +114,33 @@ pub fn face_declare(f: Face, mut sh: ui.app.Shell<Win, Msg>) {
         if f.keyboard_at > 0 { sh.at("release", f.keyboard_at, .Tick) }
         if f.panel.note_until > 0 { sh.at("note", f.panel.note_until, .Tick) }
         if f.panel.close_at > 0 { sh.at("close", f.panel.close_at, .Tick) }
-        let thumb = f.panel.scrolled_at + shunt.window.THUMB_NS
+        let thumb = f.panel.scrolled_at + angio.window.THUMB_NS
         if f.panel.scrolled_at > 0 && f.panel.now_ns < thumb { sh.at("thumb", thumb, .Tick) }
     }
 }
 
-fn wrap_panel(move msg: shunt.window.PanelMsg) -> Msg { .Panel { msg: move msg } }
+fn wrap_panel(move msg: angio.window.PanelMsg) -> Msg { .Panel { msg: move msg } }
 
-fn wrap_settings(move msg: shunt.window.SettingsMsg) -> Msg { .Settings { msg: move msg } }
+fn wrap_settings(move msg: angio.window.SettingsMsg) -> Msg { .Settings { msg: move msg } }
 
 pub fn face_draw(win: Win, f: Face, mut v: ui.View<Msg>) {
     match win {
-        .Panel => v.scope(shunt.window.HOST_KEY, wrap_panel, |mut inner| { shunt.window.draw_panel(f.panel, mut inner) })
-        .Settings => v.scope(shunt.window.HOST_KEY, wrap_settings, |mut inner| {
-            if f.settings.first { shunt.window.draw_first_start(f.settings, mut inner) } else { shunt.window.draw_settings(f.settings, mut inner) }
+        .Panel => v.scope(angio.window.HOST_KEY, wrap_panel, |mut inner| { angio.window.draw_panel(f.panel, mut inner) })
+        .Settings => v.scope(angio.window.HOST_KEY, wrap_settings, |mut inner| {
+            if f.settings.first { angio.window.draw_first_start(f.settings, mut inner) } else { angio.window.draw_settings(f.settings, mut inner) }
         })
     }
 }
 
-fn to_panel(mut f: Face, move msg: shunt.window.PanelMsg, mut cmds: ui.Cmds<Msg>) {
-    let inner = ui.Cmds.new<shunt.window.PanelMsg>()
-    shunt.window.panel_update(mut f.panel, move msg, mut inner)
+fn to_panel(mut f: Face, move msg: angio.window.PanelMsg, mut cmds: ui.Cmds<Msg>) {
+    let inner = ui.Cmds.new<angio.window.PanelMsg>()
+    angio.window.panel_update(mut f.panel, move msg, mut inner)
     inner.drain(|move effect| { cmds.push(effect.map(wrap_panel)) })
 }
 
-fn to_settings(mut f: Face, move msg: shunt.window.SettingsMsg, mut cmds: ui.Cmds<Msg>) {
-    let inner = ui.Cmds.new<shunt.window.SettingsMsg>()
-    shunt.window.settings_update(mut f.settings, move msg, mut inner)
+fn to_settings(mut f: Face, move msg: angio.window.SettingsMsg, mut cmds: ui.Cmds<Msg>) {
+    let inner = ui.Cmds.new<angio.window.SettingsMsg>()
+    angio.window.settings_update(mut f.settings, move msg, mut inner)
     inner.drain(|move effect| { cmds.push(effect.map(wrap_settings)) })
 }
 
@@ -154,7 +154,7 @@ pub fn face_update(mut f: Face, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { u
             let lost = f.had_focus && !info.focused
             if info.focused {
                 f.keyboard_tries = 0
-                if !f.had_focus { cmds.focus(shunt.window.panel_field_id()) }
+                if !f.had_focus { cmds.focus(angio.window.panel_field_id()) }
             }
             f.had_focus = info.focused
             if lost && f.shown { to_panel(mut f, .Away, mut cmds) }
@@ -174,8 +174,8 @@ pub fn face_update(mut f: Face, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { u
 pub fn Face.place(mut f: Face, display: ui.DisplayMetrics) {
     let seat = std.simd.f32x4.to_array(display.visible)
     if seat[2] <= 0.0 || seat[3] <= 0.0 { return }
-    f.panel.room = std.f32.min(seat[2] / shunt.window.WINDOW_WIDE, seat[3] / shunt.window.WINDOW_TALL)
-    f.settings.room = std.f32.min(seat[2] / shunt.window.SETTINGS_WIDE, seat[3] / shunt.window.SETTINGS_TALL)
+    f.panel.room = std.f32.min(seat[2] / angio.window.WINDOW_WIDE, seat[3] / angio.window.WINDOW_TALL)
+    f.settings.room = std.f32.min(seat[2] / angio.window.SETTINGS_WIDE, seat[3] / angio.window.SETTINGS_TALL)
     f.panel.area = ui.Size { w: std.f32.floor(seat[2]), h: std.f32.floor(seat[3]) - SCREEN_REST }
     f.spot = ui.app.Point.new(seat[0], if display.flags & ui.DISPLAY_TOP_LEFT_ORIGIN != 0 { seat[1] } else { seat[1] + SCREEN_REST })
 }

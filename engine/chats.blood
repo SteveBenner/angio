@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const CHAT_AWAY_NS: u64 = 40_000_000_000
 const CHAT_WAIT_NS: u64 = 3_000_000_000
@@ -14,7 +14,7 @@ const PRESS_IN_CHAT: str = "Press Ctrl+V in the chat"
 
 pub struct Browser {
     pub name: str
-    pub chats: Vec<shunt.wire.ChatLine>
+    pub chats: Vec<angio.wire.ChatLine>
     pub seen_ns: u64
     pub turned_ns: u64
 }
@@ -52,22 +52,22 @@ fn chat_title(title: str) -> str {
         if c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF {
             continue
         }
-        shunt.wire.push_char(mut out, c)
+        angio.wire.push_char(mut out, c)
         taken += 1
     }
     out
 }
 
-fn taken_chats(chats: Vec<shunt.wire.ChatLine>) -> Vec<shunt.wire.ChatLine> {
-    let out: Vec<shunt.wire.ChatLine> = []
+fn taken_chats(chats: Vec<angio.wire.ChatLine>) -> Vec<angio.wire.ChatLine> {
+    let out: Vec<angio.wire.ChatLine> = []
     for chat in chats {
         if out.len() >= CHATS_PER_BROWSER { break }
-        out.push(shunt.wire.ChatLine { id: chat.id.clone(), site: chat.site.clone(), title: chat_title(chat.title), used: chat.used })
+        out.push(angio.wire.ChatLine { id: chat.id.clone(), site: chat.site.clone(), title: chat_title(chat.title), used: chat.used })
     }
     out
 }
 
-fn same_chats(a: Vec<shunt.wire.ChatLine>, b: Vec<shunt.wire.ChatLine>) -> bool {
+fn same_chats(a: Vec<angio.wire.ChatLine>, b: Vec<angio.wire.ChatLine>) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() {
         if a[i].id != b[i].id || a[i].site != b[i].site || a[i].title != b[i].title { return false }
@@ -75,7 +75,7 @@ fn same_chats(a: Vec<shunt.wire.ChatLine>, b: Vec<shunt.wire.ChatLine>) -> bool 
     true
 }
 
-fn Visitors.heard(mut v: Visitors, from: str, chats: Vec<shunt.wire.ChatLine>, now: u64) -> bool {
+fn Visitors.heard(mut v: Visitors, from: str, chats: Vec<angio.wire.ChatLine>, now: u64) -> bool {
     let next = taken_chats(chats)
     for i in 0..v.browsers.len() {
         if v.browsers[i].name != from { continue }
@@ -137,8 +137,8 @@ fn Visitors.forget_old(mut v: Visitors, now: u64) -> bool {
     before != v.browsers.len()
 }
 
-fn Visitors.shown(v: Visitors, now: u64) -> Vec<shunt.desk.Chat> {
-    let out: Vec<shunt.desk.Chat> = []
+fn Visitors.shown(v: Visitors, now: u64) -> Vec<angio.desk.Chat> {
+    let out: Vec<angio.desk.Chat> = []
     let used: Vec<u64> = []
     while out.len() < CHATS_SHOWN {
         let best: Option<u64> = .None
@@ -155,7 +155,7 @@ fn Visitors.shown(v: Visitors, now: u64) -> Vec<shunt.desk.Chat> {
             if out.len() >= CHATS_SHOWN { break }
             let site = if chat.site == "chatgpt" { "ChatGPT" } else { "Claude" }
             let name = if chat.title.is_empty() { "$site" } else { "$site: ${chat.title}" }
-            out.push(shunt.desk.Chat { id: "${v.browsers[at].name}/${chat.id}", name })
+            out.push(angio.desk.Chat { id: "${v.browsers[at].name}/${chat.id}", name })
         }
     }
     out
@@ -188,7 +188,7 @@ fn Visitors.answer_of(v: Visitors, job: str) -> (str, u64) {
     ("", 0u64)
 }
 
-fn may_read(shop: Shop, id: str) needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn may_read(shop: Shop, id: str) needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let _slot = shop.stores[0].slot_for(id, .Agent)?
     let clip = shop.stores[0].clip(id, .User)?
@@ -198,9 +198,9 @@ fn may_read(shop: Shop, id: str) needs { shunt.store.Cypher, std.sys.Fs } fails 
     }
 }
 
-fn joined_text(shop: Shop, ids: Vec<str>, reader: shunt.Reader) -> str needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn joined_text(shop: Shop, ids: Vec<str>, reader: angio.Reader) -> str needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
-    let pieces: Vec<shunt.wire.Piece> = []
+    let pieces: Vec<angio.wire.Piece> = []
     for id in ids {
         let clip = shop.stores[0].clip(id, reader)?
         if clip.kind == .Bundle {
@@ -214,10 +214,10 @@ fn joined_text(shop: Shop, ids: Vec<str>, reader: shunt.Reader) -> str needs { s
     if pieces.is_empty() { fail .Missing { what: "clip" } }
     let row = pieces[0].row.clone()
     row.title = "${pieces.len()} clips"
-    shunt.markdown_bundle.render(shunt.wire.Bundle { row, pieces, left_out: 0 })
+    angio.markdown_bundle.render(angio.wire.Bundle { row, pieces, left_out: 0 })
 }
 
-fn insert_held(shop: Shop, ids: Vec<str>) -> str needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn insert_held(shop: Shop, ids: Vec<str>) -> str needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     if ids.is_empty() { fail .Missing { what: "clip" } }
     for id in ids { may_read(shop, id)? }
     let text = ""
@@ -226,7 +226,7 @@ fn insert_held(shop: Shop, ids: Vec<str>) -> str needs { shunt.store.Cypher, std
         if clip.kind == .Bundle {
             let inner = bundle_held(shop, ids[0], .Agent)?
             if inner.left_out > 0 { fail .Hidden }
-            text = shunt.markdown_bundle.render(inner)
+            text = angio.markdown_bundle.render(inner)
         } else if clip.kind != .Image {
             let slot = shop.stores[0].slot_for(ids[0], .Agent)?
             text = std.text.from_utf8_lossy(shop.stores[0].plain_text(slot)?.view_of())
@@ -239,23 +239,23 @@ fn insert_held(shop: Shop, ids: Vec<str>) -> str needs { shunt.store.Cypher, std
     text
 }
 
-fn insert_text_of(c: Core, ids: Vec<str>) -> Option<str> needs { shunt.store.Cypher, std.sys.Fs } {
-    let read: Result<str, shunt.Trouble> = c.shop.with { shop => try insert_held(shop, ids) }
+fn insert_text_of(c: Core, ids: Vec<str>) -> Option<str> needs { angio.store.Cypher, std.sys.Fs } {
+    let read: Result<str, angio.Trouble> = c.shop.with { shop => try insert_held(shop, ids) }
     match read {
         .Ok(text) => .Some(text.clone())
         .Err(_) => .None
     }
 }
 
-fn chat_payloads(shop: Shop, ids: Vec<str>) -> Vec<shunt.Payload> needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn chat_payloads(shop: Shop, ids: Vec<str>) -> Vec<angio.Payload> needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     if ids.is_empty() { fail .Missing { what: "clip" } }
     if ids.len() == 1 { return payloads_held(shop, ids[0], .User, false)? }
     let text = joined_text(shop, ids, .User)?
-    let out: Vec<shunt.Payload> = [shunt.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) }]
+    let out: Vec<angio.Payload> = [angio.Payload { mime: "text/plain;charset=utf-8", data: std.bytes.of_str(text) }]
     out
 }
 
-pub fn Core.visited(c: Core, args: shunt.wire.Args) -> Option<shunt.wire.JobLine> needs { shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+pub fn Core.visited(c: Core, args: angio.wire.Args) -> Option<angio.wire.JobLine> needs { angio.store.Cypher, std.sys.Fs, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let (changed, offered): (bool, Option<Offer>) = c.state.with { mut s =>
         let changed = s.visitors.heard(args.from, args.chats, now)
@@ -272,7 +272,7 @@ pub fn Core.visited(c: Core, args: shunt.wire.Args) -> Option<shunt.wire.JobLine
         }
         text = found.clone()
     }
-    .Some(shunt.wire.JobLine { line: "job", job: offer.job.clone(), chat: offer.tab.clone(), act: offer.act.clone(), text })
+    .Some(angio.wire.JobLine { line: "job", job: offer.job.clone(), chat: offer.tab.clone(), act: offer.act.clone(), text })
 }
 
 fn forget_browsers(c: Core) needs { std.sys.Clock } {
@@ -302,12 +302,12 @@ fn close_order(c: Core, job: str) {
     c.state.with { mut s => s.visitors.drop_order(job) }
 }
 
-fn chat_done(c: Core, ids: Vec<str>, chat: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn chat_done(c: Core, ids: Vec<str>, chat: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     for id in ids { count_use(c, id)? }
     set_target(c, "chat:$chat")
 }
 
-fn inserted_into(c: Core, ids: Vec<str>, chat: str, due: u64) -> bool needs { shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+fn inserted_into(c: Core, ids: Vec<str>, chat: str, due: u64) -> bool needs { angio.store.Cypher, std.sys.Fs, std.sys.Clock } {
     if insert_text_of(c, ids) is .None { return false }
     let .Some(job) = place_order(c, chat, "insert", ids, due) else { return false }
     let answer = awaited(c, job, due)
@@ -321,7 +321,7 @@ fn keys_allowed(c: Core, job: str) -> bool needs { std.sys.Clock } {
     answer.0 == "focused" && std.u64.saturating_sub(now, answer.1) < CHAT_WAIT_NS
 }
 
-fn send_to_chat(c: Core, ids: Vec<str>, chat: str) needs { shunt.Board, shunt.Hands, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn send_to_chat(c: Core, ids: Vec<str>, chat: str) needs { angio.Board, angio.Hands, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let payloads = c.shop.with { shop => chat_payloads(shop, ids)? }
     let due = std.u64.saturating_add(std.sys.Clock.now(), CHAT_WAIT_NS)
     let job = ""
@@ -341,9 +341,9 @@ fn send_to_chat(c: Core, ids: Vec<str>, chat: str) needs { shunt.Board, shunt.Ha
     put_board(c, move payloads)?
     let pressed = false
     if front {
-        let seen: Result<(), shunt.Trouble> = try wait_for_board(digest)
+        let seen: Result<(), angio.Trouble> = try wait_for_board(digest)
         if seen is .Ok(_) && keys_allowed(c, job) {
-            let keys = try shunt.Hands.paste(false)
+            let keys = try angio.Hands.paste(false)
             pressed = keys is .Ok(_)
         }
         close_order(c, job)

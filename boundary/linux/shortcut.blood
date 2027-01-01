@@ -1,9 +1,9 @@
-namespace shunt.shortcut
+namespace angio.shortcut
 
 pub const DEFAULT_KEYS: str = "Super+Shift+V"
-pub const BINDING_PATH: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/shunt/"
+pub const BINDING_PATH: str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/angio/"
 const ID: str = "open"
-const TITLE: str = "Open Shunt"
+const TITLE: str = "Open Angio"
 const IFACE: str = "org.freedesktop.portal.GlobalShortcuts"
 const LIST_SCHEMA: str = "org.gnome.settings-daemon.plugins.media-keys"
 const LIST_KEY: str = "custom-keybindings"
@@ -74,9 +74,9 @@ pub fn accelerator(keys: Keys) -> str {
     out
 }
 
-fn wanted(spoken: str) -> Keys fails { shunt.Trouble } {
+fn wanted(spoken: str) -> Keys fails { angio.Trouble } {
     let chosen = if spoken.len == 0 { DEFAULT_KEYS.clone() } else { spoken.clone() }
-    let .Some(keys) = parse(chosen) else { fail shunt.Trouble.Refused { why: "a shortcut needs Super, Ctrl, or Alt and one key" } }
+    let .Some(keys) = parse(chosen) else { fail angio.Trouble.Refused { why: "a shortcut needs Super, Ctrl, or Alt and one key" } }
     keys
 }
 
@@ -139,11 +139,11 @@ fn settle(mut l: Listener, keys: Keys) needs { std.sys.Net, std.sys.Poll, std.sy
     l.described = described.clone()
 }
 
-pub fn listen(env: std.sys.EnvMap, app_id: str, spoken: str) -> Listener needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+pub fn listen(env: std.sys.EnvMap, app_id: str, spoken: str) -> Listener needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
     let keys = wanted(spoken)?
-    let dialed = try blib_linux_desk.portal.open(shunt.linux.bus_address(env), app_id, OPEN_WAIT_NS)
+    let dialed = try blib_linux_desk.portal.open(angio.linux.bus_address(env), app_id, OPEN_WAIT_NS)
     match move dialed {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(portal) => {
             let listener = Listener { portal: move portal, session: "", standing: .Active, described: "", pressed_at: 0, released: false, changed: false }
             let ready = try settle(mut listener, keys)
@@ -151,7 +151,7 @@ pub fn listen(env: std.sys.EnvMap, app_id: str, spoken: str) -> Listener needs {
                 .Ok(_) => move listener
                 .Err(e) => {
                     listener.end()
-                    fail shunt.linux.from_desk(e)
+                    fail angio.linux.from_desk(e)
                 }
             }
         }
@@ -160,13 +160,13 @@ pub fn listen(env: std.sys.EnvMap, app_id: str, spoken: str) -> Listener needs {
 
 fn is_ours(l: Listener, m: blib_linux_desk.dbus.Message) -> bool { m.arg(0).as_text() == l.session && m.arg(1).as_text() == ID }
 
-pub fn Listener.turn(mut l: Listener) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Listener.turn(mut l: Listener) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let heard: Result<Vec<blib_linux_desk.dbus.Message>, blib_linux_desk.Trouble> = try l.portal.signals()
     let presses: u64 = 0
     match heard {
         .Err(e) => {
             l.standing = .Lost
-            fail shunt.linux.from_desk(e)
+            fail angio.linux.from_desk(e)
         }
         .Ok(messages) => {
             for m in messages {
@@ -255,46 +255,46 @@ fn path_array(all: [str]) -> str {
     out
 }
 
-fn gsettings(env: std.sys.EnvMap, argv: [str]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
-    let command: Vec<str> = [shunt.linux.system_program("gsettings")?]
+fn gsettings(env: std.sys.EnvMap, argv: [str]) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
+    let command: Vec<str> = [angio.linux.system_program("gsettings")?]
     for part in argv { command.push(part.clone()) }
     let ask = blib_linux_desk.child.Ask {
         argv: move command
-        env: .Some(shunt.linux.child_env(env))
+        env: .Some(angio.linux.child_env(env))
         limit_bytes: TOOL_BYTES
         timeout_ms: TOOL_MS
     }
     let ran: Result<blib_linux_desk.child.Output, blib_linux_desk.Trouble> = try blib_linux_desk.child.run(ask, { => false })
     match ran {
-        .Err(e) => fail shunt.linux.from_desk(e)
+        .Err(e) => fail angio.linux.from_desk(e)
         .Ok(output) => {
-            if !output.ok() { fail shunt.Trouble.Refused { why: "gsettings refused ${argv[0]}" } }
+            if !output.ok() { fail angio.Trouble.Refused { why: "gsettings refused ${argv[0]}" } }
             output.text().trim().clone()
         }
     }
 }
 
-fn bindings(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+fn bindings(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     listed(gsettings(env, ["get", LIST_SCHEMA, LIST_KEY])?)
 }
 
-pub fn custom_present(env: std.sys.EnvMap) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+pub fn custom_present(env: std.sys.EnvMap) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     for path in bindings(env)? {
         if path == BINDING_PATH { return true }
     }
     false
 }
 
-pub fn custom_binding(env: std.sys.EnvMap, program: str, spoken: str, on: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+pub fn custom_binding(env: std.sys.EnvMap, program: str, spoken: str, on: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     let others: Vec<str> = [path.clone() for path in bindings(env)? if path != BINDING_PATH]
     let target = "$ENTRY_SCHEMA:$BINDING_PATH"
     if !on {
         let _ = gsettings(env, ["set", LIST_SCHEMA.clone(), LIST_KEY.clone(), path_array(others.view_of())])?
         let _ = gsettings(env, ["reset-recursively", target.clone()])?
-        if custom_present(env)? { fail shunt.Trouble.Broken { why: "the key binding did not go away" } }
+        if custom_present(env)? { fail angio.Trouble.Broken { why: "the key binding did not go away" } }
         return
     }
-    if !program.starts_with("/") { fail shunt.Trouble.Refused { why: "the program path is not a full path" } }
+    if !program.starts_with("/") { fail angio.Trouble.Refused { why: "the program path is not a full path" } }
     let keys = wanted(spoken)?
     let command = "'${program.replace("'", "'\\''")}'"
     let _ = gsettings(env, ["set", target.clone(), "name", quoted(TITLE)])?
@@ -302,5 +302,5 @@ pub fn custom_binding(env: std.sys.EnvMap, program: str, spoken: str, on: bool) 
     let _ = gsettings(env, ["set", target.clone(), "binding", quoted(accelerator(keys))])?
     others.push(BINDING_PATH.clone())
     let _ = gsettings(env, ["set", LIST_SCHEMA.clone(), LIST_KEY.clone(), path_array(others.view_of())])?
-    if !custom_present(env)? { fail shunt.Trouble.Broken { why: "the key binding was not kept" } }
+    if !custom_present(env)? { fail angio.Trouble.Broken { why: "the key binding was not kept" } }
 }

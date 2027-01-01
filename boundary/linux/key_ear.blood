@@ -1,4 +1,4 @@
-namespace shunt.x11.panel
+namespace angio.x11.panel
 
 const KEY_PRESS: u8 = 2
 const FIRST_CODE: u8 = 8
@@ -9,34 +9,34 @@ const ALT_BIT: u32 = 0x8
 const LOGO_BIT: u32 = 0x40
 
 pub linear struct Ear {
-    conn: shunt.x11.Conn
+    conn: angio.x11.Conn
     width: u64
     table: Vec<u32>
 }
 
-fn hold_keyboard(mut c: shunt.x11.Conn, title: str, pid: u32) -> (u64, Vec<u32>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let .Some(window) = find(mut c, title, pid)? else { fail shunt.Trouble.Missing { what: "the window that asks for keys" } }
+fn hold_keyboard(mut c: angio.x11.Conn, title: str, pid: u32) -> (u64, Vec<u32>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let .Some(window) = find(mut c, title, pid)? else { fail angio.Trouble.Missing { what: "the window that asks for keys" } }
     let ask: Vec<u8> = [FIRST_CODE, CODES.to_u8(), 0, 0]
     let asked = c.request(101, 0, ask.view_of())?
     let answer = c.reply(asked)?
     let width = answer[1].to_u64()
-    if width == 0 { fail shunt.x11.broken("a keyboard without keys") }
-    let table = words(answer.view_of()[shunt.x11.PACKET_BYTES..answer.len()])
+    if width == 0 { fail angio.x11.broken("a keyboard without keys") }
+    let table = words(answer.view_of()[angio.x11.PACKET_BYTES..answer.len()])
     let allowed = c.atom("_XWAYLAND_MAY_GRAB_KEYBOARD")?
     tell_root(mut c, window, allowed, 1, 0)?
     let hold: Vec<u8> = []
-    shunt.x11.put32(mut hold, window)
-    shunt.x11.put32(mut hold, 0)
+    angio.x11.put32(mut hold, window)
+    angio.x11.put32(mut hold, 0)
     for value in [1u8, 1u8, 0u8, 0u8] { hold.push(value) }
     let held = c.request(31, 0, hold.view_of())?
     let status = c.reply(held)?[1]
-    if status != 0 { fail shunt.Trouble.Refused { why: "the keyboard is held by another window, status $status" } }
+    if status != 0 { fail angio.Trouble.Refused { why: "the keyboard is held by another window, status $status" } }
     (width, table)
 }
 
-pub fn listen(env: std.sys.EnvMap, title: str, pid: u32) -> Ear needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
-    let c = shunt.x11.open(env.get("DISPLAY") ?? "", env.get("XAUTHORITY") ?? "")?
-    let held: Result<(u64, Vec<u32>), shunt.Trouble> = try hold_keyboard(mut c, title, pid)
+pub fn listen(env: std.sys.EnvMap, title: str, pid: u32) -> Ear needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let c = angio.x11.open(env.get("DISPLAY") ?? "", env.get("XAUTHORITY") ?? "")?
+    let held: Result<(u64, Vec<u32>), angio.Trouble> = try hold_keyboard(mut c, title, pid)
     match move held {
         .Ok((width, table)) => Ear { conn: move c, width, table: move table }
         .Err(e) => {
@@ -90,16 +90,16 @@ fn Ear.symbol(e: Ear, code: u8, state: u32) -> str {
     ""
 }
 
-pub fn Ear.turn(mut e: Ear) -> Vec<shunt.shortcut.Keys> needs { std.sys.Net } fails { shunt.Trouble } {
+pub fn Ear.turn(mut e: Ear) -> Vec<angio.shortcut.Keys> needs { std.sys.Net } fails { angio.Trouble } {
     e.conn.collect()?
-    let out: Vec<shunt.shortcut.Keys> = []
+    let out: Vec<angio.shortcut.Keys> = []
     loop {
         let .Some(packet) = e.conn.next_event() else { break }
-        if packet.len() < shunt.x11.PACKET_BYTES || (packet[0] & 0x7f) != KEY_PRESS { continue }
-        let state = shunt.x11.get16(packet.view_of(), 28)
+        if packet.len() < angio.x11.PACKET_BYTES || (packet[0] & 0x7f) != KEY_PRESS { continue }
+        let state = angio.x11.get16(packet.view_of(), 28)
         let key = e.symbol(packet[1], state)
         if key.len == 0 { continue }
-        out.push(shunt.shortcut.Keys { ctrl: state & CTRL_BIT != 0, alt: state & ALT_BIT != 0, shift: state & SHIFT_BIT != 0, logo: state & LOGO_BIT != 0, key })
+        out.push(angio.shortcut.Keys { ctrl: state & CTRL_BIT != 0, alt: state & ALT_BIT != 0, shift: state & SHIFT_BIT != 0, logo: state & LOGO_BIT != 0, key })
     }
     out
 }
@@ -110,7 +110,7 @@ pub fn Ear.end(move e: Ear) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let Ear { conn, .. } = move e
     let c = move conn
     let when: Vec<u8> = [0, 0, 0, 0]
-    let freed: Result<u32, shunt.Trouble> = try c.request(32, 0, when.view_of())
-    if freed is .Ok(_) { let _settled: Result<(), shunt.Trouble> = try c.sync() }
+    let freed: Result<u32, angio.Trouble> = try c.request(32, 0, when.view_of())
+    if freed is .Ok(_) { let _settled: Result<(), angio.Trouble> = try c.sync() }
     c.close()
 }

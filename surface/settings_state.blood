@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 pub const SETTINGS_WIDE: f32 = 960.0
 pub const SETTINGS_TALL: f32 = 680.0
@@ -139,7 +139,7 @@ pub struct SettingsState {
     pub system_dark: bool = true
     pub room: f32 = ROOM_FREE
     pub reduced: bool = false
-    pub facts: Option<shunt.desk.Facts> = .None
+    pub facts: Option<angio.desk.Facts> = .None
     pub errands: Vec<Errand>
     pub page: SettingsPage = SettingsPage.General
     pub focus: SettingsAct = SettingsAct.Nothing
@@ -163,11 +163,11 @@ pub struct SettingsState {
     pub only_here: bool = false
     pub with_kept: bool = false
     pub count_tag: u64 = 0
-    pub count: Option<shunt.desk.Freed> = .None
-    pub free_old: Option<shunt.desk.Freed> = .None
-    pub free_large: Option<shunt.desk.Freed> = .None
-    pub free_images: Option<shunt.desk.Freed> = .None
-    pub free_cap: Option<shunt.desk.Freed> = .None
+    pub count: Option<angio.desk.Freed> = .None
+    pub free_old: Option<angio.desk.Freed> = .None
+    pub free_large: Option<angio.desk.Freed> = .None
+    pub free_images: Option<angio.desk.Freed> = .None
+    pub free_cap: Option<angio.desk.Freed> = .None
     pub setup_field: ui.TextField
     pub line_field: ui.TextField
     pub join_address_field: ui.TextField
@@ -195,7 +195,7 @@ pub struct SettingsState {
     pub delete_tag: u64 = 0
     pub deletion: SettingsDeletion = SettingsDeletion.Idle
     pub frame_pending: bool = false
-    pub snippets: Vec<shunt.Row>
+    pub snippets: Vec<angio.Row>
     pub snippet_serial: u64 = 0
     pub snippet_top: u64 = 0
     pub snippet: Option<SettingsSnippet> = .None

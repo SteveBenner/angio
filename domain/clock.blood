@@ -1,12 +1,12 @@
-namespace shunt.clock
+namespace angio.clock
 
 pub const AHEAD_MS: i64 = 600_000
 
-pub fn zero() -> shunt.Stamp {
-    shunt.Stamp { wall_ms: 0, count: 0, device: "" }
+pub fn zero() -> angio.Stamp {
+    angio.Stamp { wall_ms: 0, count: 0, device: "" }
 }
 
-pub fn order(a: shunt.Stamp, b: shunt.Stamp) -> Ordering {
+pub fn order(a: angio.Stamp, b: angio.Stamp) -> Ordering {
     if a.wall_ms < b.wall_ms { return .Less }
     if a.wall_ms > b.wall_ms { return .Greater }
     if a.count < b.count { return .Less }
@@ -14,23 +14,23 @@ pub fn order(a: shunt.Stamp, b: shunt.Stamp) -> Ordering {
     a.device.cmp(b.device)
 }
 
-pub fn later(a: shunt.Stamp, b: shunt.Stamp) -> bool {
+pub fn later(a: angio.Stamp, b: angio.Stamp) -> bool {
     order(a, b) == .Greater
 }
 
-pub fn tick(last: shunt.Stamp, now_ms: i64, device: str) -> shunt.Stamp {
+pub fn tick(last: angio.Stamp, now_ms: i64, device: str) -> angio.Stamp {
     if now_ms > last.wall_ms {
-        return shunt.Stamp { wall_ms: now_ms, count: 0, device: device.clone() }
+        return angio.Stamp { wall_ms: now_ms, count: 0, device: device.clone() }
     }
-    shunt.Stamp { wall_ms: last.wall_ms, count: last.count + 1, device: device.clone() }
+    angio.Stamp { wall_ms: last.wall_ms, count: last.count + 1, device: device.clone() }
 }
 
-pub fn observe(last: shunt.Stamp, seen: shunt.Stamp, now_ms: i64) -> shunt.Stamp {
+pub fn observe(last: angio.Stamp, seen: angio.Stamp, now_ms: i64) -> angio.Stamp {
     let limit = now_ms + AHEAD_MS
     let wall = std.num.min(seen.wall_ms, limit)
     let count: u32 = if wall == seen.wall_ms { seen.count } else { 0u32 }
     if wall > last.wall_ms || (wall == last.wall_ms && count > last.count) {
-        return shunt.Stamp { wall_ms: wall, count, device: last.device.clone() }
+        return angio.Stamp { wall_ms: wall, count, device: last.device.clone() }
     }
     last.clone()
 }

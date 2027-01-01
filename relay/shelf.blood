@@ -1,4 +1,4 @@
-namespace shunt_relay
+namespace angio_relay
 
 pub const RECORD_BYTES_MAX: u64 = 4_194_304
 pub const RECORDS_PER_POST: u64 = 256

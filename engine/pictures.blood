@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const PICTURE_PIXELS_MAX: u64 = 50_000_000
 const PICTURE_CHUNKS_MAX: u64 = 65_536
@@ -17,7 +17,7 @@ pub struct Gallery {
     pub bytes: u64 = 0
 }
 
-fn encoded_of(shop: Shop, id: str) -> Vec<u8> needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn encoded_of(shop: Shop, id: str) -> Vec<u8> needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let clip = shop.stores[0].clip(id, .User)?
     for f in clip.formats {
@@ -26,14 +26,14 @@ fn encoded_of(shop: Shop, id: str) -> Vec<u8> needs { shunt.store.Cypher, std.sy
     fail .Missing { what: "picture" }
 }
 
-fn remembered(mut g: Gallery, key: str) -> Option<shunt.desk.Picture> {
+fn remembered(mut g: Gallery, key: str) -> Option<angio.desk.Picture> {
     for held in g.kept {
-        if held.key == key { return .Some(shunt.desk.Picture { width: held.width, height: held.height, rgba: held.rgba.clone() }) }
+        if held.key == key { return .Some(angio.desk.Picture { width: held.width, height: held.height, rgba: held.rgba.clone() }) }
     }
     .None
 }
 
-fn remember(mut g: Gallery, key: str, picture: shunt.desk.Picture) {
+fn remember(mut g: Gallery, key: str, picture: angio.desk.Picture) {
     let size = picture.rgba.len()
     if size > GALLERY_BYTES_MAX { return }
     while g.bytes + size > GALLERY_BYTES_MAX && g.kept.len() > 0 {
@@ -44,21 +44,21 @@ fn remember(mut g: Gallery, key: str, picture: shunt.desk.Picture) {
     g.kept.push(Kept { key: key.clone(), width: picture.width, height: picture.height, rgba: picture.rgba.clone() })
 }
 
-fn decoded(data: Vec<u8>, side: u32) -> shunt.desk.Picture fails { shunt.Trouble } {
+fn decoded(data: Vec<u8>, side: u32) -> angio.desk.Picture fails { angio.Trouble } {
     let full = try { image.decode(data.view_of(), image.Caps { max_pixels: PICTURE_PIXELS_MAX, max_chunks: PICTURE_CHUNKS_MAX })? } catch {
         _ => fail .Broken { why: "the picture cannot be read" }
     }
     let longest = std.num.max(full.w, full.h)
-    if longest <= side { return shunt.desk.Picture { width: full.w, height: full.h, rgba: full.pixels.clone() } }
+    if longest <= side { return angio.desk.Picture { width: full.w, height: full.h, rgba: full.pixels.clone() } }
     let w = std.num.max((full.w.to_u64() * side.to_u64() / longest.to_u64()).to_u32(), 1u32)
     let h = std.num.max((full.h.to_u64() * side.to_u64() / longest.to_u64()).to_u32(), 1u32)
     let small = try { image.resize(full, w, h)? } catch {
         _ => fail .Broken { why: "the picture cannot be scaled" }
     }
-    shunt.desk.Picture { width: small.w, height: small.h, rgba: small.pixels.clone() }
+    angio.desk.Picture { width: small.w, height: small.h, rgba: small.pixels.clone() }
 }
 
-pub fn picture_of(c: Core, id: str, side: u32) -> shunt.desk.Picture needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn picture_of(c: Core, id: str, side: u32) -> angio.desk.Picture needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     if side == 0u32 || side > PICTURE_SIDE_MAX { fail .Refused { why: "a picture side is 1 to 4096" } }
     let key = "$id:$side"
     if (c.gallery.with { mut g => remembered(mut g, key) }) is .Some(held) {
@@ -66,7 +66,7 @@ pub fn picture_of(c: Core, id: str, side: u32) -> shunt.desk.Picture needs { shu
             shop.ready()?
             let _slot = shop.stores[0].slot_for(id, .User)?
         }
-        return shunt.desk.Picture { width: held.width, height: held.height, rgba: held.rgba.clone() }
+        return angio.desk.Picture { width: held.width, height: held.height, rgba: held.rgba.clone() }
     }
     let data = c.shop.with { shop => encoded_of(shop, id)? }
     let picture = decoded(data, side)?

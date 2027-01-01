@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 pub const ROW_POINTS: f32 = 44.0
 pub const HELD_ROWS_MAX: u64 = 600
@@ -9,58 +9,58 @@ const DEVICE_ID_BYTES: u64 = 32
 
 pub enum Errand {
     Facts
-    Page { ask: shunt.Ask }
+    Page { ask: angio.Ask }
     Look { id: str }
     Picture { id: str, side: u32 }
-    WouldFree { how: shunt.desk.Prune }
-    WouldDelete { tag: u64, order: shunt.DeleteOrder }
+    WouldFree { how: angio.desk.Prune }
+    WouldDelete { tag: u64, order: angio.DeleteOrder }
     PickFolder { title: str }
     PairingCode
     RecoveryCode
-    Wish { tag: u64, wish: shunt.desk.Wish }
+    Wish { tag: u64, wish: angio.desk.Wish }
 }
 
 pub enum Answer {
-    Facts { facts: shunt.desk.Facts }
-    Page { page: shunt.Page }
-    Looked { id: str, look: Result<shunt.desk.Look, shunt.Trouble> }
-    Pictured { id: str, side: u32, picture: Result<shunt.desk.Picture, shunt.Trouble> }
-    WouldFree { how: shunt.desk.Prune, freed: shunt.desk.Freed }
-    WouldDelete { tag: u64, freed: shunt.desk.Freed }
-    Folder { picked: Result<Option<str>, shunt.Trouble> }
-    PairingCode { code: Result<str, shunt.Trouble> }
-    RecoveryCode { code: Result<str, shunt.Trouble> }
-    Wished { tag: u64, said: Result<shunt.desk.Said, shunt.Trouble> }
+    Facts { facts: angio.desk.Facts }
+    Page { page: angio.Page }
+    Looked { id: str, look: Result<angio.desk.Look, angio.Trouble> }
+    Pictured { id: str, side: u32, picture: Result<angio.desk.Picture, angio.Trouble> }
+    WouldFree { how: angio.desk.Prune, freed: angio.desk.Freed }
+    WouldDelete { tag: u64, freed: angio.desk.Freed }
+    Folder { picked: Result<Option<str>, angio.Trouble> }
+    PairingCode { code: Result<str, angio.Trouble> }
+    RecoveryCode { code: Result<str, angio.Trouble> }
+    Wished { tag: u64, said: Result<angio.desk.Said, angio.Trouble> }
 }
 
-pub fn run_errand(move errand: Errand) -> Answer needs { shunt.desk.Desk } {
+pub fn run_errand(move errand: Errand) -> Answer needs { angio.desk.Desk } {
     match move errand {
-        .Facts => .Facts { facts: shunt.desk.Desk.facts() },
-        .Page { ask } => .Page { page: shunt.desk.Desk.page(ask) },
+        .Facts => .Facts { facts: angio.desk.Desk.facts() },
+        .Page { ask } => .Page { page: angio.desk.Desk.page(ask) },
         .Look { id } => {
-            let look: Result<shunt.desk.Look, shunt.Trouble> = try shunt.desk.Desk.look(id)
+            let look: Result<angio.desk.Look, angio.Trouble> = try angio.desk.Desk.look(id)
             .Looked { id: id.clone(), look: move look }
         }
         .Picture { id, side } => {
-            let picture: Result<shunt.desk.Picture, shunt.Trouble> = try shunt.desk.Desk.picture(id, side)
+            let picture: Result<angio.desk.Picture, angio.Trouble> = try angio.desk.Desk.picture(id, side)
             .Pictured { id: id.clone(), side: side, picture: move picture }
         }
-        .WouldFree { how } => .WouldFree { how: how, freed: shunt.desk.Desk.would_free(how) },
-        .WouldDelete { tag, order } => .WouldDelete { tag: tag, freed: shunt.desk.Desk.would_delete(order) },
+        .WouldFree { how } => .WouldFree { how: how, freed: angio.desk.Desk.would_free(how) },
+        .WouldDelete { tag, order } => .WouldDelete { tag: tag, freed: angio.desk.Desk.would_delete(order) },
         .PickFolder { title } => {
-            let picked: Result<Option<str>, shunt.Trouble> = try shunt.desk.Desk.pick_folder(title)
+            let picked: Result<Option<str>, angio.Trouble> = try angio.desk.Desk.pick_folder(title)
             .Folder { picked: move picked }
         }
         .PairingCode => {
-            let code: Result<str, shunt.Trouble> = try shunt.desk.Desk.pairing_code()
+            let code: Result<str, angio.Trouble> = try angio.desk.Desk.pairing_code()
             .PairingCode { code: move code }
         }
         .RecoveryCode => {
-            let code: Result<str, shunt.Trouble> = try shunt.desk.Desk.recovery_code()
+            let code: Result<str, angio.Trouble> = try angio.desk.Desk.recovery_code()
             .RecoveryCode { code: move code }
         }
         .Wish { tag, wish } => {
-            let said: Result<shunt.desk.Said, shunt.Trouble> = try shunt.desk.Desk.wish(move wish)
+            let said: Result<angio.desk.Said, angio.Trouble> = try angio.desk.Desk.wish(move wish)
             .Wished { tag: tag, said: move said }
         }
     }
@@ -70,7 +70,7 @@ pub fn run_errand(move errand: Errand) -> Answer needs { shunt.desk.Desk } {
 pub enum Waiting { Nothing, Fresh, Again, Forward, Back }
 
 pub struct Listing {
-    pub rows: Vec<shunt.Row>
+    pub rows: Vec<angio.Row>
     pub first: u64 = 0
     pub chunk: u64 = 0
     pub sizes: Vec<u64>
@@ -80,7 +80,7 @@ pub struct Listing {
     pub serial: u64 = 0
     pub answered: bool = false
     pub hidden: u64 = 0
-    pub trouble: Option<shunt.Trouble> = .None
+    pub trouble: Option<angio.Trouble> = .None
     pub asked: str = ""
     pub found_for: str = ""
 }
@@ -126,8 +126,8 @@ pub struct Marked {
 
 pub struct Seen {
     pub id: str
-    pub look: Option<shunt.desk.Look>
-    pub failed: Option<shunt.Trouble>
+    pub look: Option<angio.desk.Look>
+    pub failed: Option<angio.Trouble>
 }
 
 pub enum PanelMsg {
@@ -191,12 +191,12 @@ pub struct State {
     pub system_dark: bool = true
     pub room: f32 = ROOM_FREE
     pub area: ui.Size = ui.Size { w: 0.0, h: 0.0 }
-    pub shape: Option<shunt.PanelShape> = .None
+    pub shape: Option<angio.PanelShape> = .None
     pub shape_due: bool = false
     pub hold: Option<Pull> = .None
     pub over: Option<Grip> = .None
     pub opacity: f32 = 1.0
-    pub facts: Option<shunt.desk.Facts> = .None
+    pub facts: Option<angio.desk.Facts> = .None
     pub errands: Vec<Errand>
     pub field: ui.TextField
     pub filter: u64 = 0

@@ -1,23 +1,23 @@
 schema: bstack.interface/v1
-name: shunt-command
+name: angio-command
 contract: 1
-owner: ports/shunt
+owner: ports/angio
 state: "Written on 2026-12-30. Built, and answered from the real store in a private session. No release yet"
-for: "Any program or agent that wants to read, search, or append clips: Type, other bStack apps through ports/blib-shunt, and coding agents"
+for: "Any program or agent that wants to read, search, or append clips: Type, other bStack apps through ports/blib-angio, and coding agents"
 
 rules:
   - "Every caller has the same rights: read and append. There is no flag, variable, or token that makes a caller a trusted user interface, because an agent could set it too."
   - "Sensitive and unread clips never appear. Each answer has hidden, the number of such clips in the whole history. It does not depend on the search."
-  - "To reach a hidden clip, call shunt open. The user finds and uses it in the Shunt window."
+  - "To reach a hidden clip, call angio open. The user finds and uses it in the Angio window."
   - "contract rises when a field is removed or changes its meaning. New fields may appear at any time, so ignore unknown ones."
 
 version:
-  call: "shunt version --json"
-  answer: '{"app":"shunt","version":"0.1.0","contract":1,"running":true}'
+  call: "angio version --json"
+  answer: '{"app":"angio","version":"0.1.0","contract":1,"running":true}'
   note: "Works without the background app, with running false"
 
 list_and_find:
-  calls: ["shunt list --json --limit 60", "shunt find --json --limit 60 -"]
+  calls: ["angio list --json --limit 60", "angio find --json --limit 60 -"]
   search_text: "find - reads the search text from standard input, so that it does not show in the process list"
   output: "JSON lines. One line per clip, newest first for list and best first for find, then one line of type page"
   clip_line:
@@ -40,35 +40,35 @@ list_and_find:
   page_line: '{"type":"page","cursor":"OPAQUE or empty at the end","hidden":3,"newer_hidden":false}'
   newer_hidden: "true when the clip that the user copied last is hidden from agents. The same for every search. Then tell the user, and do not use an older clip in its place"
   limit: {default: 60, highest: 500}
-  cursor: "Pass it back with --cursor and the same options. It stays valid while Shunt runs, also when new clips arrive"
+  cursor: "Pass it back with --cursor and the same options. It stays valid while Angio runs, also when new clips arrive"
 
 show:
-  call: "shunt show ID|latest"
+  call: "angio show ID|latest"
   latest: "The clip the user copied last. Clips that came through the command do not count, unless there are no others. When it is hidden from agents, exit status 6 and never an older clip. copy ID|latest does the same"
   answer: "Text as it is, on standard output. For an image: the bytes in its own format"
   options: {"--as MIME": "another format of the clip", "--out FILE": "write to a new file with mode 0600. An existing file is refused", "--json": "the clip line plus formats, a list of mime and bytes"}
 
 copy:
-  call: "shunt copy ID|latest"
+  call: "angio copy ID|latest"
   effect: "Puts all formats of the clip on the system clipboard. The caller never handles the content. The order of the history stays as it is"
 
 add:
-  call: "shunt add --from NAME, with the content on standard input"
+  call: "angio add --from NAME, with the content on standard input"
   answer: "the id of the clip"
   options: {"--file PATH": "add the content of a file", "--title T": "title, at most 200 characters", "--copy": "also put it on the clipboard", "--to DEVICE": "send it to a paired device"}
   limits: "64 MiB for one clip, 120 clips per minute, and a 10 percent share of the history cap for all clips that came through the command"
 
 bundle:
-  call: "shunt bundle ID|latest"
+  call: "angio bundle ID|latest"
   answer: "Markdown: a heading for each clip with its source app, link, device, and time, and then its text in a fence that is longer than any fence inside. Images are named with their id and size. Hidden parts are left out and counted"
 
-open: {call: "shunt open [ID]", effect: "Opens the window. No answer about the content"}
+open: {call: "angio open [ID]", effect: "Opens the window. No answer about the content"}
 
-exit_status: {0: done, 1: "nothing found", 2: "wrong usage", 3: "Shunt is not running", 4: "could not read or write", 5: "only the user can do this, in the window", 6: "the clip is hidden from agents"}
+exit_status: {0: done, 1: "nothing found", 2: "wrong usage", 3: "Angio is not running", 4: "could not read or write", 5: "only the user can do this, in the window", 6: "the clip is hidden from agents"}
 errors: "One line on standard error. With --json: {\"type\":\"error\",\"code\":\"hidden\",\"message\":\"...\"}"
 
 socket:
-  path: {linux: "$XDG_RUNTIME_DIR/shunt/shunt.sock", macos: "~/.shunt/run/shunt.sock"}
+  path: {linux: "$XDG_RUNTIME_DIR/angio/angio.sock", macos: "~/.angio/run/angio.sock"}
   access: "folder 0700. The peer must have the same user id"
   request: "one JSON line: {\"contract\":1,\"do\":\"list\",\"args\":{...}}. For add and show, raw bytes follow a line that gives their length"
   answer: "the same JSON lines as the command. The command is a thin client of this socket"

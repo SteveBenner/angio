@@ -1,10 +1,10 @@
-# Shunt: features
+# Angio: features
 
 A clipboard manager that keeps everything you copy and moves any of it to another app, agent, chat, or device.
 
 | | |
 |---|---|
-| Registry for | 0.3.0 |
+| Registry for | 0.4.0 |
 | Last audited | 2026-12-31 |
 | Coverage | Complete |
 | Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Installed on no computer yet |
@@ -24,7 +24,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 **✅ Shipped · ⚫ No runtime path · —** Every new clipboard content becomes a clip with the formats that the source offers. Text, links, colors, and PNG images were copied and recognized in the separate session. A source that hangs does not stop the next copy.
 
 ### 1.2 · Nothing twice, and a size limit
-**✅ Shipped · ⚫ No runtime path · —** The same content again moves the clip to the top. A clip holds at most 64 MiB, and Shunt says when a larger one was not saved.
+**✅ Shipped · ⚫ No runtime path · —** The same content again moves the clip to the top. A clip holds at most 64 MiB, and Angio says when a larger one was not saved.
 
 ### 1.3 · Pause and ignored apps
 **✅ Shipped · ⚫ No runtime path · —** Pause from the tray for 15 minutes, 1 hour, or until resumed. A pause survives a restart. Pausing was checked from the tray, and ignoring an app was not yet tried through the window.
@@ -54,7 +54,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 ## 3. Agents
 
-### 3.1 · The shunt command
+### 3.1 · The angio command
 **✅ Shipped · ⚫ No runtime path · —** Agents list, find, show, bundle, add, and copy. Edit, delete, pin, and settings have no command and end with exit status 5.
 
 ### 3.2 · Sensitive clips stay away from agents
@@ -67,18 +67,18 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 **🟡 Partial · ⚫ No runtime path · Human** The skill and the hook are written, and installed for Claude Code and Codex on one laptop. No agent has used them there yet.
 
 ### 3.5 · Clips in other Blood apps
-**🟡 Partial · ⚫ No runtime path · Engineering** `blib-shunt` gives an app one service with the rights of the command. An app is built with or without it. No app uses it yet, and it is not part of the public repository.
+**🟡 Partial · ⚫ No runtime path · Engineering** `blib-angio` gives an app one service with the rights of the command. An app is built with or without it. No app uses it yet, and it is not part of the public repository.
 
 ## 4. History
 
 ### 4.1 · Size limit and pruning
-**✅ Shipped · ⚫ No runtime path · —** From 32 MB to 4 GB, or no limit. At 90 percent Shunt offers to prune, and at the limit it removes the oldest clips that are not pinned. Pruning works on this device only.
+**✅ Shipped · ⚫ No runtime path · —** From 32 MB to 4 GB, or no limit. At 90 percent Angio offers to prune, and at the limit it removes the oldest clips that are not pinned. Pruning works on this device only.
 
 ### 4.2 · Delete everything or a date range
 **✅ Shipped · ⚫ No runtime path · —** A 3 second hold that drains from right to left. Letting go early keeps every clip. A range without clips says that there is nothing to delete.
 
 ### 4.3 · Mirrors
-**✅ Shipped · ⚫ No runtime path · —** Up to three folders hold the encrypted history. Shunt writes only where it finds its own marker file. Checked with a local folder. USB drives, network shares, and iCloud Drive were not tried.
+**✅ Shipped · ⚫ No runtime path · —** Up to three folders hold the encrypted history. Angio writes only where it finds its own marker file. Checked with a local folder. USB drives, network shares, and iCloud Drive were not tried.
 
 ### 4.4 · Restore on a new computer
 **✅ Shipped · ⚫ No runtime path · —** The mirror folder and the recovery code bring back the whole history. A mistyped code is refused and changes nothing.
@@ -97,7 +97,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 ## 6. System
 
 ### 6.1 · Global shortcut
-**✅ Shipped · ⚫ No runtime path · —** Super+Shift+V, or any keys that nothing else uses. The chooser receives every combination, also those that GNOME holds, and names in red what already uses it. New keys work at once, without another question. Without a shortcut service of the desktop, Shunt adds an entry to GNOME's own shortcuts. Checked with GNOME's real service.
+**✅ Shipped · ⚫ No runtime path · —** Super+Shift+V, or any keys that nothing else uses. The chooser receives every combination, also those that GNOME holds, and names in red what already uses it. New keys work at once, without another question. Without a shortcut service of the desktop, Angio adds an entry to GNOME's own shortcuts. Checked with GNOME's real service.
 
 ### 6.2 · Tray icon
 **✅ Shipped · ⚫ No runtime path · —** Open, pause, settings, and quit.
@@ -109,7 +109,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 **✅ Shipped · ⚫ No runtime path · —** Follows the system or a choice of its own.
 
 ### 6.5 · Install and uninstall
-**✅ Shipped · ⚫ No runtime path · —** One script for both, without root. Uninstalling stops Shunt and removes what the script and the program added. The clips and their key stay.
+**✅ Shipped · ⚫ No runtime path · —** One script for both, without root. Uninstalling stops Angio and removes what the script and the program added. The clips and their key stay.
 
 ### 6.6 · macOS
 **🟡 Partial · ⚫ No runtime path · Access** Written and compiled for Apple silicon. Nobody has linked or run it.

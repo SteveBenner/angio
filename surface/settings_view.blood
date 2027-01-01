@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const VIEW_NAMES: [str; 7] = ["General", "History", "Snippets", "Devices", "Mirrors", "Agents and privacy", "About"]
 

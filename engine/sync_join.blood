@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const OLD_VAULT_NAME: str = "vault-old"
 const JOINING_FILE: str = "joining"
@@ -21,12 +21,12 @@ fn joining_of(folder: str) -> Option<Joining> needs { std.sys.Fs } {
     (try std.json.decode<Joining>(text)).ok()
 }
 
-fn joining_kept(folder: str, state: Joining) needs { std.sys.Fs } fails { shunt.Trouble } {
+fn joining_kept(folder: str, state: Joining) needs { std.sys.Fs } fails { angio.Trouble } {
     let data = std.bytes.of_str(std.json.encode(state))
     std.sys.Fs.write_atomic("$folder/$JOINING_FILE", data.view_of()) catch { _ => fail broken("the change of history cannot be noted") }
 }
 
-fn moved_parts(from: str, to: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+fn moved_parts(from: str, to: str) needs { std.sys.Fs } fails { angio.Trouble } {
     for i in 0..STORE_PARTS.len() {
         let name = STORE_PARTS[i].clone()
         if there("$from/$name") {
@@ -35,21 +35,21 @@ fn moved_parts(from: str, to: str) needs { std.sys.Fs } fails { shunt.Trouble } 
     }
 }
 
-pub fn join_resume(folder: str) needs { shunt.Keyring, std.sys.Fs } fails { shunt.Trouble } {
+pub fn join_resume(folder: str) needs { angio.Keyring, std.sys.Fs } fails { angio.Trouble } {
     let .Some(state) = joining_of(folder) else { return }
-    let .Some(data) = shunt.Keyring.load(VAULT_NAME)? else { return }
+    let .Some(data) = angio.Keyring.load(VAULT_NAME)? else { return }
     if read_entry(data)?.vault == state.vault { return }
     moved_parts("$folder/$OLD_FOLDER", folder)?
     std.sys.Fs.remove("$folder/$JOINING_FILE") catch { _ => fail broken("the change of history cannot be noted") }
 }
 
-fn entry_keys(invite: shunt.PairInvite) -> Vec<EpochLine> {
+fn entry_keys(invite: angio.PairInvite) -> Vec<EpochLine> {
     let out: Vec<EpochLine> = []
     for i in 0..invite.keys.len() { out.push(EpochLine { n: (invite.first_epoch + i).to_u32(), key: invite.keys[i].clone() }) }
     out
 }
 
-fn switched(mut shop: Shop, folder: str, entry: VaultEntry, settings: shunt.Settings) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn switched(mut shop: Shop, folder: str, entry: VaultEntry, settings: angio.Settings) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     for s in move take_store(mut shop) { s.release() }
     if !there("$folder/$OLD_FOLDER") {
         std.sys.Fs.create_dir_mode("$folder/$OLD_FOLDER", 0o700u32) catch { _ => fail broken("the old history cannot be set aside") }
@@ -65,7 +65,7 @@ fn switched(mut shop: Shop, folder: str, entry: VaultEntry, settings: shunt.Sett
     if sealed is .Err(e) { fail e.clone() }
 }
 
-fn mirror_of(shop: Shop, place: shunt.MirrorPlace) needs { std.sys.Fs } fails { shunt.Trouble } {
+fn mirror_of(shop: Shop, place: angio.MirrorPlace) needs { std.sys.Fs } fails { angio.Trouble } {
     if shop.stores.is_empty() { return }
     shop.stores[0].setup_mirror(place)?
 }
@@ -80,12 +80,12 @@ fn only_writer(base: str, device: str) -> bool needs { std.sys.Fs } {
     mine
 }
 
-fn move_mirrors(c: Core, places: Vec<shunt.MirrorPlace>, old_vault: str, old_device: str) needs { std.sys.Fs, std.sys.Clock } {
+fn move_mirrors(c: Core, places: Vec<angio.MirrorPlace>, old_vault: str, old_device: str) needs { std.sys.Fs, std.sys.Clock } {
     for place in places {
-        let base = shunt.store.mirror_base(place.folder)
-        if shunt.store.read_marker(base) is .Some(marker) {
+        let base = angio.store.mirror_base(place.folder)
+        if angio.store.read_marker(base) is .Some(marker) {
             if marker.vault == old_vault && only_writer(base, old_device) {
-                let _moved = try std.sys.Fs.rename(base, "${place.folder}/Shunt-before-join-$old_vault")
+                let _moved = try std.sys.Fs.rename(base, "${place.folder}/Angio-before-join-$old_vault")
             }
         }
         let made = c.shop.with { shop => try mirror_of(shop, place) }
@@ -93,10 +93,10 @@ fn move_mirrors(c: Core, places: Vec<shunt.MirrorPlace>, old_vault: str, old_dev
     }
 }
 
-fn adopt_vault(c: Core, invite: shunt.PairInvite, own: shunt.DeviceKeys) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn adopt_vault(c: Core, invite: angio.PairInvite, own: angio.DeviceKeys) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let folder = c.setup.folder.clone()
     if joining_of(folder).is_some() { fail .Refused { why: "the clips of the last join are still being brought along" } }
-    let .Some(data) = shunt.Keyring.load(VAULT_NAME)? else { fail .Missing { what: "the keyring entry" } }
+    let .Some(data) = angio.Keyring.load(VAULT_NAME)? else { fail .Missing { what: "the keyring entry" } }
     let old = read_entry(data)?
     let device = random_bytes(16)?
     let entry = VaultEntry {
@@ -109,7 +109,7 @@ fn adopt_vault(c: Core, invite: shunt.PairInvite, own: shunt.DeviceKeys) needs {
         recovery: old.recovery.clone(),
     }
     let settings = c.settings()
-    shunt.Keyring.save(OLD_VAULT_NAME, data.view_of())?
+    angio.Keyring.save(OLD_VAULT_NAME, data.view_of())?
     joining_kept(folder, Joining { vault: entry.vault.clone(), old_vault: old.vault.clone(), old_device: old.device.clone() })?
     let done = c.shop.with { mut shop => try switched(mut shop, folder, entry, settings) }
     if done is .Err(e) {
@@ -124,10 +124,10 @@ fn adopt_vault(c: Core, invite: shunt.PairInvite, own: shunt.DeviceKeys) needs {
     c.changed()
 }
 
-fn old_store(folder: str) -> shunt.store.Store needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    let .Some(data) = shunt.Keyring.load(OLD_VAULT_NAME)? else { fail .Missing { what: "the key of the old history" } }
+fn old_store(folder: str) -> angio.store.Store needs { angio.Keyring, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    let .Some(data) = angio.Keyring.load(OLD_VAULT_NAME)? else { fail .Missing { what: "the key of the old history" } }
     let entry = read_entry(data)?
-    shunt.store.open("$folder/$OLD_FOLDER", entry.device, entry.vault, epoch_keys(entry.epochs)?)?
+    angio.store.open("$folder/$OLD_FOLDER", entry.device, entry.vault, epoch_keys(entry.epochs)?)?
 }
 
 @derive(Copy)
@@ -137,7 +137,7 @@ struct Copied {
     incomplete: bool
 }
 
-fn copy_held(mut shop: Shop, old: Vec<shunt.store.Store>, from: u64, at_ms: i64) -> Copied needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn copy_held(mut shop: Shop, old: Vec<angio.store.Store>, from: u64, at_ms: i64) -> Copied needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     let total = old[0].heads.len()
     let out = Copied { next: from, left: 0, incomplete: false }
@@ -151,7 +151,7 @@ fn copy_held(mut shop: Shop, old: Vec<shunt.store.Store>, from: u64, at_ms: i64)
             out.incomplete = true
             continue
         }
-        let formats: Vec<shunt.Format> = []
+        let formats: Vec<angio.Format> = []
         for f in clip.formats {
             match try old[0].format_bytes(f) {
                 .Ok(data) => formats.push(shop.stores[0].put_format(f.mime, data.view_of())?)
@@ -159,13 +159,13 @@ fn copy_held(mut shop: Shop, old: Vec<shunt.store.Store>, from: u64, at_ms: i64)
             }
         }
         let marks = old[0].marks_at(slot)
-        let how = shunt.store.Adopted {
+        let how = angio.store.Adopted {
             pinned: old[0].heads[slot].pinned,
             used: old[0].stamp_of_used(slot),
             title: marks.title.clone(),
             folder: marks.folder.clone(),
             image_text: marks.image_text.clone(),
-            verdict: shunt.store.effective(clip.verdict, marks),
+            verdict: angio.store.effective(clip.verdict, marks),
         }
         let id = clip.id.clone()
         clip.formats = formats
@@ -178,7 +178,7 @@ fn copy_held(mut shop: Shop, old: Vec<shunt.store.Store>, from: u64, at_ms: i64)
     out
 }
 
-fn copy_step(c: Core, mut lane: SyncLane, mut old: Vec<shunt.store.Store>) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn copy_step(c: Core, mut lane: SyncLane, mut old: Vec<angio.store.Store>) needs { angio.Keyring, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let folder = c.setup.folder.clone()
     let .Some(state) = joining_of(folder) else {
         lane.joining_left = 0
@@ -199,21 +199,21 @@ fn copy_step(c: Core, mut lane: SyncLane, mut old: Vec<shunt.store.Store>) needs
         c.changed()
         return
     }
-    for s in move std.mem.replace(mut old, Vec.new_linear<shunt.store.Store>()) { s.release() }
+    for s in move std.mem.replace(mut old, Vec.new_linear<angio.store.Store>()) { s.release() }
     if state.incomplete {
-        let .Some(data) = shunt.Keyring.load(OLD_VAULT_NAME)? else { fail .Missing { what: "the key of the old history" } }
-        shunt.Keyring.save("$OLD_VAULT_NAME-$at_ms", data.view_of())?
+        let .Some(data) = angio.Keyring.load(OLD_VAULT_NAME)? else { fail .Missing { what: "the key of the old history" } }
+        angio.Keyring.save("$OLD_VAULT_NAME-$at_ms", data.view_of())?
         std.sys.Fs.rename("$folder/$OLD_FOLDER", "$folder/replaced-$at_ms") catch { _ => fail broken("the old history cannot be set aside") }
         note(c, "old history kept", "not every clip could be brought along")
     } else {
         std.sys.Fs.remove_tree("$folder/$OLD_FOLDER") catch { _ => fail broken("the old history cannot be removed") }
     }
-    shunt.Keyring.forget(OLD_VAULT_NAME)?
+    angio.Keyring.forget(OLD_VAULT_NAME)?
     std.sys.Fs.remove("$folder/$JOINING_FILE") catch { _ => fail broken("the change of history cannot be noted") }
     c.changed()
 }
 
-fn relay_set(mut shop: Shop, address: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn relay_set(mut shop: Shop, address: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     shop.ready()?
     let next = shop.stores[0].settings
     let changed = next.clone()
@@ -221,29 +221,29 @@ fn relay_set(mut shop: Shop, address: str) needs { shunt.store.Cypher, std.sys.F
     shop.stores[0].save_settings(changed)?
 }
 
-fn set_relay(c: Core, address: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn set_relay(c: Core, address: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     c.shop.with { mut shop => relay_set(mut shop, address)? }
     c.state.with { mut s => s.settings.relay = address.clone() }
     c.changed()
 }
 
-fn forgotten(shop: Shop) needs { std.sys.Fs } fails { shunt.Trouble } {
+fn forgotten(shop: Shop) needs { std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].forget_relay()?
 }
 
-fn own_log_sent(mut shop: Shop) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn own_log_sent(mut shop: Shop) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].sent(shop.stores[0].next_seq - 1)?
 }
 
-fn connect(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, address: str, code: str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn connect(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, address: str, code: str) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     if lane.link.is_some() && !lane.refused { fail .Refused { why: "this device is connected to a relay already. Disconnect first" } }
-    let base = shunt.link_address(address)?
+    let base = angio.link_address(address)?
     let now = named(c)?
     let vault = vault_now()?
     prepare_link_folder(c)
-    let made: shunt.LinkVault = match try shunt.link_create_vault(base, link_folder(c), work, code.trim(), now.vault) {
+    let made: angio.LinkVault = match try angio.link_create_vault(base, link_folder(c), work, code.trim(), now.vault) {
         .Ok(found) => found.clone()
         .Err(e) => {
             if e is .Refused { why } && why.contains("(403)") { fail .Refused { why: "This relay already has its first device. Add this one from there" } }
@@ -270,7 +270,7 @@ fn connect(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.M
     note(c, "relay connected", "")
 }
 
-fn keys_taken(mut shop: Shop, vault: VaultEntry, sealed: Vec<u8>) needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn keys_taken(mut shop: Shop, vault: VaultEntry, sealed: Vec<u8>) needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let keys = epoch_keys(vault.epochs)?
     for key in keys {
@@ -279,7 +279,7 @@ fn keys_taken(mut shop: Shop, vault: VaultEntry, sealed: Vec<u8>) needs { shunt.
     shop.stores[0].set_recovery(sealed.view_of())?
 }
 
-fn same_vault(c: Core, invite: shunt.PairInvite, own: shunt.DeviceKeys) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn same_vault(c: Core, invite: angio.PairInvite, own: angio.DeviceKeys) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let vault = vault_now()?
     for line in entry_keys(invite) {
         let held = false
@@ -295,12 +295,12 @@ fn same_vault(c: Core, invite: shunt.PairInvite, own: shunt.DeviceKeys) needs { 
     c.shop.with { mut shop => keys_taken(mut shop, vault, sealed)? }
 }
 
-fn join(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, line: str) -> str needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn join(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, line: str) -> str needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     if lane.link.is_some() && !lane.refused { fail .Refused { why: "this device is connected to a relay already. Disconnect first" } }
     let now = named(c)?
     if joining_of(c.setup.folder).is_some() { fail .Refused { why: "the clips of the last join are still being brought along" } }
     prepare_link_folder(c)
-    let joined: shunt.LinkJoined = match try shunt.link_join("", link_folder(c), work, line.trim(), shown_name(c), c.setup.platform) {
+    let joined: angio.LinkJoined = match try angio.link_join("", link_folder(c), work, line.trim(), shown_name(c), c.setup.platform) {
         .Ok(found) => found
         .Err(e) => {
             if e is .Missing { .. } { fail .Refused { why: "This code does not work any more. Ask the other device for a new one" } }
@@ -308,7 +308,7 @@ fn join(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mute
         }
     }
     let invite = joined.invite.clone()
-    let address = shunt.link_address(invite.relay)?
+    let address = angio.link_address(invite.relay)?
     if invite.vault == now.vault {
         same_vault(c, invite, joined.own)?
     } else {
@@ -332,11 +332,11 @@ fn join(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mute
     invite.inviter.clone()
 }
 
-fn taken_off(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let _made = shunt.link_revoke(config, work, id)?
+fn taken_off(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, id: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let _made = angio.link_revoke(config, work, id)?
 }
 
-fn leave(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn leave(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let entry = link_of(lane)?
     if !lane.refused && lane.failures == 0 {
         told(c, .Device, "", own_announce(c, lane, true)?)?
@@ -357,7 +357,7 @@ fn leave(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mut
         }
         let _off = try taken_off(config_of(c, lane)?, work, entry.id)
     }
-    shunt.Keyring.forget(LINK_NAME)?
+    angio.Keyring.forget(LINK_NAME)?
     c.shop.with { shop => forgotten(shop)? }
     set_relay(c, "")?
     reload(c, h, mut lane)

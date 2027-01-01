@@ -1,14 +1,14 @@
 "use strict";
 
 const api = globalThis.browser ?? globalThis.chrome;
-const HOST = "io.github.stevebenner.shunt";
+const HOST = "io.github.stevebenner.angio";
 const SITES = { "claude.ai": "claude", "chatgpt.com": "chatgpt" };
 const PATTERNS = ["https://claude.ai/*", "https://chatgpt.com/*"];
 const CHATS_MAX = 8;
 const TITLE_CHARS = 60;
-const TITLE_OPEN = "Open Shunt";
-const TITLE_AWAY = "Shunt does not run. Start Shunt.";
-const TITLE_MISSING = "Shunt is not set up for this browser. Install Shunt.";
+const TITLE_OPEN = "Open Angio";
+const TITLE_AWAY = "Angio does not run. Start Angio.";
+const TITLE_MISSING = "Angio is not set up for this browser. Install Angio.";
 
 const seen = new Map();
 let port = null;

@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const CALENDAR_DAY_MS: i64 = 86_400_000
 priv const CALENDAR_MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]

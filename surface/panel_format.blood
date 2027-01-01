@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const DAY_MS: i64 = 86_400_000
 priv const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -74,7 +74,7 @@ pub fn clock_words(at_ms: i64, zone_s: i64) -> str {
     "$hour:$pad$minute"
 }
 
-pub fn kind_words(kind: shunt.Kind) -> str {
+pub fn kind_words(kind: angio.Kind) -> str {
     match kind {
         .Text => "Text",
         .Rich => "Formatted text",
@@ -88,7 +88,7 @@ pub fn kind_words(kind: shunt.Kind) -> str {
     }
 }
 
-pub fn kind_glyph(kind: shunt.Kind) -> Glyph {
+pub fn kind_glyph(kind: angio.Kind) -> Glyph {
     match kind {
         .Text | .Rich => .Text,
         .Image => .Picture,
@@ -102,7 +102,7 @@ pub fn kind_glyph(kind: shunt.Kind) -> Glyph {
 }
 
 pub fn rule_sentence(rule: str) -> str {
-    let words = shunt.rule_words(rule)
+    let words = angio.rule_words(rule)
     if words.is_empty() { return "Marked as sensitive" }
     if words.starts_with("A ") || words.starts_with("An ") {
         let rest = words[1u64..words.len()].clone()
@@ -135,12 +135,12 @@ pub fn parse_color(text: str) -> Option<ui.Color> {
     .Some(ui.Color.from_rgb(rgb, 1.0))
 }
 
-pub fn trouble_words(t: shunt.Trouble) -> str {
+pub fn trouble_words(t: angio.Trouble) -> str {
     match t {
         .Missing { what } => "The $what is no longer there",
         .Refused { why } => why.clone(),
         .Broken { why } => why.clone(),
-        .TooLarge { bytes } => "This clip is ${size_words(bytes)}. Shunt keeps clips up to 64 MB",
+        .TooLarge { bytes } => "This clip is ${size_words(bytes)}. Angio keeps clips up to 64 MB",
         .TimedOut { what } => "$what took too long",
         .Unsupported { what } => "$what is not supported here",
         .Away { what } => "$what is away",

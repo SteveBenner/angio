@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Shunt
+Name=Angio
 GenericName=Clipboard manager
-Exec=shunt
-Icon=io.github.SteveBenner.Shunt
+Exec=angio
+Icon=io.github.SteveBenner.Angio
 Terminal=false
-StartupWMClass=shunt
+StartupWMClass=angio
 Categories=Utility;
 Keywords=clipboard;copy;paste;history;

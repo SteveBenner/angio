@@ -1,4 +1,4 @@
-namespace shunt
+namespace angio
 
 priv const SENSE_TYPES: str = " string str &str bool boolean int integer number float double bytes text char secretstr object any unknown never void option vec array uuid password token secret "
 

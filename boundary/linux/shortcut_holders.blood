@@ -1,4 +1,4 @@
-namespace shunt.shortcut
+namespace angio.shortcut
 
 const GRANT_SCHEMA: str = "org.gnome.settings-daemon.global-shortcuts.application"
 const GRANTS_SCHEMA: str = "org.gnome.settings-daemon.global-shortcuts"
@@ -25,20 +25,20 @@ fn grant_keys(value: str) -> Vec<Keys> {
 }
 
 pub fn granted(env: std.sys.EnvMap, app_id: str) -> Option<Keys> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let read: Result<str, shunt.Trouble> = try gsettings(env, ["get", grant_target(app_id), "shortcuts"])
+    let read: Result<str, angio.Trouble> = try gsettings(env, ["get", grant_target(app_id), "shortcuts"])
     let .Ok(value) = read else { return .None }
     for keys in grant_keys(value) { return .Some(keys.clone()) }
     .None
 }
 
-pub fn align(env: std.sys.EnvMap, app_id: str, spoken: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+pub fn align(env: std.sys.EnvMap, app_id: str, spoken: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     let keys = wanted(spoken)?
     let .Some(held) = granted(env, app_id) else { return }
     if held == keys { return }
     let value = "[('$ID', {'shortcuts': <[${quoted(accelerator(keys))}]>, 'description': <${quoted(TITLE)}>})]"
     let _ = gsettings(env, ["set", grant_target(app_id), "shortcuts", value])?
     if granted(env, app_id) is .Some(now) && now == keys { return }
-    fail shunt.Trouble.Broken { why: "the desktop did not keep the new keys" }
+    fail angio.Trouble.Broken { why: "the desktop did not keep the new keys" }
 }
 
 fn desktop_folders(env: std.sys.EnvMap) -> Vec<str> {
@@ -88,7 +88,7 @@ fn setting_of(listing: str, key: str) -> str {
     ""
 }
 
-fn custom_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+fn custom_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     for path in bindings(env)? {
         if path == BINDING_PATH { continue }
         let listing = gsettings(env, ["list-recursively", "$ENTRY_SCHEMA:$path"])?
@@ -100,7 +100,7 @@ fn custom_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sys
     .None
 }
 
-fn granted_holder(env: std.sys.EnvMap, app_id: str, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+fn granted_holder(env: std.sys.EnvMap, app_id: str, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     for other in listed(gsettings(env, ["get", GRANTS_SCHEMA, "applications"])?) {
         if other == app_id { continue }
         let value = gsettings(env, ["get", grant_target(other), "shortcuts"])?
@@ -143,7 +143,7 @@ fn schema_owner(env: std.sys.EnvMap, schema: str) -> str {
     }
 }
 
-fn desktop_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
+fn desktop_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
     let listing = gsettings(env, ["list-recursively"])?
     for line in listing.split("\n") {
         if !line.contains("<") || !line.starts_with("org.gnome.") { continue }
@@ -161,11 +161,11 @@ fn desktop_holder(env: std.sys.EnvMap, keys: Keys) -> Option<str> needs { std.sy
 pub fn holder(env: std.sys.EnvMap, app_id: str, spoken: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let .Some(keys) = parse(spoken) else { return .None }
     if known_holder(keys) is .Some(name) { return .Some(name) }
-    let custom: Result<Option<str>, shunt.Trouble> = try custom_holder(env, keys)
+    let custom: Result<Option<str>, angio.Trouble> = try custom_holder(env, keys)
     if custom is .Ok(.Some(name)) { return .Some(name.clone()) }
-    let other: Result<Option<str>, shunt.Trouble> = try granted_holder(env, app_id, keys)
+    let other: Result<Option<str>, angio.Trouble> = try granted_holder(env, app_id, keys)
     if other is .Ok(.Some(name)) { return .Some(name.clone()) }
-    let desktop: Result<Option<str>, shunt.Trouble> = try desktop_holder(env, keys)
+    let desktop: Result<Option<str>, angio.Trouble> = try desktop_holder(env, keys)
     if desktop is .Ok(.Some(name)) { return .Some(name.clone()) }
     .None
 }

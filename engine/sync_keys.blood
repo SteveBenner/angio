@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const LINK_NAME: str = "link"
 const OPEN_MAX: u64 = 4
@@ -50,12 +50,12 @@ struct RevokeText {
     epoch: u32
     sender: str
     winner: str
-    changes: Vec<shunt.EpochChange>
+    changes: Vec<angio.EpochChange>
 }
 
 @derive(std.Json)
 struct IntroText {
-    intros: Vec<shunt.Introduction>
+    intros: Vec<angio.Introduction>
 }
 
 @derive(std.Json)
@@ -86,46 +86,46 @@ fn prepare_link_folder(c: Core) needs { std.sys.Fs } {
     }
 }
 
-fn link_load() -> Option<LinkEntry> needs { shunt.Keyring } fails { shunt.Trouble } {
-    let .Some(data) = shunt.Keyring.load(LINK_NAME)? else { return .None }
+fn link_load() -> Option<LinkEntry> needs { angio.Keyring } fails { angio.Trouble } {
+    let .Some(data) = angio.Keyring.load(LINK_NAME)? else { return .None }
     let .Some(text) = (try std.text.from_utf8_slice(data.view_of())).ok() else { fail broken("the relay entry is not readable") }
     let .Some(entry) = (try std.json.decode<LinkEntry>(text)).ok() else { fail broken("the relay entry is not readable") }
     if entry.schema != 1 { fail broken("the relay entry is from another version") }
     .Some(entry.clone())
 }
 
-fn link_save(entry: LinkEntry) needs { shunt.Keyring } fails { shunt.Trouble } {
+fn link_save(entry: LinkEntry) needs { angio.Keyring } fails { angio.Trouble } {
     let data = std.bytes.of_str(std.json.encode(entry))
-    shunt.Keyring.save(LINK_NAME, data.view_of())?
+    angio.Keyring.save(LINK_NAME, data.view_of())?
 }
 
-fn keep_link(mut lane: SyncLane, move entry: LinkEntry) needs { shunt.Keyring } fails { shunt.Trouble } {
+fn keep_link(mut lane: SyncLane, move entry: LinkEntry) needs { angio.Keyring } fails { angio.Trouble } {
     link_save(entry)?
     lane.link = .Some(move entry)
 }
 
-fn link_of(lane: SyncLane) -> LinkEntry fails { shunt.Trouble } {
+fn link_of(lane: SyncLane) -> LinkEntry fails { angio.Trouble } {
     let .Some(entry) = lane.link else { fail .Away { what: "no relay" } }
     entry.clone()
 }
 
-fn vault_now() -> VaultEntry needs { shunt.Keyring } fails { shunt.Trouble } {
-    let .Some(data) = shunt.Keyring.load(VAULT_NAME)? else { fail .Missing { what: "the keyring entry" } }
+fn vault_now() -> VaultEntry needs { angio.Keyring } fails { angio.Trouble } {
+    let .Some(data) = angio.Keyring.load(VAULT_NAME)? else { fail .Missing { what: "the keyring entry" } }
     read_entry(data)?
 }
 
-fn own_keys() -> shunt.DeviceKeys needs { shunt.Keyring } fails { shunt.Trouble } {
+fn own_keys() -> angio.DeviceKeys needs { angio.Keyring } fails { angio.Trouble } {
     let entry = vault_now()?
-    shunt.DeviceKeys { secret: unhex(entry.secret)?, public: unhex(entry.public)? }
+    angio.DeviceKeys { secret: unhex(entry.secret)?, public: unhex(entry.public)? }
 }
 
-fn pins_of(entry: LinkEntry) -> Vec<shunt.Pinned> fails { shunt.Trouble } {
-    let out: Vec<shunt.Pinned> = []
-    for p in entry.pinned { out.push(shunt.Pinned { id: p.id.clone(), public: unhex(p.public)?, removed: p.removed }) }
+fn pins_of(entry: LinkEntry) -> Vec<angio.Pinned> fails { angio.Trouble } {
+    let out: Vec<angio.Pinned> = []
+    for p in entry.pinned { out.push(angio.Pinned { id: p.id.clone(), public: unhex(p.public)?, removed: p.removed }) }
     out
 }
 
-fn keep_pins(mut entry: LinkEntry, pins: Vec<shunt.Pinned>) {
+fn keep_pins(mut entry: LinkEntry, pins: Vec<angio.Pinned>) {
     for pin in pins {
         let known = false
         for i in 0..entry.pinned.len() {
@@ -157,12 +157,12 @@ fn mark_removed(mut entry: LinkEntry, ids: Vec<str>) {
     }
 }
 
-fn told_held(mut shop: Shop, act: shunt.Act, id: str, text: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn told_held(mut shop: Shop, act: angio.Act, id: str, text: str, at_ms: i64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].tell(act, id, text, at_ms)?
 }
 
-fn told(c: Core, act: shunt.Act, id: str, text: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn told(c: Core, act: angio.Act, id: str, text: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let at_ms = now_ms()
     c.shop.with { mut shop => told_held(mut shop, act, id, text, at_ms)? }
     c.changed()
@@ -176,30 +176,30 @@ fn store_id_of(c: Core, relay: str) -> str {
     relay.clone()
 }
 
-fn introduce_on(c: Core, lane: SyncLane, sender: str, device: str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn introduce_on(c: Core, lane: SyncLane, sender: str, device: str) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let entry = link_of(lane)?
     let public = live_key(entry, device)
     if public.is_empty() { return }
     let own = own_keys()?
     let key = unhex(public)?
-    let intros: Vec<shunt.Introduction> = []
+    let intros: Vec<angio.Introduction> = []
     for other in entry.invited {
         if other == sender || other == device || other == entry.id { continue }
         let theirs = live_key(entry, other)
         if theirs.is_empty() { continue }
         let recipient = unhex(theirs)?
-        intros.push(shunt.introduce_seal(entry.vault, entry.id, own, other, recipient.view_of(), device, key.view_of())?)
+        intros.push(angio.introduce_seal(entry.vault, entry.id, own, other, recipient.view_of(), device, key.view_of())?)
     }
     if intros.is_empty() { return }
     told(c, .Device, store_id_of(c, device), std.json.encode(IntroText { intros }))?
 }
 
-fn met(c: Core, mut lane: SyncLane, intro: shunt.Introduction) -> bool needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn met(c: Core, mut lane: SyncLane, intro: angio.Introduction) -> bool needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let entry = link_of(lane)?
     if intro.recipient != entry.id { return false }
     let own = own_keys()?
     let pins = pins_of(entry)?
-    match try shunt.introduce_accept(intro, entry.vault, entry.id, own, mut pins) {
+    match try angio.introduce_accept(intro, entry.vault, entry.id, own, mut pins) {
         .Ok(new) => {
             if !new { return false }
             keep_pins(mut entry, pins)
@@ -221,7 +221,7 @@ fn met(c: Core, mut lane: SyncLane, intro: shunt.Introduction) -> bool needs { s
     }
 }
 
-fn met_again(c: Core, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn met_again(c: Core, mut lane: SyncLane) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let rounds: u64 = 0
     let more = true
     while more && rounds < INTROS_MAX {
@@ -231,7 +231,7 @@ fn met_again(c: Core, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cyp
         for text in lane.note.intros { waiting.push(text.clone()) }
         lane.note.intros = []
         for text in waiting {
-            if (try std.json.decode<shunt.Introduction>(text)) is .Ok(intro) {
+            if (try std.json.decode<angio.Introduction>(text)) is .Ok(intro) {
                 if met(c, mut lane, intro)? { more = true }
             }
         }
@@ -265,13 +265,13 @@ fn all_removed(said: RevokeText) -> Vec<str> {
     out
 }
 
-fn recovery_held(mut shop: Shop, epoch: u32, key: Vec<u8>, sealed: Vec<u8>) needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn recovery_held(mut shop: Shop, epoch: u32, key: Vec<u8>, sealed: Vec<u8>) needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].set_recovery(sealed.view_of())?
     if shop.stores[0].keys.newest() < epoch { shop.stores[0].add_epoch(epoch, key.view_of())? }
 }
 
-fn learn_key(c: Core, mut lane: SyncLane, move entry: LinkEntry, epoch: u32, key: Vec<u8>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn learn_key(c: Core, mut lane: SyncLane, move entry: LinkEntry, epoch: u32, key: Vec<u8>) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let vault = vault_now()?
     let held = false
     for line in vault.epochs {
@@ -287,11 +287,11 @@ fn learn_key(c: Core, mut lane: SyncLane, move entry: LinkEntry, epoch: u32, key
     note(c, "new key", "")
 }
 
-fn pass_key_on(c: Core, lane: SyncLane, said: RevokeText, removed_store: str, key: Vec<u8>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn pass_key_on(c: Core, lane: SyncLane, said: RevokeText, removed_store: str, key: Vec<u8>) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let entry = link_of(lane)?
     let own = own_keys()?
     let gone = all_removed(said)
-    let changes: Vec<shunt.EpochChange> = []
+    let changes: Vec<angio.EpochChange> = []
     for other in entry.invited {
         if other == entry.id || other == said.sender || gone.contains(other) { continue }
         let served = false
@@ -305,14 +305,14 @@ fn pass_key_on(c: Core, lane: SyncLane, said: RevokeText, removed_store: str, ke
         for id in gone {
             if id != entry.id && id != other { without.push(id.clone()) }
         }
-        changes.push(shunt.epoch_seal(key.view_of(), said.epoch.to_u64(), entry.vault, entry.id, own, other, recipient.view_of(), without.view_of())?)
+        changes.push(angio.epoch_seal(key.view_of(), said.epoch.to_u64(), entry.vault, entry.id, own, other, recipient.view_of(), without.view_of())?)
     }
     if changes.is_empty() { return }
     let text = std.json.encode(RevokeText { removed: said.removed.clone(), epoch: said.epoch, sender: entry.id.clone(), winner: said.sender.clone(), changes })
     told(c, .Revoke, removed_store, text)?
 }
 
-fn taken_key(c: Core, mut lane: SyncLane, said: RevokeText, removed_store: str, current: u32) -> Heeded needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn taken_key(c: Core, mut lane: SyncLane, said: RevokeText, removed_store: str, current: u32) -> Heeded needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let entry = link_of(lane)?
     let mine: Option<u64> = .None
     for i in 0..said.changes.len() {
@@ -322,7 +322,7 @@ fn taken_key(c: Core, mut lane: SyncLane, said: RevokeText, removed_store: str, 
     let own = own_keys()?
     let pins = pins_of(entry)?
     let key: Vec<u8> = []
-    match try shunt.epoch_accept(said.changes[at], entry.vault, entry.id, own, current.to_u64(), mut pins) {
+    match try angio.epoch_accept(said.changes[at], entry.vault, entry.id, own, current.to_u64(), mut pins) {
         .Ok(found) => { key = found.clone() }
         .Err(e) => return Heeded { held: e is .Missing { .. } }
     }
@@ -342,7 +342,7 @@ fn taken_key(c: Core, mut lane: SyncLane, said: RevokeText, removed_store: str, 
     Heeded {}
 }
 
-fn revoke_heard(c: Core, mut lane: SyncLane, removed_store: str, said: RevokeText) -> Heeded needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn revoke_heard(c: Core, mut lane: SyncLane, removed_store: str, said: RevokeText) -> Heeded needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let entry = link_of(lane)?
     let current = named(c)?.newest
     let winner = winner_of(lane, said.epoch)
@@ -391,7 +391,7 @@ fn revoke_heard(c: Core, mut lane: SyncLane, removed_store: str, said: RevokeTex
     taken_key(c, mut lane, said, removed_store, current)?
 }
 
-fn heed(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, heard: Vec<shunt.Change>) -> Heeded needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn heed(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, heard: Vec<angio.Change>) -> Heeded needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let out = Heeded {}
     for change in heard {
         if change.act == .Device && !change.id.is_empty() {
@@ -412,7 +412,7 @@ fn heed(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.
     out
 }
 
-fn rotate(c: Core, mut lane: SyncLane, removed: str, removed_store: str) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn rotate(c: Core, mut lane: SyncLane, removed: str, removed_store: str) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let entry = link_of(lane)?
     let current = named(c)?.newest
     let own = own_keys()?
@@ -420,10 +420,10 @@ fn rotate(c: Core, mut lane: SyncLane, removed: str, removed_store: str) needs {
     let also: Vec<str> = [removed.clone()]
     let said = c.shop.with { shop => announced_held(shop) }
     for a in said {
-        if a.said.left && a.said.relay != entry.id && a.said.relay != removed && !live_key(entry, a.said.relay).is_empty() && also.len() < shunt.PAIR_PEERS_MAX { also.push(a.said.relay.clone()) }
+        if a.said.left && a.said.relay != entry.id && a.said.relay != removed && !live_key(entry, a.said.relay).is_empty() && also.len() < angio.PAIR_PEERS_MAX { also.push(a.said.relay.clone()) }
     }
     let pins = pins_of(entry)?
-    let changes = shunt.epoch_rotate(key.view_of(), entry.vault, entry.id, own, current.to_u64(), also.view_of(), mut pins)?
+    let changes = angio.epoch_rotate(key.view_of(), entry.vault, entry.id, own, current.to_u64(), also.view_of(), mut pins)?
     let epoch = current + 1u32
     let text = std.json.encode(RevokeText { removed: removed.clone(), epoch, sender: entry.id.clone(), winner: "", changes })
     entry.pending = .Some(LinkPending { epoch, key: std.enc.hex_str(key.view_of()), removed: removed.clone(), store: removed_store.clone(), also, text: text.clone() })
@@ -439,15 +439,15 @@ fn revoke_told(shop: Shop, text: str) -> bool {
     false
 }
 
-fn retell_pending(c: Core, lane: SyncLane) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn retell_pending(c: Core, lane: SyncLane) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let .Some(entry) = lane.link else { return }
     let .Some(pending) = entry.pending else { return }
     if (c.shop.with { shop => revoke_told(shop, pending.text) }) { return }
     told(c, .Revoke, pending.store, pending.text)?
 }
 
-fn revoked_at_relay(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    match try shunt.link_revoke(config, work, id) {
+fn revoked_at_relay(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, id: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    match try angio.link_revoke(config, work, id) {
         .Ok(made) => made.clone()
         .Err(e) => {
             if !(e is .Missing { .. }) { fail e.clone() }
@@ -457,7 +457,7 @@ fn revoked_at_relay(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mut
     }
 }
 
-fn drop_open(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, device: str) needs { shunt.Keyring, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn drop_open(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, device: str) needs { angio.Keyring, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let _made = revoked_at_relay(config_of(c, lane)?, work, device)?
     let entry = link_of(lane)?
     let kept: Vec<LinkOpen> = []
@@ -468,11 +468,11 @@ fn drop_open(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<s
     keep_link(mut lane, move entry)?
 }
 
-fn welcomed(c: Core, mut lane: SyncLane, answer: shunt.PairAnswer) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn welcomed(c: Core, mut lane: SyncLane, answer: angio.PairAnswer) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let entry = link_of(lane)?
     let own = own_keys()?
     let pins = pins_of(entry)?
-    let intros = shunt.introduce_paired(answer, entry.vault, entry.id, own, mut pins)?
+    let intros = angio.introduce_paired(answer, entry.vault, entry.id, own, mut pins)?
     keep_pins(mut entry, pins)
     for i in 0..entry.pinned.len() {
         if entry.pinned[i].id != answer.device { continue }
@@ -492,7 +492,7 @@ fn welcomed(c: Core, mut lane: SyncLane, answer: shunt.PairAnswer) needs { shunt
     c.changed()
 }
 
-fn await_answers(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn await_answers(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let .Some(entry) = lane.link else { return }
     if entry.open.is_empty() { return }
     let waiting: Vec<LinkOpen> = []
@@ -502,8 +502,8 @@ fn await_answers(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mut
             drop_open(c, mut lane, work, open.device)?
             continue
         }
-        let invitation = shunt.LinkInvitation { code: open.code.clone(), line: "", device: open.device.clone() }
-        match try shunt.link_answer(config_of(c, lane)?, work, invitation) {
+        let invitation = angio.LinkInvitation { code: open.code.clone(), line: "", device: open.device.clone() }
+        match try angio.link_answer(config_of(c, lane)?, work, invitation) {
             .Ok(found) => {
                 if found is .Some(answer) { welcomed(c, mut lane, answer)? }
             }
@@ -519,7 +519,7 @@ fn await_answers(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mut
     }
 }
 
-fn invite(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> str needs { shunt.Keyring, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn invite(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) -> str needs { angio.Keyring, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let entry = link_of(lane)?
     if lane.refused { fail .Refused { why: LINK_WORDS } }
     if entry.pending.is_some() { fail .Away { what: "a key change is on its way. Try again in a moment" } }
@@ -534,22 +534,22 @@ fn invite(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shun
     let keys: Vec<Vec<u8>> = []
     for line in lines { keys.push(unhex(vault.epochs[line.1].key)?) }
     let pins = pins_of(entry)?
-    let share = shunt.LinkShare {
+    let share = angio.LinkShare {
         vault: entry.vault.clone(),
         inviter: shown_name(c),
         inviter_device: entry.id.clone(),
         first_epoch: lines[0].0.to_u64(),
         keys,
-        devices: shunt.pair_peers(pins.view_of()),
-        removed: shunt.pair_removed(pins.view_of()),
+        devices: angio.pair_peers(pins.view_of()),
+        removed: angio.pair_removed(pins.view_of()),
     }
-    let made = shunt.link_invite(config_of(c, lane)?, work, share)?
-    entry.open.push(LinkOpen { code: made.code.clone(), device: made.device.clone(), until_ms: now_ms() + shunt.PAIR_CODE_MS })
+    let made = angio.link_invite(config_of(c, lane)?, work, share)?
+    entry.open.push(LinkOpen { code: made.code.clone(), device: made.device.clone(), until_ms: now_ms() + angio.PAIR_CODE_MS })
     keep_link(mut lane, move entry)?
     made.line.clone()
 }
 
-fn remove_device(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str) -> Vec<shunt.DeviceInfo> needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn remove_device(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, id: str) -> Vec<angio.DeviceInfo> needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let entry = link_of(lane)?
     if lane.refused { fail .Refused { why: LINK_WORDS } }
     let relay = id.clone()
@@ -576,7 +576,7 @@ fn remove_device(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.
     let rounds: u64 = 0
     while rounds < DRAIN_MAX && send_step(c, mut lane, work)? { rounds += 1 }
     drain(c, h, mut lane, work)?
-    let also: Vec<shunt.DeviceInfo> = []
+    let also: Vec<angio.DeviceInfo> = []
     let others = c.shop.with { shop => announced_held(shop) }
     for d in faces_of(c, lane) {
         if d.this_one { continue }

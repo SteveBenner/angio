@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const IMAGE_TEXT_MAX: u64 = 65_536
 
@@ -7,7 +7,7 @@ struct Seen {
     data: Vec<u8>
 }
 
-fn image_of(shop: Shop, id: str) -> Seen needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn image_of(shop: Shop, id: str) -> Seen needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let clip = shop.stores[0].clip(id, .User)?
     for f in clip.formats {
@@ -16,14 +16,14 @@ fn image_of(shop: Shop, id: str) -> Seen needs { shunt.store.Cypher, std.sys.Fs 
     fail .Missing { what: "image" }
 }
 
-fn text_held(mut shop: Shop, id: str, text: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn text_held(mut shop: Shop, id: str, text: str, at_ms: i64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].change(.ImageText, id, text, at_ms)?
 }
 
-fn read_one(c: Core, id: str) needs { shunt.ImageReader, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn read_one(c: Core, id: str) needs { angio.ImageReader, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let seen = c.shop.with { shop => image_of(shop, id)? }
-    let text = shunt.ImageReader.text(seen.data, seen.mime)?
+    let text = angio.ImageReader.text(seen.data, seen.mime)?
     if text.len() > IMAGE_TEXT_MAX { text = std.text.from_utf8_lossy(std.bytes.of_str(text).view_of()[0..IMAGE_TEXT_MAX]) }
     let at_ms = now_ms()
     c.shop.with { mut shop => text_held(mut shop, id, text, at_ms)? }
@@ -31,20 +31,20 @@ fn read_one(c: Core, id: str) needs { shunt.ImageReader, shunt.store.Cypher, std
     judge_again(c, id)
 }
 
-fn reader_first_look(c: Core) needs { shunt.ImageReader } {
-    let there = shunt.ImageReader.present()
-    let help = if there { shunt.ReaderHelp {} } else { shunt.ImageReader.help() }
+fn reader_first_look(c: Core) needs { angio.ImageReader } {
+    let there = angio.ImageReader.present()
+    let help = if there { angio.ReaderHelp {} } else { angio.ImageReader.help() }
     c.state.with { mut s =>
         s.can_read = there
-        s.reader = shunt.desk.Reader { step: if there { .Ready } else { .Missing }, command: help.command.clone(), can_install: help.can_install }
+        s.reader = angio.desk.Reader { step: if there { .Ready } else { .Missing }, command: help.command.clone(), can_install: help.can_install }
     }
     c.touched()
 }
 
 fn look_for_reader(c: Core) { let _queued = c.images.send("") }
 
-fn install_reader(c: Core) needs { shunt.ImageReader, std.sys.Fs, std.sys.Clock } {
-    let done = try shunt.ImageReader.install { => c.is_closing() }
+fn install_reader(c: Core) needs { angio.ImageReader, std.sys.Fs, std.sys.Clock } {
+    let done = try angio.ImageReader.install { => c.is_closing() }
     if done is .Err(e) {
         note(c, "text reader not installed", trouble_name(e))
         let why = match e {
@@ -59,9 +59,9 @@ fn install_reader(c: Core) needs { shunt.ImageReader, std.sys.Fs, std.sys.Clock 
     }
 }
 
-fn reader_turn(c: Core) needs { shunt.ImageReader, shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+fn reader_turn(c: Core) needs { angio.ImageReader, angio.store.Cypher, std.sys.Fs, std.sys.Clock } {
     if (c.state.with { s => s.reader.step == .Installing }) { install_reader(c) }
-    if c.is_closing() || !shunt.ImageReader.present() {
+    if c.is_closing() || !angio.ImageReader.present() {
         let silent = c.state.with { mut s =>
             let found = s.reader.step == .Installing
             if found {
@@ -86,7 +86,7 @@ fn reader_turn(c: Core) needs { shunt.ImageReader, shunt.store.Cypher, std.sys.F
     for id in (c.shop.with { shop => unread_images(shop) }) { let _queued = c.images.send(id.clone()) }
 }
 
-pub fn images_lane(c: Core) needs { shunt.ImageReader, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub fn images_lane(c: Core) needs { angio.ImageReader, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     while !c.is_closing() {
         match try c.images.recv() {
             .Ok(id) => {

@@ -1,4 +1,4 @@
-namespace shunt.host.linux
+namespace angio.host.linux
 
 const SETTINGS_IFACE: str = "org.freedesktop.portal.Settings"
 const APPEARANCE: str = "org.freedesktop.appearance"
@@ -19,7 +19,7 @@ struct Bell {
 }
 
 struct Wants {
-    mood: shunt.tray_app.Mood
+    mood: angio.tray_app.Mood
     keys: str
     listening: bool
 }
@@ -66,7 +66,7 @@ fn rest(fd: i32, bell: Bell, wait_ns: u64) needs { std.sys.Poll, std.sys.Net, st
     bell.hush()
 }
 
-fn tray_served(mut tray: shunt.tray_app.Tray, wants: std.sync.Mutex<Wants>, bell: Bell, move shown: shunt.tray_app.Mood, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+fn tray_served(mut tray: angio.tray_app.Tray, wants: std.sync.Mutex<Wants>, bell: Bell, move shown: angio.tray_app.Mood, hear: (angio.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
     let worn = shown
     loop {
         if !hear(.Nothing) { return false }
@@ -80,10 +80,10 @@ fn tray_served(mut tray: shunt.tray_app.Tray, wants: std.sync.Mutex<Wants>, bell
     }
 }
 
-fn tray_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+fn tray_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (angio.host.Signal) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
     while hear(.Nothing) {
         let mood = wants.with { w => w.mood }
-        let shown = try shunt.tray_app.show(env, mood)
+        let shown = try angio.tray_app.show(env, mood)
         if move shown is .Ok(tray) {
             let going = try tray_served(mut tray, wants, bell, mood, hear)
             tray.end()
@@ -95,27 +95,27 @@ fn tray_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear
 
 fn wanted_keys(wants: std.sync.Mutex<Wants>) -> str { wants.with { w => w.keys.clone() } }
 
-fn bind_custom(env: std.sys.EnvMap, program: str, spoken: str) -> shunt.host.Keys needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let bound: Result<(), shunt.Trouble> = try shunt.shortcut.custom_binding(env, program, spoken, true)
+fn bind_custom(env: std.sys.EnvMap, program: str, spoken: str) -> angio.host.Keys needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let bound: Result<(), angio.Trouble> = try angio.shortcut.custom_binding(env, program, spoken, true)
     if bound is .Ok(_) { .Custom } else { .Missing }
 }
 
 fn unbind_custom(env: std.sys.EnvMap, program: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let _gone: Result<(), shunt.Trouble> = try shunt.shortcut.custom_binding(env, program, "", false)
+    let _gone: Result<(), angio.Trouble> = try angio.shortcut.custom_binding(env, program, "", false)
 }
 
 fn has_custom(env: std.sys.EnvMap) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let there: Result<bool, shunt.Trouble> = try shunt.shortcut.custom_present(env)
+    let there: Result<bool, angio.Trouble> = try angio.shortcut.custom_present(env)
     there is .Ok(true)
 }
 
 fn other_keys(env: std.sys.EnvMap, spoken: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let .Some(held) = shunt.shortcut.granted(env, shunt.host.APP_ID) else { return .None }
-    if shunt.shortcut.parse(spoken) is .Some(keys) && keys == held { return .None }
-    .Some(shunt.shortcut.spoken(held))
+    let .Some(held) = angio.shortcut.granted(env, angio.host.APP_ID) else { return .None }
+    if angio.shortcut.parse(spoken) is .Some(keys) && keys == held { return .None }
+    .Some(angio.shortcut.spoken(held))
 }
 
-fn keys_served(mut listener: shunt.shortcut.Listener, env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, spoken: str, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { shunt.Trouble } {
+fn keys_served(mut listener: angio.shortcut.Listener, env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, spoken: str, hear: (angio.host.Signal) -> bool) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } fails { angio.Trouble } {
     loop {
         if !hear(.Nothing) { return false }
         if listener.turn()? > 0 && !hear(.Pressed { held: true }) { return false }
@@ -128,7 +128,7 @@ fn keys_served(mut listener: shunt.shortcut.Listener, env: std.sys.EnvMap, wants
     }
 }
 
-fn keys_lane(env: std.sys.EnvMap, program: str, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+fn keys_lane(env: std.sys.EnvMap, program: str, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (angio.host.Signal) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
     let settled = ""
     while hear(.Nothing) {
         let spoken = wanted_keys(wants)
@@ -140,18 +140,18 @@ fn keys_lane(env: std.sys.EnvMap, program: str, wants: std.sync.Mutex<Wants>, be
             rest(-1, bell, LOOK_NS)
             continue
         }
-        let aligned: Result<(), shunt.Trouble> = try shunt.shortcut.align(env, shunt.host.APP_ID, spoken)
+        let aligned: Result<(), angio.Trouble> = try angio.shortcut.align(env, angio.host.APP_ID, spoken)
         if aligned is .Err(_) {
             settled = spoken.clone()
             if !hear(.Bound { keys: .Missing }) { return }
             continue
         }
-        let opened = try shunt.shortcut.listen(env, shunt.host.APP_ID, spoken)
+        let opened = try angio.shortcut.listen(env, angio.host.APP_ID, spoken)
         match move opened {
             .Ok(listener) => {
                 if has_custom(env) { unbind_custom(env, program) }
                 let told = hear(.Bound { keys: .Ready })
-                let going: Result<bool, shunt.Trouble> = if told { try keys_served(mut listener, env, wants, bell, spoken, hear) } else { .Ok(false) }
+                let going: Result<bool, angio.Trouble> = if told { try keys_served(mut listener, env, wants, bell, spoken, hear) } else { .Ok(false) }
                 let down = listener.is_down()
                 listener.end()
                 if going is .Ok(false) { return }
@@ -177,13 +177,13 @@ fn keys_lane(env: std.sys.EnvMap, program: str, wants: std.sync.Mutex<Wants>, be
 
 fn is_listening(wants: std.sync.Mutex<Wants>) -> bool { wants.with { w => w.listening } }
 
-fn struck(keys: shunt.shortcut.Keys) -> shunt.host.Signal {
+fn struck(keys: angio.shortcut.Keys) -> angio.host.Signal {
     let plain = !keys.ctrl && !keys.alt && !keys.logo
     if plain && (keys.key == "Escape" || keys.key == "Tab") { return .Struck { keys: "" } }
-    .Struck { keys: shunt.shortcut.spoken(keys) }
+    .Struck { keys: angio.shortcut.spoken(keys) }
 }
 
-fn ear_served(mut ear: shunt.x11.panel.Ear, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn ear_served(mut ear: angio.x11.panel.Ear, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (angio.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let began = std.sys.Clock.now()
     while is_listening(wants) {
         if !hear(.Nothing) { return false }
@@ -197,13 +197,13 @@ fn ear_served(mut ear: shunt.x11.panel.Ear, wants: std.sync.Mutex<Wants>, bell: 
     true
 }
 
-fn ear_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+fn ear_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear: (angio.host.Signal) -> bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
     let served = false
     while hear(.Nothing) {
         let wanted = is_listening(wants)
         if wanted && !served {
             served = true
-            let opened = try shunt.x11.panel.listen(env, shunt.host.SETTINGS_TITLE, std.sys.Process.pid())
+            let opened = try angio.x11.panel.listen(env, angio.host.SETTINGS_TITLE, std.sys.Process.pid())
             if move opened is .Ok(ear) {
                 let going = try ear_served(mut ear, wants, bell, hear)
                 ear.end()
@@ -216,14 +216,14 @@ fn ear_lane(env: std.sys.EnvMap, wants: std.sync.Mutex<Wants>, bell: Bell, hear:
     }
 }
 
-fn look_of(name: str, value: blib_linux_desk.dbus.Value) -> shunt.host.Signal {
+fn look_of(name: str, value: blib_linux_desk.dbus.Value) -> angio.host.Signal {
     let number = value.as_number()
     if name == "color-scheme" { return .Dark { on: number == 1 } }
     if name == "reduced-motion" { return .Reduced { on: number == 1 } }
     .Nothing
 }
 
-fn look_served(mut portal: blib_linux_desk.portal.Portal, bell: Bell, hear: (shunt.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
+fn look_served(mut portal: blib_linux_desk.portal.Portal, bell: Bell, hear: (angio.host.Signal) -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { blib_linux_desk.Trouble } {
     portal.listen(SETTINGS_IFACE, "SettingChanged")?
     let spaces = blib_linux_desk.dbus.Value.Array { of: "s", items: [blib_linux_desk.dbus.text(APPEARANCE)] }
     let answer = portal.invoke(SETTINGS_IFACE, "ReadAll", [spaces], CALL_NS)?
@@ -242,9 +242,9 @@ fn look_served(mut portal: blib_linux_desk.portal.Portal, bell: Bell, hear: (shu
     }
 }
 
-fn look_lane(env: std.sys.EnvMap, bell: Bell, hear: (shunt.host.Signal) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn look_lane(env: std.sys.EnvMap, bell: Bell, hear: (angio.host.Signal) -> bool) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     while hear(.Nothing) {
-        let opened = try blib_linux_desk.portal.open(shunt.linux.bus_address(env), shunt.host.APP_ID, CALL_NS)
+        let opened = try blib_linux_desk.portal.open(angio.linux.bus_address(env), angio.host.APP_ID, CALL_NS)
         if move opened is .Ok(portal) {
             let going = try look_served(mut portal, bell, hear)
             portal.close()
@@ -260,13 +260,13 @@ fn host_name() -> str needs { std.sys.Fs } {
     ""
 }
 
-fn open_with_system(env: std.sys.EnvMap, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { shunt.Trouble } {
-    let .Some(program) = shunt.linux.find_program(env, "xdg-open") else { fail shunt.Trouble.Missing { what: "xdg-open" } }
-    let ask = blib_linux_desk.child.Ask { argv: [program, path.clone()], env: .Some(shunt.linux.child_env(env)), limit_bytes: TOOL_BYTES, timeout_ms: TOOL_MS }
+fn open_with_system(env: std.sys.EnvMap, path: str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { angio.Trouble } {
+    let .Some(program) = angio.linux.find_program(env, "xdg-open") else { fail angio.Trouble.Missing { what: "xdg-open" } }
+    let ask = blib_linux_desk.child.Ask { argv: [program, path.clone()], env: .Some(angio.linux.child_env(env)), limit_bytes: TOOL_BYTES, timeout_ms: TOOL_MS }
     let ran: Result<blib_linux_desk.child.Output, blib_linux_desk.Trouble> = try blib_linux_desk.child.run(ask, { => false })
     match ran {
-        .Err(e) => fail shunt.linux.from_desk(e)
-        .Ok(output) => if !output.ok() { fail shunt.Trouble.Refused { why: "the file could not be opened" } }
+        .Err(e) => fail angio.linux.from_desk(e)
+        .Ok(output) => if !output.ok() { fail angio.Trouble.Refused { why: "the file could not be opened" } }
     }
 }
 
@@ -279,7 +279,7 @@ pub struct Wires {
 }
 
 pub fn new_wires() -> Wires needs { std.sys.Unix } {
-    Wires { wants: std.sync.Mutex.new(Wants { mood: shunt.tray_app.Mood {}, keys: "", listening: false }), for_tray: new_bell(), for_keys: new_bell(), for_look: new_bell(), for_ear: new_bell() }
+    Wires { wants: std.sync.Mutex.new(Wants { mood: angio.tray_app.Mood {}, keys: "", listening: false }), for_tray: new_bell(), for_keys: new_bell(), for_look: new_bell(), for_ear: new_bell() }
 }
 
 fn end_wires(move wires: Wires) needs { std.sys.Net } {
@@ -291,30 +291,30 @@ fn end_wires(move wires: Wires) needs { std.sys.Net } {
     for_ear.end()
 }
 
-pub layer shunt.host.Front.Linux(move env: std.sys.EnvMap, move program: str, move given: Wires): shunt.host.Front needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
+pub layer angio.host.Front.Linux(move env: std.sys.EnvMap, move program: str, move given: Wires): angio.host.Front needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process } {
     let wires: Wires = move given
     defer end_wires(move wires)
 
-    fn keep_tray(hear: (shunt.host.Signal) -> bool) { tray_lane(env, wires.wants, wires.for_tray, hear) }
+    fn keep_tray(hear: (angio.host.Signal) -> bool) { tray_lane(env, wires.wants, wires.for_tray, hear) }
 
-    fn keep_keys(hear: (shunt.host.Signal) -> bool) { keys_lane(env, program, wires.wants, wires.for_keys, hear) }
+    fn keep_keys(hear: (angio.host.Signal) -> bool) { keys_lane(env, program, wires.wants, wires.for_keys, hear) }
 
-    fn keep_look(hear: (shunt.host.Signal) -> bool) { look_lane(env, wires.for_look, hear) }
+    fn keep_look(hear: (angio.host.Signal) -> bool) { look_lane(env, wires.for_look, hear) }
 
-    fn keep_ear(hear: (shunt.host.Signal) -> bool) { ear_lane(env, wires.wants, wires.for_ear, hear) }
+    fn keep_ear(hear: (angio.host.Signal) -> bool) { ear_lane(env, wires.wants, wires.for_ear, hear) }
 
     fn hear_keys(on: bool) {
         wires.wants.with { mut w => w.listening = on }
         wires.for_ear.sound()
     }
 
-    fn holder(keys: str) -> Option<str> { shunt.shortcut.holder(env, shunt.host.APP_ID, keys) }
+    fn holder(keys: str) -> Option<str> { angio.shortcut.holder(env, angio.host.APP_ID, keys) }
 
-    fn turn() -> Vec<shunt.host.Signal> { [] }
+    fn turn() -> Vec<angio.host.Signal> { [] }
 
     fn turn_ms() -> Option<i64> { .None }
 
-    fn mood(mood: shunt.tray_app.Mood) {
+    fn mood(mood: angio.tray_app.Mood) {
         wires.wants.with { mut w => w.mood = mood }
         wires.for_tray.sound()
     }
@@ -324,11 +324,11 @@ pub layer shunt.host.Front.Linux(move env: std.sys.EnvMap, move program: str, mo
         wires.for_keys.sound()
     }
 
-    fn dress(title: str, bare: bool) -> bool { shunt.x11.panel.dress(env, title, std.sys.Process.pid(), bare) }
+    fn dress(title: str, bare: bool) -> bool { angio.x11.panel.dress(env, title, std.sys.Process.pid(), bare) }
 
-    fn take_keyboard(title: str) { let _ = shunt.x11.panel.take_keyboard(env, title, std.sys.Process.pid()) }
+    fn take_keyboard(title: str) { let _ = angio.x11.panel.take_keyboard(env, title, std.sys.Process.pid()) }
 
-    fn take_clicks(title: str, at: ui.Rect) { let _ = shunt.x11.panel.take_clicks(env, title, std.sys.Process.pid(), at.x, at.y, at.w, at.h) }
+    fn take_clicks(title: str, at: ui.Rect) { let _ = angio.x11.panel.take_clicks(env, title, std.sys.Process.pid(), at.x, at.y, at.w, at.h) }
 
     fn own_name() -> str { host_name() }
 
@@ -339,5 +339,5 @@ pub layer shunt.host.Front.Linux(move env: std.sys.EnvMap, move program: str, mo
         wires.for_ear.sound()
     }
 
-    fn open_file(path: str) fails { shunt.Trouble } { open_with_system(env, path)? }
+    fn open_file(path: str) fails { angio.Trouble } { open_with_system(env, path)? }
 }

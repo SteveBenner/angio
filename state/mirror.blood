@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 priv const PASS_NS: u64 = 60_000_000_000
 priv const RECOVERY_MAX: u64 = 65_536
@@ -15,7 +15,7 @@ pub linear struct MirrorView {
     keys: Keys
     tips: Vec<Tip>
     dead: Set<str>
-    ranges: Vec<shunt.merge.Range>
+    ranges: Vec<angio.merge.Range>
     blobs: Set<str>
     deletes: u64
     live_bytes: u64
@@ -42,15 +42,15 @@ priv struct Kept {
     end: u64
 }
 
-pub fn recovery_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { shunt.Trouble } {
-    if !exists(path) { fail shunt.Trouble.Missing { what: "recovery file" } }
+pub fn recovery_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { angio.Trouble } {
+    if !exists(path) { fail angio.Trouble.Missing { what: "recovery file" } }
     let len = file_len(path)?
-    if len > RECOVERY_MAX { fail shunt.Trouble.TooLarge { bytes: len } }
+    if len > RECOVERY_MAX { fail angio.Trouble.TooLarge { bytes: len } }
     let data = read_range(path, 0, len)?
     data.into_vec()
 }
 
-priv fn local_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { shunt.Trouble } {
+priv fn local_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { angio.Trouble } {
     match try read_whole(path) {
         .Ok(data) => .Some(data),
         .Err(e) => {
@@ -62,17 +62,17 @@ priv fn local_bytes(path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } f
     }
 }
 
-pub fn Store.set_recovery(s: Store, data: [u8]) needs { std.sys.Fs } fails { shunt.Trouble } {
-    if data.len() > RECOVERY_MAX { fail shunt.Trouble.TooLarge { bytes: data.len() } }
+pub fn Store.set_recovery(s: Store, data: [u8]) needs { std.sys.Fs } fails { angio.Trouble } {
+    if data.len() > RECOVERY_MAX { fail angio.Trouble.TooLarge { bytes: data.len() } }
     replace_file("${s.root}/recovery", data)?
 }
 
-priv fn modified_ns(path: str) -> i64 needs { std.sys.Fs } fails { shunt.Trouble } {
+priv fn modified_ns(path: str) -> i64 needs { std.sys.Fs } fails { angio.Trouble } {
     let st = try { std.sys.Fs.stat(path)? } catch { e => fail io_trouble(e) }
     st.modified.ns
 }
 
-pub fn recovery_from(folder: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn recovery_from(folder: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { angio.Trouble } {
     if exists("$folder/format.json") {
         let own: Vec<Vec<u8>> = [recovery_bytes("$folder/recovery")?]
         return own
@@ -86,7 +86,7 @@ pub fn recovery_from(folder: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { s
     }
     found.sort_by { a, b => b.0.cmp(a.0) }
     let out: Vec<Vec<u8>> = []
-    let trouble: Option<shunt.Trouble> = .None
+    let trouble: Option<angio.Trouble> = .None
     for i in 0..found.len() {
         match try recovery_bytes(found[i].1) {
             .Ok(data) => out.push(data),
@@ -95,7 +95,7 @@ pub fn recovery_from(folder: str) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { s
     }
     if out.is_empty() {
         if trouble is .Some(e) { fail e.clone() }
-        fail shunt.Trouble.Missing { what: "recovery file" }
+        fail angio.Trouble.Missing { what: "recovery file" }
     }
     out
 }
@@ -108,29 +108,33 @@ pub fn read_marker(base: str) -> Option<Marker> needs { std.sys.Fs } {
     (try std.json.decode<Marker>(text)).ok()
 }
 
+const EARLIER_BASES: [str; 2] = ["Shunt", "Perfuse"]
+
 pub fn mirror_base(folder: str) -> str needs { std.sys.Fs } {
-    let base = "$folder/Shunt"
-    let before = "$folder/Perfuse"
-    if !exists(base) && exists("$before/marker.json") {
-        if (try std.sys.Fs.rename(before, base)) is .Err(_) { return before }
+    let base = "$folder/Angio"
+    if exists(base) { return base }
+    for name in EARLIER_BASES {
+        let before = "$folder/$name"
+        if !exists("$before/marker.json") { continue }
+        return if (try std.sys.Fs.rename(before, base)) is .Err(_) { before } else { base }
     }
     base
 }
 
-pub fn Store.setup_mirror(s: Store, place: shunt.MirrorPlace) needs { std.sys.Fs } fails { shunt.Trouble } {
-    if !exists(place.folder) { fail shunt.Trouble.Away { what: "mirror folder" } }
+pub fn Store.setup_mirror(s: Store, place: angio.MirrorPlace) needs { std.sys.Fs } fails { angio.Trouble } {
+    if !exists(place.folder) { fail angio.Trouble.Away { what: "mirror folder" } }
     let base = mirror_base(place.folder)
     if read_marker(base) is .Some(marker) {
-        if marker.vault != s.keys.vault { fail shunt.Trouble.Refused { why: "the folder holds another mirror" } }
+        if marker.vault != s.keys.vault { fail angio.Trouble.Refused { why: "the folder holds another mirror" } }
         return
     }
-    if exists("$base/marker.json") { fail shunt.Trouble.Refused { why: "the folder holds an unreadable marker" } }
+    if exists("$base/marker.json") { fail angio.Trouble.Refused { why: "the folder holds an unreadable marker" } }
     make_dir(base)?
     let marker = Marker { vault: s.keys.vault.clone(), mirror: place.id.clone() }
     place_file("$base/marker.json.${s.device}.tmp", "$base/marker.json", std.bytes.of_str(std.json.encode(marker)))?
 }
 
-pub fn Store.mirror_view(s: Store, _place: shunt.MirrorPlace) -> MirrorView {
+pub fn Store.mirror_view(s: Store, _place: angio.MirrorPlace) -> MirrorView {
     let tips: Vec<Tip> = []
     for i in 0..s.logs.len() {
         tips.push(Tip { device: s.logs[i].device.clone(), seg: s.logs[i].seg, len: s.logs[i].len })
@@ -156,8 +160,8 @@ pub fn MirrorView.release(move v: MirrorView) needs { Cypher } {
     owned.wipe()
 }
 
-priv fn MirrorView.put_checked(v: MirrorView, path: str, data: [u8]) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
-    let tmp = "$path.${v.device}.tmp-shunt"
+priv fn MirrorView.put_checked(v: MirrorView, path: str, data: [u8]) needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
+    let tmp = "$path.${v.device}.tmp-angio"
     drop_file(tmp)?
     append_file(tmp, data) catch {
         e => {
@@ -171,7 +175,7 @@ priv fn MirrorView.put_checked(v: MirrorView, path: str, data: [u8]) needs { Cyp
     sync_dir(std.path.parent(path) ?? ".")?
 }
 
-priv fn MirrorView.put_recovery(v: MirrorView, mine: str) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn MirrorView.put_recovery(v: MirrorView, mine: str) needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let here = "${v.root}/recovery"
     if !exists(here) { return }
     let data = recovery_bytes(here)?
@@ -183,16 +187,16 @@ priv fn MirrorView.put_recovery(v: MirrorView, mine: str) needs { Cypher, std.sy
     v.put_checked(there, data)?
 }
 
-pub fn decode_frame(keys: Keys, device: str, bytes: [u8], f: Frame, path: str) -> shunt.Change needs { Cypher } fails { shunt.Trouble } {
+pub fn decode_frame(keys: Keys, device: str, bytes: [u8], f: Frame, path: str) -> angio.Change needs { Cypher } fails { angio.Trouble } {
     let .Some(plain) = open_frame(keys, device, bytes, f) else { fail broken("damaged log $path") }
-    let change = try { std.json.decode<shunt.Change>(std.text.from_utf8_slice(plain)?)? } catch {
+    let change = try { std.json.decode<angio.Change>(std.text.from_utf8_slice(plain)?)? } catch {
         _ => fail broken("unreadable record in $path")
     }
     wipe(mut plain)
     change
 }
 
-priv fn MirrorView.gone_ids(v: MirrorView, logs: str) -> Set<str> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn MirrorView.gone_ids(v: MirrorView, logs: str) -> Set<str> needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let gone = v.dead.clone()
     if v.ranges.is_empty() { return gone }
     for origin in names_in(logs)? {
@@ -207,7 +211,7 @@ priv fn MirrorView.gone_ids(v: MirrorView, logs: str) -> Set<str> needs { Cypher
                 let change = decode_frame(v.keys, origin, bytes, f, path)?
                 let .Some(clip) = change.clip else { continue }
                 for i in 0..v.ranges.len() {
-                    if shunt.merge.covers(v.ranges[i], clip.made, clip.id) { gone.insert(clip.id.clone()) }
+                    if angio.merge.covers(v.ranges[i], clip.made, clip.id) { gone.insert(clip.id.clone()) }
                 }
             }
         }
@@ -215,7 +219,7 @@ priv fn MirrorView.gone_ids(v: MirrorView, logs: str) -> Set<str> needs { Cypher
     gone
 }
 
-priv fn MirrorView.merged_segment(v: MirrorView, origin: str, there: str, here: [u8], gone: Set<str>) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn MirrorView.merged_segment(v: MirrorView, origin: str, there: str, here: [u8], gone: Set<str>) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let old = if exists(there) { read_whole(there)? } else { std.bytes.Bytes.new() }
     let kept: [u8] = old.view_of()
     let mine = scan_valid(here)
@@ -247,12 +251,12 @@ priv fn MirrorView.merged_segment(v: MirrorView, origin: str, there: str, here: 
     out.into_vec()
 }
 
-priv fn outlived(change: shunt.Change, gone: Set<str>) -> bool {
+priv fn outlived(change: angio.Change, gone: Set<str>) -> bool {
     if change.act == .SendTo || change.act == .Device || change.act == .Revoke { return false }
     !change.id.is_empty() && gone.contains(change.id)
 }
 
-priv fn MirrorView.copy_blob(v: MirrorView, base: str, blob: str) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn MirrorView.copy_blob(v: MirrorView, base: str, blob: str) -> bool needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let .Some(data) = local_bytes(blob_path(v.root, blob))? else { return false }
     let two: view str = blob[0..2]
     make_dir("$base/blobs/$two")?
@@ -260,7 +264,7 @@ priv fn MirrorView.copy_blob(v: MirrorView, base: str, blob: str) -> bool needs 
     true
 }
 
-priv fn MirrorView.put_blobs(v: MirrorView, base: str, deadline: u64, stop: () -> bool, mut pass: Pass, mut copied: Vec<str>) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+priv fn MirrorView.put_blobs(v: MirrorView, base: str, deadline: u64, stop: () -> bool, mut pass: Pass, mut copied: Vec<str>) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
     let wanted: Vec<str> = []
     for blob in v.blobs.items_view() {
         if !exists(blob_path(base, blob)) { wanted.push(blob.clone()) }
@@ -280,7 +284,7 @@ priv fn MirrorView.put_blobs(v: MirrorView, base: str, deadline: u64, stop: () -
     }
 }
 
-priv fn MirrorView.put_log(v: MirrorView, mine: str, origin: str, seg: u64, len: u64, gone: Set<str>, deadline: u64, stop: () -> bool, mut pass: Pass) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+priv fn MirrorView.put_log(v: MirrorView, mine: str, origin: str, seg: u64, len: u64, gone: Set<str>, deadline: u64, stop: () -> bool, mut pass: Pass) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
     let folder = "$mine/log/$origin"
     let source = "${v.root}/log/$origin"
     let names: Set<str> = Set.new()
@@ -333,7 +337,7 @@ priv fn MirrorView.put_log(v: MirrorView, mine: str, origin: str, seg: u64, len:
     }
 }
 
-priv fn MirrorView.put_logs(v: MirrorView, mine: str, deadline: u64, stop: () -> bool, mut pass: Pass) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+priv fn MirrorView.put_logs(v: MirrorView, mine: str, deadline: u64, stop: () -> bool, mut pass: Pass) needs { Cypher, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
     make_dir("$mine/log")?
     let gone = v.gone_ids("$mine/log")?
     let done: Set<str> = Set.new()
@@ -347,7 +351,7 @@ priv fn MirrorView.put_logs(v: MirrorView, mine: str, deadline: u64, stop: () ->
     }
 }
 
-priv fn MirrorView.names_of_segment(v: MirrorView, origin: str, path: str, mut named: Set<str>) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn MirrorView.names_of_segment(v: MirrorView, origin: str, path: str, mut named: Set<str>) -> bool needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     let data = read_whole(path)?
     let bytes: [u8] = data.view_of()
     let found = scan_valid(bytes)
@@ -361,7 +365,7 @@ priv fn MirrorView.names_of_segment(v: MirrorView, origin: str, path: str, mut n
     true
 }
 
-priv fn MirrorView.writer_whole(v: MirrorView, writer: str, mut named: Set<str>) -> bool needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn MirrorView.writer_whole(v: MirrorView, writer: str, mut named: Set<str>) -> bool needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     for origin in names_in("$writer/log")? {
         if !valid_device(origin) { continue }
         for name in names_in("$writer/log/$origin")? {
@@ -373,7 +377,7 @@ priv fn MirrorView.writer_whole(v: MirrorView, writer: str, mut named: Set<str>)
     true
 }
 
-priv fn MirrorView.sweep(v: MirrorView, base: str) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn MirrorView.sweep(v: MirrorView, base: str) needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     if v.deletes == 0 { return }
     let extra: Vec<str> = []
     for two in names_in("$base/blobs")? {
@@ -409,7 +413,7 @@ priv fn MirrorView.sweep(v: MirrorView, base: str) needs { Cypher, std.sys.Fs } 
     }
 }
 
-priv fn failure_state(e: shunt.Trouble) -> (shunt.MirrorState, str) {
+priv fn failure_state(e: angio.Trouble) -> (angio.MirrorState, str) {
     match e {
         .Missing { .. } => (.Away, "the mirror folder is not there"),
         .Refused { .. } => (.ReadOnly, "the mirror cannot be written"),
@@ -422,12 +426,12 @@ priv fn failure_state(e: shunt.Trouble) -> (shunt.MirrorState, str) {
     }
 }
 
-priv fn MirrorView.run(v: MirrorView, place: shunt.MirrorPlace, stop: () -> bool) -> shunt.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
-    let kept = shunt.MirrorPlace { id: place.id.clone(), folder: place.folder.clone() }
+priv fn MirrorView.run(v: MirrorView, place: angio.MirrorPlace, stop: () -> bool) -> angio.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
+    let kept = angio.MirrorPlace { id: place.id.clone(), folder: place.folder.clone() }
     let base = mirror_base(place.folder)
     let ours = if read_marker(base) is .Some(marker) { marker.vault == v.keys.vault } else { false }
     if !ours {
-        return shunt.MirrorReport { place: kept, state: .Away, waiting_bytes: v.live_bytes, note: "the mirror is away" }
+        return angio.MirrorReport { place: kept, state: .Away, waiting_bytes: v.live_bytes, note: "the mirror is away" }
     }
     let deadline = std.sys.Clock.now() + PASS_NS
     let pass = Pass { waiting: 0, yielded: false, behind: false }
@@ -449,18 +453,18 @@ priv fn MirrorView.run(v: MirrorView, place: shunt.MirrorPlace, stop: () -> bool
     }
     if done is .Err(e) {
         let found = failure_state(e)
-        return shunt.MirrorReport { place: kept, state: found.0, waiting_bytes: pass.waiting, note: found.1.clone() }
+        return angio.MirrorReport { place: kept, state: found.0, waiting_bytes: pass.waiting, note: found.1.clone() }
     }
-    let state: shunt.MirrorState = if pass.yielded || pass.behind { .CatchingUp } else { .Ready }
-    shunt.MirrorReport { place: kept, state, waiting_bytes: pass.waiting, note: "" }
+    let state: angio.MirrorState = if pass.yielded || pass.behind { .CatchingUp } else { .Ready }
+    angio.MirrorReport { place: kept, state, waiting_bytes: pass.waiting, note: "" }
 }
 
-pub fn mirror_pass(move view: MirrorView, place: shunt.MirrorPlace, stop: () -> bool) -> shunt.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
+pub fn mirror_pass(move view: MirrorView, place: angio.MirrorPlace, stop: () -> bool) -> angio.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
     let report = view.run(place, stop)
     view.release()
     report
 }
 
-pub fn Store.mirror(s: Store, place: shunt.MirrorPlace, stop: () -> bool) -> shunt.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
+pub fn Store.mirror(s: Store, place: angio.MirrorPlace, stop: () -> bool) -> angio.MirrorReport needs { Cypher, std.sys.Fs, std.sys.Clock } {
     mirror_pass(s.mirror_view(place), place, stop)
 }

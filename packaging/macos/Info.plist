@@ -3,23 +3,23 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>io.github.SteveBenner.Shunt</string>
+    <string>io.github.SteveBenner.Angio</string>
     <key>CFBundleName</key>
-    <string>Shunt</string>
+    <string>Angio</string>
     <key>CFBundleDisplayName</key>
-    <string>Shunt</string>
+    <string>Angio</string>
     <key>CFBundleExecutable</key>
-    <string>shunt</string>
+    <string>angio</string>
     <key>CFBundleIconFile</key>
-    <string>shunt</string>
+    <string>angio</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>0.4.0</string>
     <key>CFBundleVersion</key>
-    <string>0.3.0</string>
+    <string>0.4.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -29,14 +29,14 @@
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSDesktopFolderUsageDescription</key>
-    <string>Shunt reads files on the Desktop only when you copy them or choose a folder there.</string>
+    <string>Angio reads files on the Desktop only when you copy them or choose a folder there.</string>
     <key>NSDocumentsFolderUsageDescription</key>
-    <string>Shunt reads files in Documents only when you copy them or choose a folder there.</string>
+    <string>Angio reads files in Documents only when you copy them or choose a folder there.</string>
     <key>NSDownloadsFolderUsageDescription</key>
-    <string>Shunt reads files in Downloads only when you copy them or choose a folder there.</string>
+    <string>Angio reads files in Downloads only when you copy them or choose a folder there.</string>
     <key>NSRemovableVolumesUsageDescription</key>
-    <string>Shunt reads files on removable drives only when you copy them or choose a folder there.</string>
+    <string>Angio reads files on removable drives only when you copy them or choose a folder there.</string>
     <key>NSNetworkVolumesUsageDescription</key>
-    <string>Shunt reads files on network drives only when you copy them or choose a folder there.</string>
+    <string>Angio reads files on network drives only when you copy them or choose a folder there.</string>
 </dict>
 </plist>

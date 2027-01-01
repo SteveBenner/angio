@@ -1,29 +1,29 @@
-namespace shunt.mac.notice
+namespace angio.mac.notice
 
 const TITLE_MAX_BYTES: u64 = 200
 const BODY_MAX_BYTES: u64 = 1_000
 const KINDS_MAX: u64 = 16
 const ALERT: u64 = 4
-const PREFIX: str = "io.github.SteveBenner.Shunt."
+const PREFIX: str = "io.github.SteveBenner.Angio."
 
 pub shareable extern service Center {
     @target(os: "macos")
     @objc("currentNotificationCenter")
-    fn current(class: shunt.mac.Obj) -> shunt.mac.Obj
+    fn current(class: angio.mac.Obj) -> angio.mac.Obj
     @target(os: "macos")
-    fn ask(center: shunt.mac.Obj, options: u64) = "shunt_mac_ask_notices"
+    fn ask(center: angio.mac.Obj, options: u64) = "angio_mac_ask_notices"
     @target(os: "macos")
     @objc("setTitle:")
-    fn set_title(content: shunt.mac.Obj, title: shunt.mac.Obj)
+    fn set_title(content: angio.mac.Obj, title: angio.mac.Obj)
     @target(os: "macos")
     @objc("setBody:")
-    fn set_body(content: shunt.mac.Obj, body: shunt.mac.Obj)
+    fn set_body(content: angio.mac.Obj, body: angio.mac.Obj)
     @target(os: "macos")
     @objc("requestWithIdentifier:content:trigger:")
-    fn request(class: shunt.mac.Obj, identifier: shunt.mac.Obj, content: shunt.mac.Obj, trigger: Option<shunt.mac.Obj>) -> shunt.mac.Obj
+    fn request(class: angio.mac.Obj, identifier: angio.mac.Obj, content: angio.mac.Obj, trigger: Option<angio.mac.Obj>) -> angio.mac.Obj
     @target(os: "macos")
     @objc("addNotificationRequest:withCompletionHandler:")
-    fn add(center: shunt.mac.Obj, request: shunt.mac.Obj, done: Option<shunt.mac.Obj>)
+    fn add(center: angio.mac.Obj, request: angio.mac.Obj, done: Option<angio.mac.Obj>)
 }
 
 pub linear struct Board {
@@ -31,11 +31,11 @@ pub linear struct Board {
     next: u32
 }
 
-pub fn allow() needs { shunt.mac.Sys, Center } {
-    if !shunt.mac.bundled() { return }
-    let pool = shunt.mac.Sys.pool_push()
-    Center.ask(Center.current(shunt.mac.Sys.notification_center_class()), ALERT)
-    shunt.mac.Sys.pool_pop(pool)
+pub fn allow() needs { angio.mac.Sys, Center } {
+    if !angio.mac.bundled() { return }
+    let pool = angio.mac.Sys.pool_push()
+    Center.ask(Center.current(angio.mac.Sys.notification_center_class()), ALERT)
+    angio.mac.Sys.pool_pop(pool)
 }
 
 fn clipped(value: str, most: u64) -> str {
@@ -56,18 +56,18 @@ fn number(mut b: Board, kind: str) -> u32 {
     b.next
 }
 
-fn post(kind: str, title: str, body: str) needs { shunt.mac.Sys, Center } fails { shunt.Trouble } {
-    if !shunt.mac.bundled() { fail shunt.Trouble.Unsupported { what: "notices outside Shunt.app" } }
-    let pool = shunt.mac.Sys.pool_push()
-    defer shunt.mac.Sys.pool_pop(pool)
-    let made = shunt.mac.Sys.init(shunt.mac.Sys.alloc(shunt.mac.Sys.notification_content_class()))
-    let .Some(fresh) = made else { fail shunt.Trouble.Broken { why: "the system gave no notice" } }
-    let content = shunt.mac.Sys.autorelease(fresh)
-    Center.set_title(content, shunt.mac.string(clipped(title, TITLE_MAX_BYTES))?)
-    Center.set_body(content, shunt.mac.string(clipped(body, BODY_MAX_BYTES))?)
-    let identifier = shunt.mac.string("$PREFIX${clipped(kind, TITLE_MAX_BYTES)}")?
-    let request = Center.request(shunt.mac.Sys.notification_request_class(), identifier, content, .None)
-    Center.add(Center.current(shunt.mac.Sys.notification_center_class()), request, .None)
+fn post(kind: str, title: str, body: str) needs { angio.mac.Sys, Center } fails { angio.Trouble } {
+    if !angio.mac.bundled() { fail angio.Trouble.Unsupported { what: "notices outside Angio.app" } }
+    let pool = angio.mac.Sys.pool_push()
+    defer angio.mac.Sys.pool_pop(pool)
+    let made = angio.mac.Sys.init(angio.mac.Sys.alloc(angio.mac.Sys.notification_content_class()))
+    let .Some(fresh) = made else { fail angio.Trouble.Broken { why: "the system gave no notice" } }
+    let content = angio.mac.Sys.autorelease(fresh)
+    Center.set_title(content, angio.mac.string(clipped(title, TITLE_MAX_BYTES))?)
+    Center.set_body(content, angio.mac.string(clipped(body, BODY_MAX_BYTES))?)
+    let identifier = angio.mac.string("$PREFIX${clipped(kind, TITLE_MAX_BYTES)}")?
+    let request = Center.request(angio.mac.Sys.notification_request_class(), identifier, content, .None)
+    Center.add(Center.current(angio.mac.Sys.notification_center_class()), request, .None)
 }
 
 fn opened() -> std.sync.Mutex<Board> { std.sync.Mutex.new(Board { ids: Map.new(), next: 0 }) }
@@ -76,12 +76,12 @@ fn closed(move held: std.sync.Mutex<Board>) {
     let Board { .. } = std.sync.Mutex.into_inner(move held)
 }
 
-pub layer shunt.notice.Notices.Mac: shunt.notice.Notices needs { shunt.mac.Sys, shunt.mac.notice.Center } {
+pub layer angio.notice.Notices.Mac: angio.notice.Notices needs { angio.mac.Sys, angio.mac.notice.Center } {
     let held: std.sync.Mutex<Board> = opened()
     defer closed(move held)
 
-    fn show(kind: str, title: str, body: str) -> u32 fails { shunt.Trouble } {
-        shunt.mac.notice.post(kind, title, body)?
+    fn show(kind: str, title: str, body: str) -> u32 fails { angio.Trouble } {
+        angio.mac.notice.post(kind, title, body)?
         held.with { mut b => number(mut b, kind) }
     }
 }

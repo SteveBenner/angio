@@ -1,4 +1,4 @@
-namespace shunt.host
+namespace angio.host
 
 const JOBS_MAX: u64 = 256
 const LETTERS_MAX: u64 = 1_024
@@ -9,8 +9,8 @@ const FRONTS: u64 = 4
 pub enum Win { Panel, Settings }
 
 pub enum Job {
-    Errand { win: Win, errand: shunt.window.Errand }
-    Quiet { wish: shunt.desk.Wish }
+    Errand { win: Win, errand: angio.window.Errand }
+    Quiet { wish: angio.desk.Wish }
     Consent
     Notice { kind: str, title: str, body: str }
     Guide
@@ -18,8 +18,8 @@ pub enum Job {
 }
 
 pub enum Letter {
-    Answer { win: Win, answer: shunt.window.Answer }
-    Word { word: shunt.engine.Word }
+    Answer { win: Win, answer: angio.window.Answer }
+    Word { word: angio.engine.Word }
     Pulse { pulse: Pulse }
     Heard { signal: Signal }
 }
@@ -42,7 +42,7 @@ pub struct Mail {
     fronts: std.sync.Atomic<u64>
 }
 
-fn is_far(wish: shunt.desk.Wish) -> bool {
+fn is_far(wish: angio.desk.Wish) -> bool {
     match wish {
         .SendTo { .. } | .AddMirror { .. } | .ConnectRelay { .. } | .Join { .. } | .Restore { .. } | .LeaveRelay | .DropDevice { .. } => true
         _ => false
@@ -65,8 +65,8 @@ fn lane_of(job: Job) -> Lane {
     }
 }
 
-pub fn Mail.open() -> Mail needs { std.sys.Unix } fails { shunt.Trouble } {
-    let (ring, heard) = std.sys.Unix.pair_nonblocking() catch { e => fail shunt.Trouble.Broken { why: "the wake-up line cannot be opened: ${e.kind.message()}" } }
+pub fn Mail.open() -> Mail needs { std.sys.Unix } fails { angio.Trouble } {
+    let (ring, heard) = std.sys.Unix.pair_nonblocking() catch { e => fail angio.Trouble.Broken { why: "the wake-up line cannot be opened: ${e.kind.message()}" } }
     Mail {
         find: std.sync.Channel.new<Job>(JOBS_MAX)
         show: std.sync.Channel.new<Job>(JOBS_MAX)

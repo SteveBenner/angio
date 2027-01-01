@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const FIRST_KEYS: str = "Super+Shift+V"
 
@@ -213,14 +213,14 @@ priv fn first_choice(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, act:
 }
 
 priv fn first_choose(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
-    let y = first_heading(k, mut v, "Welcome to Shunt", "Shunt keeps what you copy, encrypted, on your own devices. How do you want to begin?")
+    let y = first_heading(k, mut v, "Welcome to Angio", "Angio keeps what you copy, encrypted, on your own devices. How do you want to begin?")
     first_choice(s, k, mut v, .FirstFresh, "Start fresh", "This is your first device.", y + 32.0)
-    first_choice(s, k, mut v, .FirstJoin, "Join my other devices", "Another device already runs Shunt.", y + 108.0)
+    first_choice(s, k, mut v, .FirstJoin, "Join my other devices", "Another device already runs Angio.", y + 108.0)
     first_choice(s, k, mut v, .FirstRestore, "Restore from a mirror", "You have a mirror folder and your recovery code.", y + 184.0)
 }
 
 priv fn first_join(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
-    let y = first_heading(k, mut v, "Join my other devices", "On a device that already runs Shunt, open Settings, then Devices, and press Add a device. Copy the line that it shows.")
+    let y = first_heading(k, mut v, "Join my other devices", "On a device that already runs Angio, open Settings, then Devices, and press Add a device. Copy the line that it shows.")
     draw_join(s, k, mut v, 48.0, y + 32.0, 544.0)
     if !s.note.is_empty() { ctl_text(k, mut v, s.note, .Meta, k.warn, 48.0, y + 136.0, 544.0, .Left) }
     first_footer(s, k, mut v, .Join, "Join", settings_join_line(s).is_empty() || s.path_tag != 0u64, .FirstBack)
@@ -243,7 +243,7 @@ priv fn first_restore(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
 }
 
 priv fn first_shortcut(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
-    let y = first_heading(k, mut v, "Open Shunt with one shortcut", "It works in every app. Choose any keys that nothing else uses.")
+    let y = first_heading(k, mut v, "Open Angio with one shortcut", "It works in every app. Choose any keys that nothing else uses.")
     let keys: str = if s.facts is .Some(facts) && !facts.settings.shortcut.is_empty() { facts.settings.shortcut.clone() } else { FIRST_KEYS }
     ctl_box(k, mut v, 48.0, y + 32.0, 544.0, 76.0, k.control, k.control_edge, 1.0, 6.0)
     if s.recording {
@@ -294,7 +294,7 @@ priv fn ctl_row_at(k: Kit, mut v: ui.View<SettingsMsg>, y: f32, label: str, w: f
 
 priv fn first_paste(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
     let allowed = !first_blocked(s)
-    let y = first_heading(k, mut v, "Paste into the app you use", "Shunt can press Ctrl+V for you, so a clip lands where your cursor is. Ubuntu asks you the first time.")
+    let y = first_heading(k, mut v, "Paste into the app you use", "Angio can press Ctrl+V for you, so a clip lands where your cursor is. Ubuntu asks you the first time.")
     ctl_box(k, mut v, 48.0, y + 32.0, 544.0, 52.0, k.control, k.control_edge, 1.0, 6.0)
     ctl_icon(k, mut v, "state", if allowed { Glyph.Check } else { Glyph.Paste }, 64.0, y + 50.0, 16.0, if allowed { k.ok } else { k.text_quiet })
     let words = if allowed { "Pasting is ready." } else { "Not allowed yet. Until then, Enter copies the clip." }

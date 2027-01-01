@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 priv const SEND_RECORDS: u64 = 256
 priv const SEND_BYTES: u64 = 4_194_304
@@ -9,7 +9,7 @@ pub struct Taken {
     unknown_epoch: u64
     sent_here: Vec<Sent>
     revoked: bool
-    heard: Vec<shunt.Change> = []
+    heard: Vec<angio.Change> = []
     added: Vec<str> = []
     ahead_ms: i64 = 0
 }
@@ -25,18 +25,18 @@ priv struct Cursor {
     seq: u64
 }
 
-priv fn cursor_of(after: str) -> Cursor fails { shunt.Trouble } {
+priv fn cursor_of(after: str) -> Cursor fails { angio.Trouble } {
     if after.is_empty() { return Cursor { device: "", seg: 0, seq: 0 } }
     let parts: Vec<str> = []
     for part in after.split("/") { parts.push(part.clone()) }
-    let bad = shunt.Trouble.Refused { why: "not a page position" }
+    let bad = angio.Trouble.Refused { why: "not a page position" }
     if parts.len() != 3 || !valid_device(parts[0]) { fail bad }
     let .Some(seg) = (try std.num.parse_u64(parts[1])).ok() else { fail bad }
     let .Some(seq) = (try std.num.parse_u64(parts[2])).ok() else { fail bad }
     Cursor { device: parts[0].clone(), seg, seq }
 }
 
-pub fn Store.held(s: Store, after: str, max_bytes: u64) -> Held needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.held(s: Store, after: str, max_bytes: u64) -> Held needs { std.sys.Fs } fails { angio.Trouble } {
     let from = cursor_of(after)?
     let devices: Vec<str> = []
     for i in 0..s.logs.len() { devices.push(s.logs[i].device.clone()) }
@@ -83,13 +83,13 @@ pub fn wire(device: str, frame: [u8]) -> Vec<u8> {
     out.into_vec()
 }
 
-pub fn Store.first_seq(s: Store, path: str) -> u64 needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.first_seq(s: Store, path: str) -> u64 needs { std.sys.Fs } fails { angio.Trouble } {
     let head = read_range(path, 0, 16)?
     if head.len() < 16 { return std.u64.MAX }
     std.bytes.load_u64_le(head.view_of(), 8)
 }
 
-pub fn Store.outgoing(s: Store, after: u64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.outgoing(s: Store, after: u64) -> Vec<Vec<u8>> needs { std.sys.Fs } fails { angio.Trouble } {
     let out: Vec<Vec<u8>> = []
     let found: Option<u64> = .None
     for i in 0..s.logs.len() {
@@ -125,7 +125,7 @@ pub fn Store.outgoing(s: Store, after: u64) -> Vec<Vec<u8>> needs { std.sys.Fs }
     out
 }
 
-pub fn Store.sent(mut s: Store, seq: u64) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.sent(mut s: Store, seq: u64) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if seq <= s.sent_seq { return }
     s.sent_seq = seq
     s.save_local()?
@@ -144,7 +144,7 @@ priv struct Arrived {
     device: str
     seq: u64
     frame: Vec<u8>
-    change: shunt.Change
+    change: angio.Change
 }
 
 priv enum Checked {
@@ -153,7 +153,7 @@ priv enum Checked {
     Unknown
 }
 
-priv fn usable(change: shunt.Change) -> bool {
+priv fn usable(change: angio.Change) -> bool {
     if change.clip is .Some(clip) {
         for f in clip.formats {
             if !valid_blob(f.blob) { return false }
@@ -162,7 +162,7 @@ priv fn usable(change: shunt.Change) -> bool {
     well_told(change.act, change.id, change.text)
 }
 
-priv fn told(act: shunt.Act) -> bool {
+priv fn told(act: angio.Act) -> bool {
     act == .SendTo || act == .Device || act == .Revoke
 }
 
@@ -179,18 +179,18 @@ priv fn Store.verify(s: Store, record: [u8]) -> Checked needs { Cypher } {
     if !s.keys.knows(frame_epoch(body, f)) { return .Unknown }
     let .Some(plain) = open_frame(s.keys, device, body, f) else { return .Damaged }
     let .Some(text) = (try std.text.from_utf8_slice(plain)).ok() else { return .Damaged }
-    let .Some(change) = (try std.json.decode<shunt.Change>(text)).ok() else { return .Damaged }
+    let .Some(change) = (try std.json.decode<angio.Change>(text)).ok() else { return .Damaged }
     wipe(mut plain)
     if !usable(change) { return .Damaged }
     .Good { item: Arrived { device, seq: f.seq, frame: body.to_vec(), change } }
 }
 
 priv struct Placed {
-    change: shunt.Change
+    change: angio.Change
     loc: Loc
 }
 
-priv fn Store.commit(mut s: Store, log: u64, mut out: std.bytes.Bytes, mut placed: Vec<Placed>) -> u64 needs { Cypher, std.sys.Fs, std.sys.Clock } fails { shunt.Trouble } {
+priv fn Store.commit(mut s: Store, log: u64, mut out: std.bytes.Bytes, mut placed: Vec<Placed>) -> u64 needs { Cypher, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
     if out.is_empty() { return 0 }
     let device = s.logs[log].device.clone()
     make_dir("${s.root}/log/$device")?
@@ -210,7 +210,7 @@ priv fn Store.note_seen(mut s: Store, log: u64, seq: u64) {
     if s.logs[log].device == s.device && seq >= s.next_seq { s.next_seq = seq + 1 }
 }
 
-priv fn Store.place(mut s: Store, items: Vec<Arrived>) -> u64 needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+priv fn Store.place(mut s: Store, items: Vec<Arrived>) -> u64 needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let placed: Vec<Placed> = []
     let waiting: Vec<u64> = []
     let out = std.bytes.Bytes.new()
@@ -249,13 +249,13 @@ priv fn Store.place(mut s: Store, items: Vec<Arrived>) -> u64 needs { Cypher, st
     applied
 }
 
-priv fn Store.keeping(s: Store, change: shunt.Change) -> bool {
+priv fn Store.keeping(s: Store, change: angio.Change) -> bool {
     if change.act != .Delete || change.at.device == s.device { return false }
     let .Some(order) = change.order else { return false }
     order.whole_range && !order.with_kept
 }
 
-pub fn Store.receive(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.receive(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let result = Taken { taken: 0, skipped: 0, unknown_epoch: 0, sent_here: [], revoked: false }
     let revokes_before = s.revoked.len()
     let noted = false
@@ -297,7 +297,7 @@ pub fn Store.receive(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, 
     result
 }
 
-pub fn Store.take(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.take(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let result = s.receive(records)?
     s.bloom_pending()
     s.purge()?
@@ -308,12 +308,12 @@ pub fn Store.take(mut s: Store, records: [Vec<u8>]) -> Taken needs { Cypher, std
     result
 }
 
-pub fn Store.settings(s: Store) -> shunt.Settings {
+pub fn Store.settings(s: Store) -> angio.Settings {
     s.settings.clone()
 }
 
-pub fn Store.save_settings(mut s: Store, settings: shunt.Settings) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
-    if settings.mirrors.len() > shunt.MIRRORS_MAX { fail shunt.Trouble.Refused { why: "at most three mirrors" } }
+pub fn Store.save_settings(mut s: Store, settings: angio.Settings) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
+    if settings.mirrors.len() > angio.MIRRORS_MAX { fail angio.Trouble.Refused { why: "at most three mirrors" } }
     s.settings = settings.clone()
     s.save_local()?
 }

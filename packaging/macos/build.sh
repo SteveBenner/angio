@@ -4,19 +4,19 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 package="$(cd "$here/../.." && pwd)"
 out="${1:?usage: build.sh OUTPUT_FOLDER [ENTRY]}"
-entry="${2:-shunt.main}"
+entry="${2:-angio.main}"
 blood="${BLOOD:-blood}"
 
-[ "$(uname -s)" = Darwin ] || { echo "Shunt.app is built on macOS only" >&2; exit 1; }
+[ "$(uname -s)" = Darwin ] || { echo "Angio.app is built on macOS only" >&2; exit 1; }
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-app="$out/Shunt.app"
+app="$out/Angio.app"
 contents="$app/Contents"
-icons="$out/shunt.iconset"
+icons="$out/angio.iconset"
 mkdir -p "$contents/MacOS" "$contents/Resources" "$icons"
 
-(cd "$package" && "$blood" build "$entry" --release -o "$contents/MacOS/shunt")
+(cd "$package" && "$blood" build "$entry" --release -o "$contents/MacOS/angio")
 
 from="$package/packaging/linux/icons"
 cp "$from/16.png" "$icons/icon_16x16.png"
@@ -26,7 +26,7 @@ cp "$from/64.png" "$icons/icon_32x32@2x.png"
 cp "$from/128.png" "$icons/icon_128x128.png"
 cp "$from/256.png" "$icons/icon_128x128@2x.png"
 cp "$from/256.png" "$icons/icon_256x256.png"
-iconutil --convert icns --output "$contents/Resources/shunt.icns" "$icons"
+iconutil --convert icns --output "$contents/Resources/angio.icns" "$icons"
 
 cp "$here/Info.plist" "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"

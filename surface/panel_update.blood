@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const NOTE_NS: u64 = 4_000_000_000
 priv const LEAVE_NS: u64 = 1_500_000_000
@@ -17,7 +17,7 @@ pub fn filter_name(at: u64) -> str {
     names[at % FILTER_COUNT].clone()
 }
 
-priv fn filter_kind(at: u64) -> Option<shunt.Kind> {
+priv fn filter_kind(at: u64) -> Option<angio.Kind> {
     if at == 1u64 { return .Some(.Text) }
     if at == 2u64 { return .Some(.Image) }
     if at == 3u64 { return .Some(.Files) }
@@ -79,13 +79,13 @@ priv fn panel_say(mut s: State, words: str, bad: bool) {
     s.note_until = s.now_ns + NOTE_NS
 }
 
-priv fn panel_wish(mut s: State, move wish: shunt.desk.Wish) -> u64 {
+priv fn panel_wish(mut s: State, move wish: angio.desk.Wish) -> u64 {
     s.tag += 1u64
     s.errands.push(Errand.Wish { tag: s.tag, wish: move wish })
     s.tag
 }
 
-priv fn panel_await(mut s: State, move wish: shunt.desk.Wish, deed: Deed, name: str) {
+priv fn panel_await(mut s: State, move wish: angio.desk.Wish, deed: Deed, name: str) {
     let tag = panel_wish(mut s, move wish)
     s.pending.push(Pending { tag: tag, deed: deed, name: name.clone() })
 }
@@ -118,7 +118,7 @@ priv fn panel_failed(deed: Deed, name: str) -> str {
     }
 }
 
-priv fn panel_done(mut s: State, deed: Deed, name: str, said: shunt.desk.Said) {
+priv fn panel_done(mut s: State, deed: Deed, name: str, said: angio.desk.Said) {
     match deed {
         .Copied => {
             panel_say(mut s, "Copied. Press Ctrl+V to paste", false)
@@ -182,7 +182,7 @@ priv fn panel_page(mut s: State, cursor: str, waiting: Waiting) {
     s.listing.waiting = waiting
     s.listing.asked = s.field.value.clone()
     s.errands.push(Errand.Page {
-        ask: shunt.Ask {
+        ask: angio.Ask {
             text: s.field.value.clone()
             kind: filter_kind(s.filter)
             cursor: cursor.clone()
@@ -622,12 +622,12 @@ priv fn panel_reset(mut s: State, mut cmds: ui.Cmds<PanelMsg>) {
     cmds.focus(panel_field_id())
 }
 
-priv fn panel_arrived(mut s: State, move page: shunt.Page) {
+priv fn panel_arrived(mut s: State, move page: angio.Page) {
     if page.serial != s.listing.serial { return }
     let waiting = s.listing.waiting
     s.listing.found_for = s.listing.asked.clone()
     let old = s.chosen_id()
-    let shunt.Page { rows, cursor, hidden, serial: _, trouble } = move page
+    let angio.Page { rows, cursor, hidden, serial: _, trouble } = move page
     let count = rows.len()
     let ended = cursor.is_empty()
     s.listing.waiting = .Nothing

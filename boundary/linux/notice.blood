@@ -1,7 +1,7 @@
-namespace shunt.notice
+namespace angio.notice
 
-const APP_NAME: str = "Shunt"
-const APP_ID: str = "io.github.SteveBenner.Shunt"
+const APP_NAME: str = "Angio"
+const APP_ID: str = "io.github.SteveBenner.Angio"
 const SERVICE: str = "org.freedesktop.Notifications"
 const SERVICE_PATH: str = "/org/freedesktop/Notifications"
 const WAIT_NS: u64 = 3_000_000_000
@@ -11,7 +11,7 @@ const BODY_MAX_BYTES: u64 = 1_000
 const EXPIRE_DEFAULT: i32 = -1
 
 pub shareable service Notices {
-    fn show(kind: str, title: str, body: str) -> u32 fails { shunt.Trouble }
+    fn show(kind: str, title: str, body: str) -> u32 fails { angio.Trouble }
 }
 
 pub linear struct Board {
@@ -21,7 +21,7 @@ pub linear struct Board {
 }
 
 pub fn Board.new(env: std.sys.EnvMap) -> Board {
-    Board { address: shunt.linux.bus_address(env), bus: .None, ids: Map.new() }
+    Board { address: angio.linux.bus_address(env), bus: .None, ids: Map.new() }
 }
 
 fn shut(move bus: blib_linux_desk.dbus.Bus) needs { std.sys.Net } { bus.close() }
@@ -55,20 +55,20 @@ fn send(mut bus: blib_linux_desk.dbus.Bus, replaces: u32, title: str, body: str)
     reply.arg(0).as_number().to_u32()
 }
 
-fn connected(move held: Option<blib_linux_desk.dbus.Bus>, address: str) -> blib_linux_desk.dbus.Bus needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+fn connected(move held: Option<blib_linux_desk.dbus.Bus>, address: str) -> blib_linux_desk.dbus.Bus needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     match move held {
         .Some(bus) => move bus
         .None => {
             let dialed = try blib_linux_desk.dbus.connect(address, WAIT_NS)
             match move dialed {
                 .Ok(bus) => move bus
-                .Err(e) => fail shunt.linux.from_desk(e)
+                .Err(e) => fail angio.linux.from_desk(e)
             }
         }
     }
 }
 
-pub fn Board.show(mut b: Board, kind: str, title: str, body: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Board.show(mut b: Board, kind: str, title: str, body: str) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
     let held = std.mem.replace(mut b.bus, .None)
     let bus = connected(move held, b.address)?
     let replaces = b.ids.get(kind) ?? 0u32
@@ -83,7 +83,7 @@ pub fn Board.show(mut b: Board, kind: str, title: str, body: str) -> u32 needs {
         }
         .Err(e) => {
             shut(move bus)
-            fail shunt.linux.from_desk(e)
+            fail angio.linux.from_desk(e)
         }
     }
 }
@@ -104,8 +104,8 @@ pub layer Notices.Desktop(move env: std.sys.EnvMap): Notices needs { std.sys.Net
     let held: std.sync.Mutex<Board> = opened(env)
     defer closed(move held)
 
-    fn show(kind: str, title: str, body: str) -> u32 fails { shunt.Trouble } {
-        let done: Result<u32, shunt.Trouble> = held.with { mut b => try b.show(kind, title, body) }
+    fn show(kind: str, title: str, body: str) -> u32 fails { angio.Trouble } {
+        let done: Result<u32, angio.Trouble> = held.with { mut b => try b.show(kind, title, body) }
         match done {
             .Ok(id) => id
             .Err(e) => fail e.clone()

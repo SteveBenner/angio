@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const ASKS_MAX: u64 = 4
 const HEARD_MAX: u64 = 4
@@ -23,16 +23,16 @@ struct Ask {
 struct Reply {
     seq: u64 = 0
     text: str = ""
-    devices: Vec<shunt.DeviceInfo> = []
-    trouble: Option<shunt.Trouble> = .None
+    devices: Vec<angio.DeviceInfo> = []
+    trouble: Option<angio.Trouble> = .None
 }
 
 struct Heard {
     generation: u64
     base: u64
     records: Vec<Vec<u8>>
-    news: Option<shunt.News>
-    trouble: Option<shunt.Trouble>
+    news: Option<angio.News>
+    trouble: Option<angio.Trouble>
 }
 
 struct Plan {
@@ -63,7 +63,7 @@ struct Hub {
     heard: std.sync.Channel<Heard>
     turn: std.sync.Mutex<u64>
     plan: std.sync.Mutex<Plan>
-    shown: std.sync.Mutex<Vec<shunt.DeviceInfo>>
+    shown: std.sync.Mutex<Vec<angio.DeviceInfo>>
     running: std.sync.Atomic<bool>
     lane: Bell
     poll: Bell
@@ -71,7 +71,7 @@ struct Hub {
 }
 
 fn new_hub() -> std.sync.Shared<Hub> {
-    let shown: Vec<shunt.DeviceInfo> = []
+    let shown: Vec<angio.DeviceInfo> = []
     std.sync.Shared.new(Hub {
         asks: std.sync.Channel.new<Ask>(ASKS_MAX),
         replies: std.sync.Channel.new<Reply>(ASKS_MAX),
@@ -103,7 +103,7 @@ fn drop_hub(move hub: std.sync.Shared<Hub>) {
     std.sync.Shared.release_with(move hub) { move h => shut_hub(move h) }
 }
 
-fn asked(h: Hub, what: Request) -> Reply needs { std.sys.Clock } fails { shunt.Trouble } {
+fn asked(h: Hub, what: Request) -> Reply needs { std.sys.Clock } fails { angio.Trouble } {
     if !h.running.load(.Acquire) { fail .Away { what: "sync is still starting" } }
     h.turn.with { mut seq =>
         seq += 1
@@ -128,15 +128,15 @@ fn asked(h: Hub, what: Request) -> Reply needs { std.sys.Clock } fails { shunt.T
     }
 }
 
-fn through(hub: std.sync.Shared<Hub>, what: Request) -> Reply needs { std.sys.Clock } fails { shunt.Trouble } {
-    let done: Result<Reply, shunt.Trouble> = std.sync.Shared.with(hub) { h => try asked(h, what) }
+fn through(hub: std.sync.Shared<Hub>, what: Request) -> Reply needs { std.sys.Clock } fails { angio.Trouble } {
+    let done: Result<Reply, angio.Trouble> = std.sync.Shared.with(hub) { h => try asked(h, what) }
     done?
 }
 
-fn polled(due: PollDue, state: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> shunt.RelayMail needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let config = shunt.LinkConfig { address: due.address.clone(), token: due.token.clone(), folder: due.folder.clone() }
-    let got: Result<shunt.RelayMail,shunt.Trouble> = provide { shunt.Relay.Curl(config, state) } {
-        try shunt.Relay.listen(due.base, WAIT_MS, due.boot, due.serial)
+fn polled(due: PollDue, state: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) -> angio.RelayMail needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let config = angio.LinkConfig { address: due.address.clone(), token: due.token.clone(), folder: due.folder.clone() }
+    let got: Result<angio.RelayMail,angio.Trouble> = provide { angio.Relay.Curl(config, state) } {
+        try angio.Relay.listen(due.base, WAIT_MS, due.boot, due.serial)
     }
     got?
 }
@@ -156,14 +156,14 @@ fn poll_rest(h: Hub, at_ms: i64) -> u64 {
     h.plan.with { p => if p.active && !p.out { std.num.max(wait_ns_until(p.wait_until_ms, at_ms), POLL_FLOOR_NS) } else { LONG_NS } }
 }
 
-fn polling(h: Hub, state: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, generation: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn polling(h: Hub, state: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, generation: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     while !std.tasks.scope_cancelled() && (h.plan.with { p => p.generation == generation }) {
         let .Some(due) = due_poll(h, generation, now_ms()) else {
             h.poll.rest(poll_rest(h, now_ms()))
             continue
         }
-        let page = shunt.RelayMail {}
-        let trouble: Option<shunt.Trouble> = .None
+        let page = angio.RelayMail {}
+        let trouble: Option<angio.Trouble> = .None
         match try polled(due, state) {
             .Ok(got) => { page = got.clone() }
             .Err(e) => { trouble = .Some(e.clone()) }
@@ -177,15 +177,15 @@ fn polling(h: Hub, state: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, gene
 fn listen_lane(c: Core, h: Hub) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     while !c.is_closing() && !std.tasks.scope_cancelled() {
         let generation = h.plan.with { p => p.generation }
-        let state = shunt.link_state()
+        let state = angio.link_state()
         scope {
             let poll = fork { polling(h, state, generation) }
             while !c.is_closing() && !std.tasks.scope_cancelled() && (h.plan.with { p => p.generation == generation }) { h.turned.rest(LONG_NS) }
-            shunt.link_switch(state, true)
+            angio.link_switch(state, true)
             std.tasks.Task.cancel(move poll)
             h.poll.ring()
         }
-        std.sync.Shared.release_mutex<shunt.LinkState>(move state)
+        std.sync.Shared.release_mutex<angio.LinkState>(move state)
     }
 }
 
@@ -202,43 +202,43 @@ fn forwarding(c: Core, h: Hub) {
     }
 }
 
-fn serve_sync(hub: std.sync.Shared<Hub>, core: std.sync.Shared<Core>) needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
-    let work = shunt.link_state()
+fn serve_sync(hub: std.sync.Shared<Hub>, core: std.sync.Shared<Core>) needs { angio.Keyring, angio.Board, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+    let work = angio.link_state()
     scope {
         let lane = fork { std.sync.Shared.with(core) { c => std.sync.Shared.with(hub) { h => sync_lane(c, h, work) } } }
         let far = fork { std.sync.Shared.with(core) { c => std.sync.Shared.with(hub) { h => listen_lane(c, h) } } }
         std.sync.Shared.with(core) { c => std.sync.Shared.with(hub) { h => forwarding(c, h) } }
-        shunt.link_switch(work, true)
+        angio.link_switch(work, true)
         std.tasks.Task.cancel(move lane)
         std.tasks.Task.cancel(move far)
         std.sync.Shared.with(hub) { h => ring_hub(h) }
     }
-    std.sync.Shared.release_mutex<shunt.LinkState>(move work)
+    std.sync.Shared.release_mutex<angio.LinkState>(move work)
 }
 
-pub layer Sync.Live: Sync needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
+pub layer Sync.Live: Sync needs { angio.Keyring, angio.Board, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let hub: std.sync.Shared<Hub> = new_hub()
     defer drop_hub(move hub)
 
-    fn devices() -> Vec<shunt.DeviceInfo> {
+    fn devices() -> Vec<angio.DeviceInfo> {
         std.sync.Shared.with(hub) { h => h.shown.with { d => d.clone() } }
     }
-    fn pairing_code() -> str fails { shunt.Trouble } {
+    fn pairing_code() -> str fails { angio.Trouble } {
         through(hub, .Pair)?.text.clone()
     }
-    fn connect(address: str, code: str) fails { shunt.Trouble } {
+    fn connect(address: str, code: str) fails { angio.Trouble } {
         let _done = through(hub, .Connect { address: address.clone(), code: code.clone() })?
     }
-    fn join(line: str) -> str fails { shunt.Trouble } {
+    fn join(line: str) -> str fails { angio.Trouble } {
         through(hub, .Join { line: line.clone() })?.text.clone()
     }
-    fn leave() fails { shunt.Trouble } {
+    fn leave() fails { angio.Trouble } {
         let _done = through(hub, .Leave)?
     }
-    fn send_to(ids: Vec<str>, device: str) fails { shunt.Trouble } {
+    fn send_to(ids: Vec<str>, device: str) fails { angio.Trouble } {
         let _done = through(hub, .SendTo { ids: ids.clone(), device: device.clone() })?
     }
-    fn drop_device(id: str) -> Vec<shunt.DeviceInfo> fails { shunt.Trouble } {
+    fn drop_device(id: str) -> Vec<angio.DeviceInfo> fails { angio.Trouble } {
         through(hub, .Drop { id: id.clone() })?.devices.clone()
     }
     fn serve(core: std.sync.Shared<Core>) {

@@ -1,4 +1,4 @@
-namespace shunt
+namespace angio
 
 pub const LINK_PER_MINUTE: u64 = 300
 pub const LINK_AT_ONCE: u64 = 2
@@ -664,7 +664,7 @@ pub fn link_create_vault(address: str, folder: str, state: std.sync.Shared<std.s
     if !link_hex(setup, 32, 32) { fail link_refused("a setup code has 32 hexadecimal digits") }
     if !vault.is_empty() && !link_hex(vault, 32, 32) { fail link_refused("a vault id has 32 hexadecimal digits") }
     let headers: Vec<str> = ["Authorization: Setup $setup"]
-    if !vault.is_empty() { headers.push("Shunt-Vault: $vault") }
+    if !vault.is_empty() { headers.push("Angio-Vault: $vault") }
     let answer = link_call(base, folder, state, LinkAsk { method: "POST", path: "/v1/vaults", headers, repeat: false })?
     link_good(answer)?
     link_decode<LinkVault>(answer.body.view_of())?
@@ -675,7 +675,7 @@ pub fn link_register(config: LinkConfig, state: std.sync.Shared<std.sync.Mutex<L
     fails { Trouble }
 {
     if !link_hex(token, 64, 64) { fail link_refused("a token has 64 hexadecimal digits") }
-    let answer = link_send(config, state, LinkAsk { method: "POST", path: "/v1/devices", headers: ["Shunt-Token: $token"] })?
+    let answer = link_send(config, state, LinkAsk { method: "POST", path: "/v1/devices", headers: ["Angio-Token: $token"] })?
     link_good(answer)?
     link_decode<LinkMade>(answer.body.view_of())?.id.clone()
 }

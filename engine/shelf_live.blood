@@ -1,38 +1,38 @@
-namespace shunt.engine
+namespace angio.engine
 
 const IMAGE_MIMES: [str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"]
 
-fn page_held(shop: Shop, ask: shunt.Ask, reader: shunt.Reader, c: Core) -> shunt.Page needs { shunt.store.Cypher, std.sys.Fs } {
+fn page_held(shop: Shop, ask: angio.Ask, reader: angio.Reader, c: Core) -> angio.Page needs { angio.store.Cypher, std.sys.Fs } {
     if shop.stores.is_empty() {
-        return shunt.Page { rows: [], cursor: "", hidden: 0, serial: ask.serial, trouble: .Some(.Away { what: "the history" }) }
+        return angio.Page { rows: [], cursor: "", hidden: 0, serial: ask.serial, trouble: .Some(.Away { what: "the history" }) }
     }
     shop.stores[0].page(ask, reader) { c.is_closing() }
 }
 
-pub fn page_of(c: Core, ask: shunt.Ask, reader: shunt.Reader) -> shunt.Page needs { shunt.store.Cypher, std.sys.Fs } {
+pub fn page_of(c: Core, ask: angio.Ask, reader: angio.Reader) -> angio.Page needs { angio.store.Cypher, std.sys.Fs } {
     c.shop.with { shop => page_held(shop, ask, reader, c) }
 }
 
-fn shown_held(shop: Shop, id: str) -> shunt.wire.Shown needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn shown_held(shop: Shop, id: str) -> angio.wire.Shown needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let clip = shop.stores[0].clip(id, .Agent)?
-    let formats: Vec<shunt.wire.FormatLine> = []
+    let formats: Vec<angio.wire.FormatLine> = []
     if clip.kind == .Bundle {
-        let text = shunt.markdown_bundle.render(bundle_held(shop, id, .Agent)?)
-        formats.push(shunt.wire.FormatLine { mime: "text/markdown", bytes: text.len() })
+        let text = angio.markdown_bundle.render(bundle_held(shop, id, .Agent)?)
+        formats.push(angio.wire.FormatLine { mime: "text/markdown", bytes: text.len() })
     } else {
-        for f in clip.formats { formats.push(shunt.wire.FormatLine { mime: f.mime.clone(), bytes: f.bytes }) }
+        for f in clip.formats { formats.push(angio.wire.FormatLine { mime: f.mime.clone(), bytes: f.bytes }) }
     }
-    shunt.wire.Shown { row: row_of(shop, clip), formats }
+    angio.wire.Shown { row: row_of(shop, clip), formats }
 }
 
-fn payload_held(shop: Shop, id: str, mime: str) -> shunt.Payload needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn payload_held(shop: Shop, id: str, mime: str) -> angio.Payload needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     shop.ready()?
     let clip = shop.stores[0].clip(id, .Agent)?
     if clip.kind == .Bundle {
         if mime != "text/markdown" { fail .Missing { what: "format" } }
-        let text = shunt.markdown_bundle.render(bundle_held(shop, id, .Agent)?)
-        return shunt.Payload { mime: mime.clone(), data: std.bytes.of_str(text) }
+        let text = angio.markdown_bundle.render(bundle_held(shop, id, .Agent)?)
+        return angio.Payload { mime: mime.clone(), data: std.bytes.of_str(text) }
     }
     shop.stores[0].payload(id, mime, .Agent)?
 }
@@ -47,19 +47,19 @@ fn mime_of(data: Vec<u8>) -> str {
     "application/octet-stream"
 }
 
-fn knows_device(devices: Vec<shunt.DeviceInfo>, to: str) -> Option<str> {
+fn knows_device(devices: Vec<angio.DeviceInfo>, to: str) -> Option<str> {
     for d in devices {
         if !d.this_one && (d.id == to || d.name == to) { return .Some(d.id.clone()) }
     }
     .None
 }
 
-fn title_held(mut shop: Shop, id: str, title: str, at_ms: i64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn title_held(mut shop: Shop, id: str, title: str, at_ms: i64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].change(.Title, id, title, at_ms)?
 }
 
-fn add_entry(c: Core, data: Vec<u8>, title: str, from: str, copy: bool, to: str) -> str needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn add_entry(c: Core, data: Vec<u8>, title: str, from: str, copy: bool, to: str) -> str needs { Sync, angio.Board, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let target = ""
     if !to.is_empty() {
         let .Some(found) = knows_device(Sync.devices(), to) else { fail .Away { what: "device" } }
@@ -68,8 +68,8 @@ fn add_entry(c: Core, data: Vec<u8>, title: str, from: str, copy: bool, to: str)
     let mime = mime_of(data)
     let copied: Vec<u8> = []
     if copy { copied = data.clone() }
-    let payloads: Vec<shunt.Payload> = [shunt.Payload { mime: mime.clone(), data: data.clone() }]
-    let capture = shunt.Capture { payloads, app: from.clone(), link: "", secret_hint: false }
+    let payloads: Vec<angio.Payload> = [angio.Payload { mime: mime.clone(), data: data.clone() }]
+    let capture = angio.Capture { payloads, app: from.clone(), link: "", secret_hint: false }
     let id = add_clip(c, capture, .Command, title)?
     if !title.is_empty() {
         let at_ms = now_ms()
@@ -78,33 +78,33 @@ fn add_entry(c: Core, data: Vec<u8>, title: str, from: str, copy: bool, to: str)
         c.changed()
     }
     if copy {
-        let out: Vec<shunt.Payload> = [shunt.Payload { mime: mime.clone(), data: move copied }]
+        let out: Vec<angio.Payload> = [angio.Payload { mime: mime.clone(), data: move copied }]
         put_board(c, move out)?
     }
     if !target.is_empty() { Sync.send_to([id.clone()], target)? }
     id
 }
 
-fn add_through(core: std.sync.Shared<Core>, move entry: shunt.wire.Entry) -> str needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn add_through(core: std.sync.Shared<Core>, move entry: angio.wire.Entry) -> str needs { Sync, angio.Board, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let to = entry.to.clone()
     let title = entry.title.clone()
     let from = entry.from.clone()
     let copy = entry.copy
     let data = entry.data.clone()
-    let done: Result<str, shunt.Trouble> = std.sync.Shared.with(core) { c => try add_entry(c, data, title, from, copy, to) }
+    let done: Result<str, angio.Trouble> = std.sync.Shared.with(core) { c => try add_entry(c, data, title, from, copy, to) }
     done?
 }
 
-fn latest_in(c: Core, kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
+fn latest_in(c: Core, kind: Option<angio.Kind>) -> str fails { angio.Trouble } {
     c.shop.with { shop => latest_held(shop, kind)? }
 }
 
-fn latest_through(core: std.sync.Shared<Core>, kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
-    let done: Result<str, shunt.Trouble> = std.sync.Shared.with(core) { c => try latest_in(c, kind) }
+fn latest_through(core: std.sync.Shared<Core>, kind: Option<angio.Kind>) -> str fails { angio.Trouble } {
+    let done: Result<str, angio.Trouble> = std.sync.Shared.with(core) { c => try latest_in(c, kind) }
     done?
 }
 
-fn mirror_word(state: shunt.MirrorState) -> str {
+fn mirror_word(state: angio.MirrorState) -> str {
     match state {
         .Ready => "ready"
         .CatchingUp => "catching up"
@@ -115,7 +115,7 @@ fn mirror_word(state: shunt.MirrorState) -> str {
     }
 }
 
-fn relay_word(state: shunt.RelayState) -> str {
+fn relay_word(state: angio.RelayState) -> str {
     match state {
         .Off => "off"
         .InStep => "in step"
@@ -127,22 +127,22 @@ fn relay_word(state: shunt.RelayState) -> str {
     }
 }
 
-fn usage_held(shop: Shop) -> shunt.Usage fails { shunt.Trouble } {
+fn usage_held(shop: Shop) -> angio.Usage fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].usage()
 }
 
-fn status_of(c: Core) -> shunt.wire.Status fails { shunt.Trouble } {
+fn status_of(c: Core) -> angio.wire.Status fails { angio.Trouble } {
     let usage = c.shop.with { shop => usage_held(shop)? }
-    let mirrors: Vec<shunt.wire.MirrorLine> = c.state.with { s =>
-        let lines: Vec<shunt.wire.MirrorLine> = []
+    let mirrors: Vec<angio.wire.MirrorLine> = c.state.with { s =>
+        let lines: Vec<angio.wire.MirrorLine> = []
         for m in s.mirrors {
-            lines.push(shunt.wire.MirrorLine { folder: m.place.folder.clone(), state: mirror_word(m.state), waiting_bytes: m.waiting_bytes, note: m.note.clone() })
+            lines.push(angio.wire.MirrorLine { folder: m.place.folder.clone(), state: mirror_word(m.state), waiting_bytes: m.waiting_bytes, note: m.note.clone() })
         }
         lines
     }
     let relay = c.state.with { s => relay_word(s.relay.state) }
-    shunt.wire.Status {
+    angio.wire.Status {
         clips: usage.clips,
         bytes: usage.bytes,
         pinned: usage.pinned,
@@ -154,71 +154,71 @@ fn status_of(c: Core) -> shunt.wire.Status fails { shunt.Trouble } {
     }
 }
 
-fn may_open(shop: Shop, id: str) fails { shunt.Trouble } {
+fn may_open(shop: Shop, id: str) fails { angio.Trouble } {
     if id.is_empty() { return }
     shop.ready()?
     let _slot = shop.stores[0].slot_for(id, .Agent)?
 }
 
-fn latest_held(shop: Shop, kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
+fn latest_held(shop: Shop, kind: Option<angio.Kind>) -> str fails { angio.Trouble } {
     shop.ready()?
     shop.stores[0].latest(kind, .Agent)?
 }
 
-pub layer shunt.wire.Shelf.Live(move core: std.sync.Shared<Core>): shunt.wire.Shelf needs { Sync, shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub layer angio.wire.Shelf.Live(move core: std.sync.Shared<Core>): angio.wire.Shelf needs { Sync, angio.Board, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     defer drop_core(move core)
 
-    fn page(ask: shunt.Ask) -> shunt.Page {
+    fn page(ask: angio.Ask) -> angio.Page {
         std.sync.Shared.with(core) { c => page_of(c, ask, .Agent) }
     }
-    fn clip(id: str) -> shunt.wire.Shown fails { shunt.Trouble } {
+    fn clip(id: str) -> angio.wire.Shown fails { angio.Trouble } {
         std.sync.Shared.with(core) { c =>
             let shown = c.shop.with { shop => try shown_held(shop, id) }
             if shown is .Err(.Hidden) { note(c, "refused", "a hidden clip was asked for") }
             shown
         }?
     }
-    fn payload(id: str, mime: str) -> shunt.Payload fails { shunt.Trouble } {
+    fn payload(id: str, mime: str) -> angio.Payload fails { angio.Trouble } {
         std.sync.Shared.with(core) { c => c.shop.with { shop => try payload_held(shop, id, mime) } }?
     }
-    fn add(move entry: shunt.wire.Entry) -> str fails { shunt.Trouble } {
+    fn add(move entry: angio.wire.Entry) -> str fails { angio.Trouble } {
         add_through(core, move entry)?
     }
-    fn copy(id: str) fails { shunt.Trouble } {
+    fn copy(id: str) fails { angio.Trouble } {
         std.sync.Shared.with(core) { c =>
             let copied = try put_clip(c, id, .Agent)
             if copied is .Err(.Hidden) { note(c, "refused", "a hidden clip was asked for") }
             copied
         }?
     }
-    fn bundle(id: str) -> shunt.wire.Bundle fails { shunt.Trouble } {
+    fn bundle(id: str) -> angio.wire.Bundle fails { angio.Trouble } {
         std.sync.Shared.with(core) { c => c.shop.with { shop => try bundle_held(shop, id, .Agent) } }?
     }
-    fn latest(kind: Option<shunt.Kind>) -> str fails { shunt.Trouble } {
+    fn latest(kind: Option<angio.Kind>) -> str fails { angio.Trouble } {
         latest_through(core, kind)?
     }
-    fn open_window(id: str) fails { shunt.Trouble } {
+    fn open_window(id: str) fails { angio.Trouble } {
         std.sync.Shared.with(core) { c =>
             let allowed = c.shop.with { shop => try may_open(shop, id) }
             if allowed is .Ok(_) { c.say(.OpenWindow { id: id.clone() }) }
             allowed
         }?
     }
-    fn devices() -> Vec<shunt.DeviceInfo> fails { shunt.Trouble } {
+    fn devices() -> Vec<angio.DeviceInfo> fails { angio.Trouble } {
         Sync.devices()
     }
-    fn status() -> shunt.wire.Status fails { shunt.Trouble } {
+    fn status() -> angio.wire.Status fails { angio.Trouble } {
         std.sync.Shared.with(core) { c => try status_of(c) }?
     }
-    fn quit() fails { shunt.Trouble } {
+    fn quit() fails { angio.Trouble } {
         std.sync.Shared.with(core) { c => c.say(.Quit) }
     }
 }
 
-pub layer shunt.door.Browsers.Live(move core: std.sync.Shared<Core>): shunt.door.Browsers needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+pub layer angio.door.Browsers.Live(move core: std.sync.Shared<Core>): angio.door.Browsers needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     defer drop_core(move core)
 
-    fn visit(args: shunt.wire.Args) -> Option<shunt.wire.JobLine> {
+    fn visit(args: angio.wire.Args) -> Option<angio.wire.JobLine> {
         std.sync.Shared.with(core) { c => c.visited(args) }
     }
 }

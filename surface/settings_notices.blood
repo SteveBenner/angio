@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 pub fn settings_number(n: u64) -> str {
     let digits = "$n"
@@ -36,7 +36,7 @@ pub fn notice_received(device: str, clips: u64, copied: bool, platform: str) -> 
 }
 
 pub fn notice_too_large(bytes: u64, limit: u64) -> str {
-    "This clip is ${settings_size(bytes)}. Shunt keeps clips up to ${settings_size(limit)}."
+    "This clip is ${settings_size(bytes)}. Angio keeps clips up to ${settings_size(limit)}."
 }
 
 pub fn notice_almost_full(percent: u64) -> str {
@@ -49,7 +49,7 @@ pub fn settings_percent(used: u64, cap: Option<u64>) -> u64 {
     std.num.min(100u64, (used.to_f64() * 100.0 / most.to_f64()).to_u64())
 }
 
-pub fn settings_trouble_words(why: shunt.Trouble) -> str {
+pub fn settings_trouble_words(why: angio.Trouble) -> str {
     match why {
         .Missing { what } => "Missing: $what.",
         .Refused { why: reason } => "Refused: $reason.",

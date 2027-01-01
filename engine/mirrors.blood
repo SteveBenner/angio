@@ -1,12 +1,12 @@
-namespace shunt.engine
+namespace angio.engine
 
 const QUIET_MS: i64 = 2_000
 const AWAY_MS: i64 = 60_000
 const FLOOR_NS: u64 = 5_000_000
 
-fn keep_report(c: Core, report: shunt.MirrorReport) {
+fn keep_report(c: Core, report: angio.MirrorReport) {
     c.state.with { mut s =>
-        let kept: Vec<shunt.MirrorReport> = []
+        let kept: Vec<angio.MirrorReport> = []
         for place in s.settings.mirrors {
             if place.id == report.place.id {
                 kept.push(report.clone())
@@ -20,21 +20,21 @@ fn keep_report(c: Core, report: shunt.MirrorReport) {
     }
 }
 
-fn pass(c: Core, place: shunt.MirrorPlace) -> shunt.MirrorState needs { shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
-    let found: Vec<shunt.store.MirrorView> = Vec.new_linear<shunt.store.MirrorView>()
+fn pass(c: Core, place: angio.MirrorPlace) -> angio.MirrorState needs { angio.store.Cypher, std.sys.Fs, std.sys.Clock } {
+    let found: Vec<angio.store.MirrorView> = Vec.new_linear<angio.store.MirrorView>()
     c.shop.with { shop =>
         if !shop.stores.is_empty() { found.push_linear(shop.stores[0].mirror_view(place)) }
     }
-    let result: shunt.MirrorState = .Failed
+    let result: angio.MirrorState = .Failed
     for view in move found {
-        let report = shunt.store.mirror_pass(move view, place) { c.is_closing() }
+        let report = angio.store.mirror_pass(move view, place) { c.is_closing() }
         result = report.state
         keep_report(c, report)
     }
     result
 }
 
-fn placed(c: Core, at: u64) -> Option<shunt.MirrorPlace> {
+fn placed(c: Core, at: u64) -> Option<angio.MirrorPlace> {
     c.state.with { s =>
         if at < s.settings.mirrors.len() { .Some(s.settings.mirrors[at].clone()) } else { .None }
     }
@@ -42,12 +42,12 @@ fn placed(c: Core, at: u64) -> Option<shunt.MirrorPlace> {
 
 fn mirror_bell(c: Core, at: u64) -> view Bell { if at == 0 { c.bells.first } else if at == 1 { c.bells.second } else { c.bells.third } }
 
-pub fn mirror_lane(c: Core, at: u64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+pub fn mirror_lane(c: Core, at: u64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Clock } {
     let seen: u64 = 0
     let changed_ms: i64 = 0
     let done: u64 = 0
     let tried_ms: i64 = 0
-    let last: shunt.MirrorState = .Ready
+    let last: angio.MirrorState = .Ready
     let held = ""
     let rest_ns = FLOOR_NS
     loop {

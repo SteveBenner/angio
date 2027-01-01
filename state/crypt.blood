@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 pub shareable extern service Cypher {
     fn lock(@ptr mut cipher: [u8], @ptr mut mac: [u8], @ptr key: [u8], @ptr nonce: [u8], ad: [u8], plain: [u8]) = "crypto_aead_lock"
@@ -33,8 +33,8 @@ priv fn derive(key: [u8], label: str, len: u64) -> Vec<u8> needs { Cypher } {
     out
 }
 
-pub fn vault_id(key: [u8]) -> str needs { Cypher } fails { shunt.Trouble } {
-    if key.len() != KEY_LEN { fail shunt.Trouble.Refused { why: "the vault key must be 32 bytes" } }
+pub fn vault_id(key: [u8]) -> str needs { Cypher } fails { angio.Trouble } {
+    if key.len() != KEY_LEN { fail angio.Trouble.Refused { why: "the vault key must be 32 bytes" } }
     let id = derive(key, "perfuse.v1.vault-id", 16)
     hex(id)
 }
@@ -48,26 +48,26 @@ priv fn epoch_of(n: u32, key: [u8]) -> Epoch needs { Cypher } {
     }
 }
 
-pub fn Keys.of(vault: str, keys: [(u32, Vec<u8>)]) -> Keys needs { Cypher } fails { shunt.Trouble } {
-    if keys.len() == 0 || keys.len() > EPOCHS_MAX { fail shunt.Trouble.Refused { why: "a store needs 1 to 1000 key epochs" } }
+pub fn Keys.of(vault: str, keys: [(u32, Vec<u8>)]) -> Keys needs { Cypher } fails { angio.Trouble } {
+    if keys.len() == 0 || keys.len() > EPOCHS_MAX { fail angio.Trouble.Refused { why: "a store needs 1 to 1000 key epochs" } }
     let numbers: Vec<(u32, u64)> = []
     for i in 0..keys.len() {
-        if keys[i].0 == 0u32 { fail shunt.Trouble.Refused { why: "key epochs start at 1" } }
-        if keys[i].1.len() != KEY_LEN { fail shunt.Trouble.Refused { why: "the vault key must be 32 bytes" } }
+        if keys[i].0 == 0u32 { fail angio.Trouble.Refused { why: "key epochs start at 1" } }
+        if keys[i].1.len() != KEY_LEN { fail angio.Trouble.Refused { why: "the vault key must be 32 bytes" } }
         numbers.push((keys[i].0, i))
     }
     numbers.sort_by { a, b => a.0.cmp(b.0) }
     for i in 1..numbers.len() {
-        if numbers[i].0 == numbers[i - 1].0 { fail shunt.Trouble.Refused { why: "a key epoch is named twice" } }
+        if numbers[i].0 == numbers[i - 1].0 { fail angio.Trouble.Refused { why: "a key epoch is named twice" } }
     }
     let lowest = numbers[0]
-    if lowest.0 == 1u32 && vault_id(keys[lowest.1].1)? != vault { fail shunt.Trouble.Refused { why: "this key does not open this store" } }
+    if lowest.0 == 1u32 && vault_id(keys[lowest.1].1)? != vault { fail angio.Trouble.Refused { why: "this key does not open this store" } }
     let epochs: Vec<Epoch> = []
     for entry in numbers { epochs.push(epoch_of(entry.0, keys[entry.1].1)) }
     Keys { epochs, names: derive(keys[lowest.1].1, "perfuse.v1.names", KEY_LEN), names_epoch: lowest.0, vault: vault.clone() }
 }
 
-pub fn Keys.derive(key: [u8]) -> Keys needs { Cypher } fails { shunt.Trouble } {
+pub fn Keys.derive(key: [u8]) -> Keys needs { Cypher } fails { angio.Trouble } {
     let vault = vault_id(key)?
     Keys { epochs: [epoch_of(1u32, key)], names: derive(key, "perfuse.v1.names", KEY_LEN), names_epoch: 1u32, vault }
 }
@@ -91,10 +91,10 @@ pub fn Keys.knows(k: Keys, n: u32) -> bool {
     false
 }
 
-pub fn Keys.add(mut k: Keys, n: u32, key: [u8]) needs { Cypher } fails { shunt.Trouble } {
-    if key.len() != KEY_LEN { fail shunt.Trouble.Refused { why: "the vault key must be 32 bytes" } }
-    if n <= k.newest() { fail shunt.Trouble.Refused { why: "a new key epoch must be newer than the last" } }
-    if k.epochs.len() >= EPOCHS_MAX { fail shunt.Trouble.Refused { why: "a store needs 1 to 1000 key epochs" } }
+pub fn Keys.add(mut k: Keys, n: u32, key: [u8]) needs { Cypher } fails { angio.Trouble } {
+    if key.len() != KEY_LEN { fail angio.Trouble.Refused { why: "the vault key must be 32 bytes" } }
+    if n <= k.newest() { fail angio.Trouble.Refused { why: "a new key epoch must be newer than the last" } }
+    if k.epochs.len() >= EPOCHS_MAX { fail angio.Trouble.Refused { why: "a store needs 1 to 1000 key epochs" } }
     k.epochs.push(epoch_of(n, key))
 }
 
@@ -127,8 +127,8 @@ pub fn Keys.name_of(k: Keys, data: [u8]) -> str needs { Cypher } {
 @derive(Copy)
 pub enum Slot { Records, Blobs }
 
-priv fn seal_with(key: [u8], ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
-    let nonce = try { std.sys.Random.bytes(NONCE_LEN)? } catch { _ => fail shunt.Trouble.Broken { why: "no random bytes from the system" } }
+priv fn seal_with(key: [u8], ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { angio.Trouble } {
+    let nonce = try { std.sys.Random.bytes(NONCE_LEN)? } catch { _ => fail angio.Trouble.Broken { why: "no random bytes from the system" } }
     let mac = std.Vec.filled<u8>(MAC_LEN, 0u8)
     out.push_bytes(nonce)
     let at = out.len()
@@ -147,7 +147,7 @@ priv fn open_with(key: [u8], ad: [u8], sealed: [u8]) -> Option<Vec<u8>> needs { 
     .Some(plain)
 }
 
-pub fn Keys.seal(k: Keys, slot: Slot, ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
+pub fn Keys.seal(k: Keys, slot: Slot, ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { angio.Trouble } {
     let i = k.epochs.len() - 1
     match slot {
         .Records => seal_with(k.epochs[i].records, ad, plain, mut out)?,
@@ -174,7 +174,7 @@ pub fn Keys.open_epoch(k: Keys, slot: Slot, epoch: u32, ad: [u8], sealed: [u8]) 
     .None
 }
 
-pub fn Keys.seal_local(k: Keys, ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { shunt.Trouble } {
+pub fn Keys.seal_local(k: Keys, ad: [u8], plain: [u8], mut out: std.bytes.Bytes) needs { Cypher, std.sys.Random } fails { angio.Trouble } {
     seal_with(k.epochs[0].index, ad, plain, mut out)?
 }
 

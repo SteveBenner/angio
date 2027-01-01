@@ -2,6 +2,16 @@
 
 This project follows semantic versioning.
 
+## [0.4.0] - 2026-12-31
+
+The app is now called Angio. In 0.2.0 and 0.3.0 it was called Shunt.
+
+### Changed
+- The app, the command, the relay, the browser extension, and the agent plugin are called Angio. The app id is `io.github.SteveBenner.Angio`, so GNOME asks once more about the shortcut and about pasting.
+- An existing history in `~/.shunt` and its mirrors are taken over at the first start.
+- Devices, relays, and extensions from before 0.4.0 cannot talk to this version. Update all of them.
+- If Shunt started at login, switch that off and on again in the settings, and remove Shunt with its own `install.sh uninstall`.
+
 ## [0.3.0] - 2026-12-31
 
 ### Added

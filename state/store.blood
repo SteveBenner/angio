@@ -1,6 +1,6 @@
-namespace shunt.store
+namespace angio.store
 
-pub const RULES_NOW: u32 = shunt.RULES_VERSION
+pub const RULES_NOW: u32 = angio.RULES_VERSION
 priv const BLOCK_ROWS: u64 = 4_096
 priv const ID_BYTES: u64 = 11
 priv const PREVIEW_BYTES_MAX: u64 = 4_194_304
@@ -53,7 +53,7 @@ struct Loc {
 @derive(std.Json)
 struct Shed {
     id: str
-    made: shunt.Stamp
+    made: angio.Stamp
     kept: bool = false
 }
 
@@ -74,18 +74,18 @@ pub linear struct Store {
     blocks: Vec<Block>
     refs: Map<str, u32>
     devices: Vec<str>
-    marks: Map<u32, shunt.merge.Marks>
-    pending: Map<str, Vec<shunt.Change>>
+    marks: Map<u32, angio.merge.Marks>
+    pending: Map<str, Vec<angio.Change>>
     dead: Set<str>
     evicted: Map<str, Shed>
     bundles: Map<u32, Vec<str>>
     twins: Map<str, Vec<u32>>
     sent_seq: u64
     untidy: u64
-    ranges: Vec<shunt.merge.Range>
+    ranges: Vec<angio.merge.Range>
     logs: Vec<Log>
-    last: shunt.Stamp
-    settings: shunt.Settings
+    last: angio.Stamp
+    settings: angio.Settings
     next_seq: u64
     deletes: u64
     waste: u64
@@ -101,7 +101,7 @@ pub linear struct Store {
     waiting: Vec<Sent>
 }
 
-pub fn kind_code(k: shunt.Kind) -> u8 {
+pub fn kind_code(k: angio.Kind) -> u8 {
     match k {
         .Text => 0u8,
         .Rich => 1u8,
@@ -115,7 +115,7 @@ pub fn kind_code(k: shunt.Kind) -> u8 {
     }
 }
 
-pub fn kind_of(code: u8) -> shunt.Kind {
+pub fn kind_of(code: u8) -> angio.Kind {
     match code {
         0u8 => .Text,
         1u8 => .Rich,
@@ -129,7 +129,7 @@ pub fn kind_of(code: u8) -> shunt.Kind {
     }
 }
 
-priv fn standing_code(s: shunt.Standing) -> u8 {
+priv fn standing_code(s: angio.Standing) -> u8 {
     match s {
         .Clear => 0u8,
         .Sensitive => 1u8,
@@ -137,7 +137,7 @@ priv fn standing_code(s: shunt.Standing) -> u8 {
     }
 }
 
-priv fn random_hex(n: u64) -> str needs { std.sys.Random } fails { shunt.Trouble } {
+priv fn random_hex(n: u64) -> str needs { std.sys.Random } fails { angio.Trouble } {
     let raw = try { std.sys.Random.bytes(n)? } catch { _ => fail broken("no random bytes from the system") }
     hex(raw)
 }
@@ -200,11 +200,11 @@ pub fn Store.see(mut s: Store, log: u64, seq: u64) {
     s.logs[log].hi.push(seq)
 }
 
-pub fn Store.made_of(s: Store, slot: u64) -> shunt.Stamp {
+pub fn Store.made_of(s: Store, slot: u64) -> angio.Stamp {
     s.made_stamp(slot)
 }
 
-pub fn Store.visible(s: Store, slot: u64, reader: shunt.Reader) -> bool {
+pub fn Store.visible(s: Store, slot: u64, reader: angio.Reader) -> bool {
     let h = s.heads[slot]
     if h.gone { return false }
     match reader {
@@ -240,8 +240,8 @@ pub fn Store.hidden_count(s: Store) -> u64 {
     n
 }
 
-pub fn effective(verdict: shunt.Verdict, mark: shunt.merge.Marks) -> shunt.Verdict {
-    if shunt.merge.changed_since_judged(mark) { return shunt.Verdict { standing: .Unread, rule: "changed", rules_version: RULES_NOW } }
+pub fn effective(verdict: angio.Verdict, mark: angio.merge.Marks) -> angio.Verdict {
+    if angio.merge.changed_since_judged(mark) { return angio.Verdict { standing: .Unread, rule: "changed", rules_version: RULES_NOW } }
     if mark.verdict is .Some(judged) { return judged.clone() }
     verdict.clone()
 }
@@ -251,7 +251,7 @@ priv fn scrub(text: str) -> str {
     text.replace("\0", " ")
 }
 
-priv fn row_bytes(clip: shunt.Clip) -> Vec<u8> {
+priv fn row_bytes(clip: angio.Clip) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_u32_le(clip.parts.len().to_u32())
     out.push_u32_le(clip.width)
@@ -276,7 +276,7 @@ pub fn Store.push_row(mut s: Store, slot: u64, row: [u8]) {
     s.blocks[block].saved = false
 }
 
-priv fn blob_ids(clip: shunt.Clip) -> Vec<str> {
+priv fn blob_ids(clip: angio.Clip) -> Vec<str> {
     let out: Vec<str> = []
     for f in clip.formats {
         if f.inline.is_none() && f.blob.len() == 64 { out.push(f.blob.clone()) }
@@ -284,7 +284,7 @@ priv fn blob_ids(clip: shunt.Clip) -> Vec<str> {
     out
 }
 
-pub fn Store.content_key(s: Store, formats: Vec<shunt.Format>) -> str needs { Cypher } {
+pub fn Store.content_key(s: Store, formats: Vec<angio.Format>) -> str needs { Cypher } {
     if formats.is_empty() { return "" }
     let parts: Vec<str> = []
     for f in formats { parts.push("${f.mime}\n${f.blob}") }
@@ -297,15 +297,15 @@ priv fn is_plain(mime: str) -> bool {
     mime.starts_with("text/plain") || mime == "UTF8_STRING" || mime == "STRING"
 }
 
-pub fn long_text(clip: shunt.Clip) -> bool {
+pub fn long_text(clip: angio.Clip) -> bool {
     for f in clip.formats {
         if is_plain(f.mime) && f.bytes > clip.preview.len() { return true }
     }
     false
 }
 
-pub fn Store.marks_at(s: Store, slot: u64) -> shunt.merge.Marks {
-    s.marks.lookup(slot.to_u32()) ?? shunt.merge.Marks.new()
+pub fn Store.marks_at(s: Store, slot: u64) -> angio.merge.Marks {
+    s.marks.lookup(slot.to_u32()) ?? angio.merge.Marks.new()
 }
 
 pub fn Store.kill(mut s: Store, slot: u64) {
@@ -417,20 +417,20 @@ pub fn trigram_bit(w: u64) -> u64 {
     std.hash.mix64(w) & 524_287u64
 }
 
-pub fn Store.stamp_of_used(s: Store, slot: u64) -> shunt.Stamp {
+pub fn Store.stamp_of_used(s: Store, slot: u64) -> angio.Stamp {
     let h = s.heads[slot]
-    shunt.Stamp { wall_ms: h.used_ms, count: h.used_n, device: s.devices[h.used_dev.to_u64()].clone() }
+    angio.Stamp { wall_ms: h.used_ms, count: h.used_n, device: s.devices[h.used_dev.to_u64()].clone() }
 }
 
-pub fn Store.made_stamp(s: Store, slot: u64) -> shunt.Stamp {
+pub fn Store.made_stamp(s: Store, slot: u64) -> angio.Stamp {
     let h = s.heads[slot]
-    shunt.Stamp { wall_ms: h.made_ms, count: h.made_n, device: s.devices[h.made_dev.to_u64()].clone() }
+    angio.Stamp { wall_ms: h.made_ms, count: h.made_n, device: s.devices[h.made_dev.to_u64()].clone() }
 }
 
-pub fn Store.mark_one(mut s: Store, slot: u64, change: shunt.Change) {
+pub fn Store.mark_one(mut s: Store, slot: u64, change: angio.Change) {
     match change.act {
         .Use => {
-            if shunt.clock.later(change.at, s.stamp_of_used(slot)) {
+            if angio.clock.later(change.at, s.stamp_of_used(slot)) {
                 let dev = s.device_index(change.at.device)
                 s.heads[slot].used_ms = change.at.wall_ms
                 s.heads[slot].used_n = change.at.count
@@ -439,7 +439,7 @@ pub fn Store.mark_one(mut s: Store, slot: u64, change: shunt.Change) {
         },
         .Pin | .Unpin => {
             let m = s.marks_at(slot)
-            if shunt.clock.later(change.at, m.pinned_at) {
+            if angio.clock.later(change.at, m.pinned_at) {
                 m.pinned_at = change.at.clone()
                 s.heads[slot].pinned = change.act == .Pin
                 s.marks.insert(slot.to_u32(), m)
@@ -447,38 +447,38 @@ pub fn Store.mark_one(mut s: Store, slot: u64, change: shunt.Change) {
         },
         .Title => {
             let m = s.marks_at(slot)
-            if shunt.clock.later(change.at, m.title_at) {
+            if angio.clock.later(change.at, m.title_at) {
                 m.title_at = change.at.clone()
                 m.title = .Some(change.text.clone())
-                if shunt.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
+                if angio.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
                 s.marks.insert(slot.to_u32(), m)
             }
         },
         .Folder => {
             let m = s.marks_at(slot)
-            if shunt.clock.later(change.at, m.folder_at) {
+            if angio.clock.later(change.at, m.folder_at) {
                 m.folder_at = change.at.clone()
                 m.folder = .Some(change.text.clone())
-                if shunt.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
+                if angio.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
                 s.marks.insert(slot.to_u32(), m)
             }
         },
         .ImageText => {
             let m = s.marks_at(slot)
-            if shunt.clock.later(change.at, m.image_at) {
+            if angio.clock.later(change.at, m.image_at) {
                 m.image_at = change.at.clone()
                 m.image_text = .Some(change.text.clone())
-                if shunt.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
+                if angio.merge.changed_since_judged(m) { s.heads[slot].standing = 2u8 }
                 s.marks.insert(slot.to_u32(), m)
             }
         },
         .Judge => {
             let .Some(verdict) = change.verdict else { return }
             let m = s.marks_at(slot)
-            if shunt.clock.later(change.at, m.judged_at) {
+            if angio.clock.later(change.at, m.judged_at) {
                 m.judged_at = change.at.clone()
                 m.verdict = .Some(verdict.clone())
-                s.heads[slot].standing = if shunt.merge.changed_since_judged(m) { 2u8 } else { standing_code(verdict.standing) }
+                s.heads[slot].standing = if angio.merge.changed_since_judged(m) { 2u8 } else { standing_code(verdict.standing) }
                 s.heads[slot].rules = verdict.rules_version
                 s.marks.insert(slot.to_u32(), m)
             }
@@ -487,7 +487,7 @@ pub fn Store.mark_one(mut s: Store, slot: u64, change: shunt.Change) {
     }
 }
 
-pub fn Store.apply_add(mut s: Store, clip: shunt.Clip, loc: Loc) needs { Cypher } {
+pub fn Store.apply_add(mut s: Store, clip: angio.Clip, loc: Loc) needs { Cypher } {
     if s.dead.contains(clip.id) || s.evicted.contains(clip.id) || s.slots.contains(clip.id) { return }
     let slot = s.heads.len()
     let made_dev = s.device_index(clip.made.device)
@@ -533,11 +533,11 @@ pub fn Store.apply_add(mut s: Store, clip: shunt.Clip, loc: Loc) needs { Cypher 
     if head.long { s.unbloomed.push(slot.to_u32()) }
 }
 
-pub fn Store.emit_change(mut s: Store, change: shunt.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.emit_change(mut s: Store, change: angio.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     s.emit(change)?
 }
 
-pub fn Store.apply_change(mut s: Store, change: shunt.Change, loc: Loc) needs { Cypher, std.sys.Clock } {
+pub fn Store.apply_change(mut s: Store, change: angio.Change, loc: Loc) needs { Cypher, std.sys.Clock } {
     s.apply(change, loc)
 }
 
@@ -549,7 +549,7 @@ pub fn Store.covered(s: Store, slot: u64) -> bool {
     if s.ranges.is_empty() { return false }
     let made = s.made_stamp(slot)
     for i in 0..s.ranges.len() {
-        if shunt.merge.covers(s.ranges[i], made, s.ids[slot]) { return true }
+        if angio.merge.covers(s.ranges[i], made, s.ids[slot]) { return true }
     }
     false
 }
@@ -561,8 +561,8 @@ pub fn Store.remove_id(mut s: Store, id: str) {
     if s.slots.lookup(id) is .Some(slot) { s.kill(slot.to_u64()) }
 }
 
-pub fn Store.apply(mut s: Store, change: shunt.Change, loc: Loc) needs { Cypher, std.sys.Clock } {
-    s.last = shunt.clock.observe(s.last, change.at, now_ms())
+pub fn Store.apply(mut s: Store, change: angio.Change, loc: Loc) needs { Cypher, std.sys.Clock } {
+    s.last = angio.clock.observe(s.last, change.at, now_ms())
     match change.act {
         .Add => {
             if change.clip is .Some(clip) {
@@ -577,13 +577,13 @@ pub fn Store.apply(mut s: Store, change: shunt.Change, loc: Loc) needs { Cypher,
             if order.whole_range {
                 let except = order.except.clone()
                 except.sort()
-                let range = shunt.merge.Range { from_ms: order.from_ms, to_ms: order.to_ms, at: change.at.clone(), except }
+                let range = angio.merge.Range { from_ms: order.from_ms, to_ms: order.to_ms, at: change.at.clone(), except }
                 for i in 0..s.heads.len() {
                     if !s.heads[i].gone { s.candidates.push(i.to_u32()) }
                 }
                 let shed: Vec<str> = []
                 for entry in s.evicted.entries() {
-                    if shunt.merge.covers(range, entry.1.made, entry.0) { shed.push(entry.0.clone()) }
+                    if angio.merge.covers(range, entry.1.made, entry.0) { shed.push(entry.0.clone()) }
                 }
                 s.ranges.push(move range)
                 for id in shed {
@@ -618,7 +618,7 @@ pub fn Store.settle(mut s: Store) {
     s.candidates.clear()
 }
 
-pub fn Store.write_record(mut s: Store, change: shunt.Change) -> Loc needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.write_record(mut s: Store, change: angio.Change) -> Loc needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let log = s.log_index(s.device)
     let text = std.json.encode(change)
     let out = std.bytes.Bytes.new()
@@ -638,26 +638,26 @@ pub fn Store.write_record(mut s: Store, change: shunt.Change) -> Loc needs { Cyp
     Loc { log: log.to_u32(), seg: s.logs[log].seg.to_u32(), off: at.to_u32() }
 }
 
-pub fn Store.emit(mut s: Store, change: shunt.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.emit(mut s: Store, change: angio.Change) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let loc = s.write_record(change)?
     s.apply(change, loc)
     s.untidy += 1
 }
 
-pub fn Store.tidy(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.tidy(mut s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     s.save_index()?
 }
 
-pub fn Store.add_epoch(mut s: Store, n: u32, key: [u8]) needs { Cypher } fails { shunt.Trouble } {
+pub fn Store.add_epoch(mut s: Store, n: u32, key: [u8]) needs { Cypher } fails { angio.Trouble } {
     s.keys.add(n, key)?
 }
 
-pub fn Store.stamp_at(mut s: Store, now_ms: i64) -> shunt.Stamp {
-    s.last = shunt.clock.tick(s.last, now_ms, s.device)
+pub fn Store.stamp_at(mut s: Store, now_ms: i64) -> angio.Stamp {
+    s.last = angio.clock.tick(s.last, now_ms, s.device)
     s.last.clone()
 }
 
-priv fn kind_for(payloads: Vec<shunt.Payload>) -> shunt.Kind {
+priv fn kind_for(payloads: Vec<angio.Payload>) -> angio.Kind {
     let image = false
     let files = false
     let rich = false
@@ -693,19 +693,19 @@ priv fn is_color(text: str) -> bool {
     true
 }
 
-priv fn preview_of(kind: shunt.Kind, payloads: Vec<shunt.Payload>) -> str {
+priv fn preview_of(kind: angio.Kind, payloads: Vec<angio.Payload>) -> str {
     if kind == .Image { return "" }
     for i in 0..payloads.len() {
         let mime: str = payloads[i].mime.clone()
         let wanted = if kind == .Files { mime == "text/uri-list" || mime == "x-special/gnome-copied-files" } else { is_plain(mime) }
         if !wanted { continue }
         let data: [u8] = payloads[i].data
-        let take = std.num.min(data.len(), shunt.PREVIEW_CHARS * 4)
+        let take = std.num.min(data.len(), angio.PREVIEW_CHARS * 4)
         let head = std.text.from_utf8_lossy(data[0..take])
         let out = ""
         let n: u64 = 0
         for c in head.chars() {
-            if n == shunt.PREVIEW_CHARS { break }
+            if n == angio.PREVIEW_CHARS { break }
             std.text.push_char(mut out, c)
             n += 1
         }
@@ -714,28 +714,28 @@ priv fn preview_of(kind: shunt.Kind, payloads: Vec<shunt.Payload>) -> str {
     ""
 }
 
-pub fn Store.put_format(s: Store, mime: str, data: [u8]) -> shunt.Format needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.put_format(s: Store, mime: str, data: [u8]) -> angio.Format needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let blob = s.keys.name_of(data)
     let inline: Option<str> = .None
-    if data.len() <= shunt.INLINE_MAX_BYTES {
+    if data.len() <= angio.INLINE_MAX_BYTES {
         inline = (try std.text.from_utf8_slice(data)).ok()
     }
     if inline.is_none() { blob_write(s.keys, s.root, blob, data)? }
-    shunt.Format { mime: mime.clone(), bytes: data.len(), blob, inline }
+    angio.Format { mime: mime.clone(), bytes: data.len(), blob, inline }
 }
 
 pub fn Store.max_clip(s: Store) -> u64 {
-    if s.settings.cap_bytes is .Some(cap) { return std.num.min(shunt.CLIP_MAX_BYTES, cap / 2) }
-    shunt.CLIP_MAX_BYTES
+    if s.settings.cap_bytes is .Some(cap) { return std.num.min(angio.CLIP_MAX_BYTES, cap / 2) }
+    angio.CLIP_MAX_BYTES
 }
 
-pub fn Store.add(mut s: Store, capture: shunt.Capture, source: shunt.Source, verdict: shunt.Verdict, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    if capture.too_large is .Some(size) { fail shunt.Trouble.TooLarge { bytes: size } }
+pub fn Store.add(mut s: Store, capture: angio.Capture, source: angio.Source, verdict: angio.Verdict, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    if capture.too_large is .Some(size) { fail angio.Trouble.TooLarge { bytes: size } }
     let total: u64 = 0
     for i in 0..capture.payloads.len() { total += capture.payloads[i].data.len() }
-    if total > s.max_clip() { fail shunt.Trouble.TooLarge { bytes: total } }
-    if capture.payloads.is_empty() { fail shunt.Trouble.Missing { what: "clipboard content" } }
-    let formats: Vec<shunt.Format> = []
+    if total > s.max_clip() { fail angio.Trouble.TooLarge { bytes: total } }
+    if capture.payloads.is_empty() { fail angio.Trouble.Missing { what: "clipboard content" } }
+    let formats: Vec<angio.Format> = []
     let written: Vec<str> = []
     for i in 0..capture.payloads.len() {
         let mime = capture.payloads[i].mime.clone()
@@ -755,20 +755,20 @@ pub fn Store.add(mut s: Store, capture: shunt.Capture, source: shunt.Source, ver
         let id = s.ids[slot].clone()
         if source.origin != .Command || s.heads[slot].command {
             let used = s.stamp_at(now_ms)
-            s.emit(shunt.Change { at: used, act: .Use, id: id.clone() })?
+            s.emit(angio.Change { at: used, act: .Use, id: id.clone() })?
         }
         let marks = s.marks_at(slot)
         let by_user = if marks.verdict is .Some(v) { v.by_user } else { false }
         if !by_user && verdict.standing != .Clear && s.heads[slot].standing == 0u8 {
             let judged = s.stamp_at(now_ms)
-            s.emit(shunt.Change { at: judged, act: .Judge, id: id.clone(), verdict: .Some(verdict.clone()) })?
+            s.emit(angio.Change { at: judged, act: .Judge, id: id.clone(), verdict: .Some(verdict.clone()) })?
         }
         return id
     }
     let kind = kind_for(capture.payloads)
     let made = s.stamp_at(now_ms)
     let id = random_hex(ID_BYTES)?
-    let clip = shunt.Clip {
+    let clip = angio.Clip {
         id: id.clone(),
         made: made.clone(),
         kind,
@@ -794,9 +794,9 @@ priv fn Store.drop_unused(s: Store, written: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
-pub fn Store.insert_clip(mut s: Store, move clip: shunt.Clip, at: shunt.Stamp) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.insert_clip(mut s: Store, move clip: angio.Clip, at: angio.Stamp) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let id = clip.id.clone()
-    let change = shunt.Change { at: at.clone(), act: .Add, id: id.clone(), clip: .Some(move clip) }
+    let change = angio.Change { at: at.clone(), act: .Add, id: id.clone(), clip: .Some(move clip) }
     s.emit(change)?
     s.settle()
     s.bloom_pending()
@@ -804,38 +804,38 @@ pub fn Store.insert_clip(mut s: Store, move clip: shunt.Clip, at: shunt.Stamp) n
     if s.untidy >= TIDY_AFTER { s.save_index()? }
 }
 
-pub fn Store.format_bytes(s: Store, f: shunt.Format) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+pub fn Store.format_bytes(s: Store, f: angio.Format) -> Vec<u8> needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     if f.inline is .Some(text) { return std.bytes.of_str(text) }
     blob_read(s.keys, s.root, f.blob)?
 }
 
-pub fn Store.change(mut s: Store, act: shunt.Act, id: str, text: str, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.change(mut s: Store, act: angio.Act, id: str, text: str, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     match act {
-        .Add | .Delete | .SendTo | .Device | .Revoke => fail shunt.Trouble.Unsupported { what: "this act has its own function" },
+        .Add | .Delete | .SendTo | .Device | .Revoke => fail angio.Trouble.Unsupported { what: "this act has its own function" },
         .Use | .Pin | .Unpin | .Title | .Folder | .ImageText | .Judge => {
-            if !s.slots.contains(id) { fail shunt.Trouble.Missing { what: "clip" } }
+            if !s.slots.contains(id) { fail angio.Trouble.Missing { what: "clip" } }
         },
     }
-    let verdict: Option<shunt.Verdict> = .None
+    let verdict: Option<angio.Verdict> = .None
     if act == .Judge {
-        let standing: shunt.Standing = if text == "clear" { .Clear } else if text == "sensitive" { .Sensitive } else {
-            fail shunt.Trouble.Refused { why: "a mark is clear or sensitive" }
+        let standing: angio.Standing = if text == "clear" { .Clear } else if text == "sensitive" { .Sensitive } else {
+            fail angio.Trouble.Refused { why: "a mark is clear or sensitive" }
         }
-        verdict = .Some(shunt.Verdict { standing, rule: "user", rules_version: RULES_NOW, by_user: true })
+        verdict = .Some(angio.Verdict { standing, rule: "user", rules_version: RULES_NOW, by_user: true })
     }
     let at = s.stamp_at(now_ms)
-    s.emit(shunt.Change { at, act, id: id.clone(), text: text.clone(), verdict })?
+    s.emit(angio.Change { at, act, id: id.clone(), text: text.clone(), verdict })?
     s.settle()
 }
 
-pub fn Store.judge(mut s: Store, id: str, verdict: shunt.Verdict, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    let .Some(slot) = s.slots.lookup(id) else { fail shunt.Trouble.Missing { what: "clip" } }
+pub fn Store.judge(mut s: Store, id: str, verdict: angio.Verdict, now_ms: i64) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    let .Some(slot) = s.slots.lookup(id) else { fail angio.Trouble.Missing { what: "clip" } }
     let kept = s.users_word(slot.to_u64(), verdict)
     let at = s.stamp_at(now_ms)
-    s.emit(shunt.Change { at, act: .Judge, id: id.clone(), verdict: .Some(kept) })?
+    s.emit(angio.Change { at, act: .Judge, id: id.clone(), verdict: .Some(kept) })?
 }
 
-priv fn Store.users_word(s: Store, slot: u64, verdict: shunt.Verdict) -> shunt.Verdict {
+priv fn Store.users_word(s: Store, slot: u64, verdict: angio.Verdict) -> angio.Verdict {
     let marks = s.marks_at(slot)
     if marks.verdict is .Some(held) {
         if held.by_user && held.standing != .Clear && !verdict.by_user { return held.clone() }
@@ -843,17 +843,17 @@ priv fn Store.users_word(s: Store, slot: u64, verdict: shunt.Verdict) -> shunt.V
     verdict.clone()
 }
 
-pub fn Store.snippet(mut s: Store, title: str, folder: str, text: str, verdict: shunt.Verdict, replaces: Option<str>, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn Store.snippet(mut s: Store, title: str, folder: str, text: str, verdict: angio.Verdict, replaces: Option<str>, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let data = std.bytes.of_str(text)
-    if data.len() > s.max_clip() { fail shunt.Trouble.TooLarge { bytes: data.len() } }
+    if data.len() > s.max_clip() { fail angio.Trouble.TooLarge { bytes: data.len() } }
     let old: Option<str> = .None
     let pinned = false
     let place = folder.clone()
     let judged = verdict.clone()
     if replaces is .Some(previous) {
-        let .Some(found) = s.slots.lookup(previous) else { fail shunt.Trouble.Missing { what: "snippet" } }
+        let .Some(found) = s.slots.lookup(previous) else { fail angio.Trouble.Missing { what: "snippet" } }
         let slot = found.to_u64()
-        if s.heads[slot].kind != kind_code(.Snippet) { fail shunt.Trouble.Refused { why: "only a snippet can be replaced" } }
+        if s.heads[slot].kind != kind_code(.Snippet) { fail angio.Trouble.Refused { why: "only a snippet can be replaced" } }
         old = .Some(previous.clone())
         pinned = s.heads[slot].pinned
         if place.is_empty() {
@@ -861,18 +861,18 @@ pub fn Store.snippet(mut s: Store, title: str, folder: str, text: str, verdict: 
         }
         judged = s.users_word(slot, verdict)
     }
-    let formats: Vec<shunt.Format> = [s.put_format("text/plain;charset=utf-8", data)?]
+    let formats: Vec<angio.Format> = [s.put_format("text/plain;charset=utf-8", data)?]
     let made = s.stamp_at(now_ms)
     let id = random_hex(ID_BYTES)?
-    let payloads: Vec<shunt.Payload> = [shunt.Payload { mime: "text/plain", data: std.bytes.of_str(text) }]
-    let clip = shunt.Clip {
+    let payloads: Vec<angio.Payload> = [angio.Payload { mime: "text/plain", data: std.bytes.of_str(text) }]
+    let clip = angio.Clip {
         id: id.clone(),
         made: made.clone(),
         kind: .Snippet,
         title: title.clone(),
         preview: preview_of(.Snippet, payloads),
         formats,
-        source: shunt.Source { origin: .User, device: s.device.clone() },
+        source: angio.Source { origin: .User, device: s.device.clone() },
         verdict: judged.clone(),
         bytes: data.len(),
     }
@@ -883,21 +883,21 @@ pub fn Store.snippet(mut s: Store, title: str, folder: str, text: str, verdict: 
         s.judge(id, judged, now_ms)?
     }
     if old is .Some(previous) {
-        let _gone = s.delete(shunt.DeleteOrder { ids: [previous.clone()] }, false, now_ms)?
+        let _gone = s.delete(angio.DeleteOrder { ids: [previous.clone()] }, false, now_ms)?
     }
     id
 }
 
-pub fn Store.bundle(mut s: Store, ids: [str], title: str, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
-    if ids.len() == 0 || ids.len() > 1000 { fail shunt.Trouble.Refused { why: "a bundle holds 1 to 1000 clips" } }
+pub fn Store.bundle(mut s: Store, ids: [str], title: str, now_ms: i64) -> str needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
+    if ids.len() == 0 || ids.len() > 1000 { fail angio.Trouble.Refused { why: "a bundle holds 1 to 1000 clips" } }
     let parts: Vec<str> = []
     for i in 0..ids.len() {
-        if !s.slots.contains(ids[i]) { fail shunt.Trouble.Missing { what: "clip" } }
+        if !s.slots.contains(ids[i]) { fail angio.Trouble.Missing { what: "clip" } }
         parts.push(ids[i].clone())
     }
     let made = s.stamp_at(now_ms)
     let id = random_hex(ID_BYTES)?
-    let clip = shunt.Clip {
+    let clip = angio.Clip {
         id: id.clone(),
         made: made.clone(),
         kind: .Bundle,
@@ -905,8 +905,8 @@ pub fn Store.bundle(mut s: Store, ids: [str], title: str, now_ms: i64) -> str ne
         preview: "",
         formats: [],
         parts,
-        source: shunt.Source { origin: .User, device: s.device.clone() },
-        verdict: shunt.Verdict { standing: .Unread, rule: "bundle.not-read", rules_version: RULES_NOW },
+        source: angio.Source { origin: .User, device: s.device.clone() },
+        verdict: angio.Verdict { standing: .Unread, rule: "bundle.not-read", rules_version: RULES_NOW },
         bytes: 0,
     }
     s.insert_clip(move clip, made)?
@@ -920,7 +920,7 @@ pub fn Store.release(move s: Store) needs { Cypher, std.sys.Fs } {
     owned.wipe()
 }
 
-pub fn Store.close(move s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+pub fn Store.close(move s: Store) needs { Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let saved = try s.save_index()
     let Store { lock, keys, .. } = move s
     std.sys.Fs.close_quiet(move lock)

@@ -1,4 +1,4 @@
-namespace shunt.mac
+namespace angio.mac
 
 pub const UTF8_ENCODING: u64 = 4
 pub const WORD_BYTES: u64 = 8
@@ -263,39 +263,39 @@ pub fn obj_of(word: u64) -> Option<Obj> {
     if word == 0 { .None } else { .Some(Obj { raw: word }) }
 }
 
-pub fn constant(address: std.ffi.Ptr<u8>) -> Obj needs { Sys } fails { shunt.Trouble } {
+pub fn constant(address: std.ffi.Ptr<u8>) -> Obj needs { Sys } fails { angio.Trouble } {
     let word: u64 = 0
     Sys.copy_word(address, mut word, WORD_BYTES)
-    let .Some(obj) = obj_of(word) else { fail shunt.Trouble.Missing { what: "a system constant" } }
+    let .Some(obj) = obj_of(word) else { fail angio.Trouble.Missing { what: "a system constant" } }
     obj
 }
 
-pub fn string(value: str) -> Obj needs { Sys } fails { shunt.Trouble } {
+pub fn string(value: str) -> Obj needs { Sys } fails { angio.Trouble } {
     let made = Sys.string_with_bytes(Sys.alloc(Sys.string_class()), std.bytes.of_str(value), UTF8_ENCODING)
-    let .Some(obj) = made else { fail shunt.Trouble.Broken { why: "a text that the system cannot read" } }
+    let .Some(obj) = made else { fail angio.Trouble.Broken { why: "a text that the system cannot read" } }
     Sys.autorelease(obj)
 }
 
-pub fn text(obj: Obj, most: u64) -> str needs { Sys } fails { shunt.Trouble } {
+pub fn text(obj: Obj, most: u64) -> str needs { Sys } fails { angio.Trouble } {
     let bytes = Sys.string_bytes(obj, UTF8_ENCODING)
-    if bytes > most { fail shunt.Trouble.TooLarge { bytes } }
+    if bytes > most { fail angio.Trouble.TooLarge { bytes } }
     Sys.utf8(obj) ?? ""
 }
 
-pub fn text_of(found: Option<Obj>, most: u64) -> str needs { Sys } fails { shunt.Trouble } {
+pub fn text_of(found: Option<Obj>, most: u64) -> str needs { Sys } fails { angio.Trouble } {
     let .Some(obj) = found else { return "" }
     text(obj, most)?
 }
 
-pub fn data(bytes: [u8]) -> Obj needs { Sys } fails { shunt.Trouble } {
-    if bytes.len() > DATA_MAX_BYTES { fail shunt.Trouble.TooLarge { bytes: bytes.len() } }
-    let .Some(obj) = Sys.data_with_bytes(Sys.data_class(), bytes) else { fail shunt.Trouble.Broken { why: "the system could not take the content" } }
+pub fn data(bytes: [u8]) -> Obj needs { Sys } fails { angio.Trouble } {
+    if bytes.len() > DATA_MAX_BYTES { fail angio.Trouble.TooLarge { bytes: bytes.len() } }
+    let .Some(obj) = Sys.data_with_bytes(Sys.data_class(), bytes) else { fail angio.Trouble.Broken { why: "the system could not take the content" } }
     obj
 }
 
-pub fn bytes_of(obj: Obj, most: u64) -> Vec<u8> needs { Sys } fails { shunt.Trouble } {
+pub fn bytes_of(obj: Obj, most: u64) -> Vec<u8> needs { Sys } fails { angio.Trouble } {
     let length = Sys.data_length(obj)
-    if length > most { fail shunt.Trouble.TooLarge { bytes: length } }
+    if length > most { fail angio.Trouble.TooLarge { bytes: length } }
     if length == 0 { return [] }
     let held = std.bytes.Bytes.zeroed(length)
     let into: [u8] = held.slice_mut(0, length)
@@ -305,8 +305,8 @@ pub fn bytes_of(obj: Obj, most: u64) -> Vec<u8> needs { Sys } fails { shunt.Trou
 
 pub fn on_main_thread() -> bool needs { Sys } { Sys.main_thread() != 0 }
 
-pub fn require_main(what: str) needs { Sys } fails { shunt.Trouble } {
-    if !on_main_thread() { fail shunt.Trouble.Refused { why: "$what works only on the main thread" } }
+pub fn require_main(what: str) needs { Sys } fails { angio.Trouble } {
+    if !on_main_thread() { fail angio.Trouble.Refused { why: "$what works only on the main thread" } }
 }
 
 pub fn application() -> Obj needs { Sys } { Sys.shared_application(Sys.application_class()) }

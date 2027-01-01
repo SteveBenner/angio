@@ -1,7 +1,7 @@
-namespace shunt.host
+namespace angio.host
 
 pub const RUN_WORD: str = "run"
-const KEPT_WAYLAND: str = "SHUNT_WAYLAND_DISPLAY"
+const KEPT_WAYLAND: str = "ANGIO_WAYLAND_DISPLAY"
 const HIDDEN_WAYLAND: str = "WAYLAND_DISPLAY"
 const START_TRIES: u64 = 100
 const START_PAUSE_MS: i64 = 50
@@ -9,33 +9,36 @@ const FOLDER_MODE: u32 = 0o700
 const LOCK_NAME: str = "app.lock"
 const LAST_ERROR: str = "last-error.txt"
 const LAST_ERROR_MAX: u64 = 65_536
-const FIRST_NAME_FOLDER: str = ".perfuse"
+const EARLIER_FOLDERS: [str; 2] = [".shunt", ".perfuse"]
 
-pub fn home_folder() -> str needs { std.sys.Env } fails { shunt.Trouble } {
+pub fn home_folder() -> str needs { std.sys.Env } fails { angio.Trouble } {
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
-    if !home.starts_with("/") { fail shunt.Trouble.Missing { what: "the home folder" } }
-    "$home/.shunt"
+    if !home.starts_with("/") { fail angio.Trouble.Missing { what: "the home folder" } }
+    "$home/.angio"
 }
 
-pub fn adopt_first_name(folder: str) needs { std.sys.Env, std.sys.Fs } fails { shunt.Trouble } {
+pub fn adopt_earlier_name(folder: str) needs { std.sys.Env, std.sys.Fs } fails { angio.Trouble } {
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
-    let before = "$home/$FIRST_NAME_FOLDER"
     if (try std.sys.Fs.lstat(folder)) is .Ok(_) { return }
-    if !((try std.sys.Fs.lstat("$before/format.json")) is .Ok(_)) { return }
-    std.sys.Fs.rename(before, folder) catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Broken { why: "the history in $before cannot be moved: ${kind.message()}" } }
+    for name in EARLIER_FOLDERS {
+        let before = "$home/$name"
+        if !((try std.sys.Fs.lstat("$before/format.json")) is .Ok(_)) { continue }
+        std.sys.Fs.rename(before, folder) catch { std.sys.IoError { kind, .. } => fail angio.Trouble.Broken { why: "the history in $before cannot be moved: ${kind.message()}" } }
+        return
+    }
 }
 
-fn last_error(folder: str) -> std.sys.Stream needs { std.sys.Fs } fails { shunt.Trouble } {
+fn last_error(folder: str) -> std.sys.Stream needs { std.sys.Fs } fails { angio.Trouble } {
     make_home(folder)?
     let path = "$folder/$LAST_ERROR"
     let large = if (try std.sys.Fs.lstat(path)) is .Ok(st) { st.len > LAST_ERROR_MAX } else { false }
     .File { path: path, append: !large }
 }
 
-fn make_home(folder: str) needs { std.sys.Fs } fails { shunt.Trouble } {
+fn make_home(folder: str) needs { std.sys.Fs } fails { angio.Trouble } {
     let made = try std.sys.Fs.create_dir_mode(folder, FOLDER_MODE)
     if made is .Err(e) {
-        if !(e.kind is .Exists) { fail shunt.Trouble.Broken { why: "the folder $folder cannot be made: ${e.kind.message()}" } }
+        if !(e.kind is .Exists) { fail angio.Trouble.Broken { why: "the folder $folder cannot be made: ${e.kind.message()}" } }
     }
 }
 
@@ -66,13 +69,13 @@ pub fn desk_env() -> std.sys.EnvMap needs { std.sys.Env } {
     std.sys.EnvMap.set(move base, HIDDEN_WAYLAND, value) catch { std.Malformed { .. } => spare }
 }
 
-pub fn own_program() -> str needs { std.sys.Process } fails { shunt.Trouble } {
-    std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Broken { why: "Shunt cannot find its own program: ${kind.message()}" } }
+pub fn own_program() -> str needs { std.sys.Process } fails { angio.Trouble } {
+    std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail angio.Trouble.Broken { why: "Angio cannot find its own program: ${kind.message()}" } }
 }
 
-pub fn start_apart() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { shunt.Trouble } {
+pub fn start_apart() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { angio.Trouble } {
     let folder = home_folder()?
-    adopt_first_name(folder)?
+    adopt_earlier_name(folder)?
     let cmd = std.sys.command(own_program()?)
     std.sys.arg(mut cmd, RUN_WORD)
     cmd.env = .Some(start_env())
@@ -84,20 +87,20 @@ pub fn start_apart() needs { std.sys.Env, std.sys.Process, std.sys.Fs } fails { 
         reset_sigpipe: true
         detached: true
     }
-    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => fail shunt.Trouble.Broken { why: "Shunt could not start: ${kind.message()}" } }
+    let child = std.sys.spawn_io(cmd, options) catch { std.sys.IoError { kind, .. } => fail angio.Trouble.Broken { why: "Angio could not start: ${kind.message()}" } }
     match std.sys.IoChild.detach(move child) {
         .Ok(_) => {}
         .Err(refused) => {
             let std.sys.IoDetachError { child: held, error: _ } = move refused
             std.sys.IoChild.abort(move held)
-            fail shunt.Trouble.Broken { why: "Shunt could not be left running" }
+            fail angio.Trouble.Broken { why: "Angio could not be left running" }
         }
     }
 }
 
 pub fn answers() -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
-    let .Some(folder) = shunt.wire.socket_folder() else { return false }
-    let dialed = try std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}")
+    let .Some(folder) = angio.wire.socket_folder() else { return false }
+    let dialed = try std.sys.Unix.connect("$folder/${angio.wire.SOCKET_NAME}")
     if move dialed is .Ok(fd) {
         std.sys.Net.close_quiet(move fd)
         return true
@@ -105,7 +108,7 @@ pub fn answers() -> bool needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
     false
 }
 
-pub fn start_and_wait() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Net } fails { shunt.Trouble } {
+pub fn start_and_wait() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Net } fails { angio.Trouble } {
     start_apart()?
     for _ in 0..START_TRIES {
         std.sys.Clock.sleep(std.time.millis(START_PAUSE_MS))
@@ -114,7 +117,7 @@ pub fn start_and_wait() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs
     false
 }
 
-pub fn take_seat(folder: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { shunt.Trouble } {
+pub fn take_seat(folder: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { angio.Trouble } {
     make_home(folder)?
-    std.sys.Fs.try_lock_path("$folder/$LOCK_NAME") catch { e => fail shunt.Trouble.Broken { why: "the lock of Shunt cannot be opened: ${e.kind.message()}" } }
+    std.sys.Fs.try_lock_path("$folder/$LOCK_NAME") catch { e => fail angio.Trouble.Broken { why: "the lock of Angio cannot be opened: ${e.kind.message()}" } }
 }

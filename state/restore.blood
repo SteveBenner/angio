@@ -1,4 +1,4 @@
-namespace shunt.store
+namespace angio.store
 
 pub struct Restoring {
     from: str
@@ -20,7 +20,7 @@ priv fn skip(mut report: Restored, path: str) {
     report.skipped_files.push(path.clone())
 }
 
-priv fn Store.restore_blobs(s: Store, base: str, mut report: Restored) needs { Cypher, std.sys.Fs } fails { shunt.Trouble } {
+priv fn Store.restore_blobs(s: Store, base: str, mut report: Restored) needs { Cypher, std.sys.Fs } fails { angio.Trouble } {
     for two in names_in("$base/blobs")? {
         if two.len() != 2 { continue }
         for name in names_in("$base/blobs/$two")? {
@@ -44,7 +44,7 @@ priv fn Store.restore_blobs(s: Store, base: str, mut report: Restored) needs { C
     }
 }
 
-priv fn Store.restore_segment(mut s: Store, origin: str, path: str, mut report: Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+priv fn Store.restore_segment(mut s: Store, origin: str, path: str, mut report: Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let .Some(data) = (try read_whole(path)).ok() else {
         skip(mut report, path)
         return
@@ -63,7 +63,7 @@ priv fn Store.restore_segment(mut s: Store, origin: str, path: str, mut report: 
     s.bloom_pending()
 }
 
-priv fn Store.fill_from(mut s: Store, base: str, mut report: Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+priv fn Store.fill_from(mut s: Store, base: str, mut report: Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     s.restore_blobs(base, mut report)?
     let writers: Vec<str> = []
     let origins: Set<str> = Set.new()
@@ -118,19 +118,19 @@ priv fn Store.fill_from(mut s: Store, base: str, mut report: Restored) needs { C
     s.save_index()?
 }
 
-priv fn recovery_from_mirror(base: str) -> Vec<u8> needs { std.sys.Fs } fails { shunt.Trouble } {
+priv fn recovery_from_mirror(base: str) -> Vec<u8> needs { std.sys.Fs } fails { angio.Trouble } {
     let folder = std.path.parent(base) ?? "."
     let all = recovery_from(folder)?
     all[0].clone()
 }
 
-pub fn restore(what: Restoring, keys: [(u32, Vec<u8>)]) -> (Store, Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+pub fn restore(what: Restoring, keys: [(u32, Vec<u8>)]) -> (Store, Restored) needs { Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let base = mirror_base(what.from)
-    let .Some(marker) = read_marker(base) else { fail shunt.Trouble.Away { what: "mirror" } }
+    let .Some(marker) = read_marker(base) else { fail angio.Trouble.Away { what: "mirror" } }
     let checked = Keys.of(what.vault, keys)?
     checked.wipe()
-    if marker.vault != what.vault { fail shunt.Trouble.Refused { why: "this key does not open this mirror" } }
-    if exists("${what.folder}/format.json") { fail shunt.Trouble.Refused { why: "a store exists there already" } }
+    if marker.vault != what.vault { fail angio.Trouble.Refused { why: "this key does not open this mirror" } }
+    if exists("${what.folder}/format.json") { fail angio.Trouble.Refused { why: "a store exists there already" } }
     lay_out(what.folder, what.vault)?
     let s = open(what.folder, what.device, what.vault, keys)?
     let report = Restored { records: 0, skipped_files: [], missing_blobs: 0 }

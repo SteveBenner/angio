@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const SNIPPETS_ROW: f32 = 44.0
 priv const SNIPPETS_LINES: u64 = 11

@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 pub fn general_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
     if s.facts is .Some(facts) {
@@ -55,7 +55,7 @@ pub fn draw_general(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
     } else if set.shortcut.is_empty() {
         "Not set up yet. Press Change to choose keys."
     } else {
-        "Opens Shunt from any app."
+        "Opens Angio from any app."
     }
     let next = ctl_row(k, mut v, y, "Shortcut", note, 320.0)
     if !wrong.is_empty() { ctl_text(k, mut v, wrong, .Meta, k.danger, 0.0, y + 28.0, 492.0, .Left) }
@@ -72,13 +72,13 @@ pub fn draw_general(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
     let wide = ctl_segments_width(k, mut v, themes[0u64..3u64])
     ctl_segments(s, k, mut v, .Theme, themes[0u64..3u64], chosen, 672.0 - wide, y + 12.0, wide, k.canvas)
     y = next
-    next = ctl_row(k, mut v, y, "Interface size", "Everything in Shunt grows or shrinks together.", 320.0)
+    next = ctl_row(k, mut v, y, "Interface size", "Everything in Angio grows or shrinks together.", 320.0)
     let span = SETTINGS_SCALE_HIGH - SETTINGS_SCALE_LOW
     let value: f32 = if s.scale_drag is .Some(dragged) { dragged } else { set.scale.to_f32() }
     let percent = (value * 100.0 + 0.5).to_u64()
     ctl_slider(s, k, mut v, .Scale, "Interface size", (value - SETTINGS_SCALE_LOW) / span, "$percent%", 672.0, y + 12.0)
     y = next
-    next = ctl_row(k, mut v, y, "Start at login", "Shunt waits in the background and keeps what you copy.", 560.0)
+    next = ctl_row(k, mut v, y, "Start at login", "Angio waits in the background and keeps what you copy.", 560.0)
     ctl_switch(s, k, mut v, .Login, "Start at login", set.start_at_login, 636.0, y + 16.0, false, k.canvas)
     y = next
     let images = if facts.can_read_images {

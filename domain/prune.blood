@@ -1,4 +1,4 @@
-namespace shunt.prune
+namespace angio.prune
 
 pub struct Choice {
     rule: str
@@ -13,7 +13,7 @@ pub struct Item {
     used_ms: i64
     command: bool
     kept: bool
-    kind: shunt.Kind
+    kind: angio.Kind
 }
 
 pub struct Plan {
@@ -23,7 +23,7 @@ pub struct Plan {
 
 priv const DAY_MS: i64 = 86_400_000
 
-pub fn kind_name(k: shunt.Kind) -> str {
+pub fn kind_name(k: angio.Kind) -> str {
     match k {
         .Text => "text",
         .Rich => "rich",

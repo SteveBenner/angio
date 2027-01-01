@@ -1,4 +1,4 @@
-namespace shunt.window
+namespace angio.window
 
 priv const AGENTS_REASONS: u64 = 8
 priv const AGENTS_IGNORED: u64 = 8
@@ -15,7 +15,7 @@ pub fn agents_stops(s: SettingsState, mut out: Vec<SettingsAct>) {
 priv fn agents_reason(rule: str) -> str {
     if rule.is_empty() || rule == "user" { return "Marked by you" }
     if rule == "bundle.part" { return "A bundle with a hidden clip in it" }
-    let words = shunt.rule_words(rule)
+    let words = angio.rule_words(rule)
     if words.is_empty() { rule.clone() } else { words }
 }
 
@@ -55,7 +55,7 @@ pub fn draw_agents(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>) {
         y += 24.0
     }
     y = ctl_group(k, mut v, y - 4.0, "Ignored apps") - 6.0
-    ctl_text(k, mut v, "Shunt saves nothing that is copied in these apps.", .Meta, k.text_quiet, 0.0, y, 520.0, .Left)
+    ctl_text(k, mut v, "Angio saves nothing that is copied in these apps.", .Meta, k.text_quiet, 0.0, y, 520.0, .Left)
     ctl_drop(s, k, mut v, .Ignore, "Add an app", 532.0, y - 14.0, 140.0, k.canvas)
     y += 24.0
     let apps = std.num.min(facts.settings.ignored_apps.len(), AGENTS_IGNORED)
@@ -91,7 +91,7 @@ pub fn draw_agent_dialog(s: SettingsState, k: Kit, mut v: ui.View<SettingsMsg>, 
             ctl_icon(k, mut v, "warn", .Warn, 24.0, 26.0, 20.0, k.danger)
             ctl_text(k, mut v, "Agents could read your passwords", .Title, k.text, 52.0, 22.0, 408.0, .Left)
             let clips = if hidden == 1u64 { "1 sensitive clip, such as a password, a key, or a card number" } else { "${settings_number(hidden)} sensitive clips, such as passwords, keys, and card numbers" }
-            let _ = ctl_lines(k, mut v, "Shunt is hiding $clips. If you go on, every coding agent and every program that uses the shunt command can read them and send them to its provider. Clips from the past are included.", .Body, k.text, 24.0, 62.0, 432.0, 5u64)
+            let _ = ctl_lines(k, mut v, "Angio is hiding $clips. If you go on, every coding agent and every program that uses the angio command can read them and send them to its provider. Clips from the past are included.", .Body, k.text, 24.0, 62.0, 432.0, 5u64)
             ctl_button(s, k, mut v, .DialogKeep, "Keep them hidden", 24.0, 160.0, 432.0, .Primary, false, k.popover)
             let running = s.hold.held() && s.hold_act == .DialogHold
             let part: f32 = if s.hold_act == .DialogHold { s.hold.part(s.now_ns) } else { 1.0 }

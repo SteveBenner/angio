@@ -1,7 +1,7 @@
-namespace shunt.browser_host
+namespace angio.browser_host
 
-pub const HOST_NAME: str = "io.github.stevebenner.shunt"
-pub const FIREFOX_ID: str = "shunt@stevebenner.github.io"
+pub const HOST_NAME: str = "io.github.stevebenner.angio"
+pub const FIREFOX_ID: str = "angio@stevebenner.github.io"
 pub const CHROME_ORIGIN: str = "chrome-extension://piilepphfncagghdjpmjellecdflfmhm/"
 
 const MESSAGE_MAX: u64 = 1_048_576
@@ -36,7 +36,7 @@ pub fn started_by(args: [str]) -> Start {
 @derive(std.Json)
 struct Said {
     say: str
-    chats: Vec<shunt.wire.ChatLine> = []
+    chats: Vec<angio.wire.ChatLine> = []
     job: str = ""
     outcome: str = ""
 }
@@ -65,7 +65,7 @@ struct InsertSay {
 struct Host {
     name: str
     input: std.bytes.Bytes
-    chats: Vec<shunt.wire.ChatLine>
+    chats: Vec<angio.wire.ChatLine>
     job: str = ""
     outcome: str = ""
     handed: str = ""
@@ -136,7 +136,7 @@ fn clean_title(title: str) -> str {
         if c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF {
             continue
         }
-        shunt.wire.push_char(mut out, c)
+        angio.wire.push_char(mut out, c)
         taken += 1
     }
     out
@@ -157,12 +157,12 @@ fn known_outcome(word: str) -> bool {
     }
 }
 
-fn take_chats(mut h: Host, chats: Vec<shunt.wire.ChatLine>) -> bool {
-    let kept: Vec<shunt.wire.ChatLine> = []
+fn take_chats(mut h: Host, chats: Vec<angio.wire.ChatLine>) -> bool {
+    let kept: Vec<angio.wire.ChatLine> = []
     for chat in chats {
         if kept.len() >= CHATS_MAX { break }
         if !plain_id(chat.id) || !(chat.site == "claude" || chat.site == "chatgpt") { return false }
-        kept.push(shunt.wire.ChatLine { id: chat.id.clone(), site: chat.site.clone(), title: clean_title(chat.title), used: chat.used })
+        kept.push(angio.wire.ChatLine { id: chat.id.clone(), site: chat.site.clone(), title: clean_title(chat.title), used: chat.used })
     }
     h.chats = move kept
     h.owed = true
@@ -218,8 +218,8 @@ fn pump(mut h: Host) needs { std.sys.Stdio } {
 }
 
 fn dial() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Unix, std.sys.Net } {
-    let .Some(folder) = shunt.wire.socket_folder() else { return .None }
-    let dialed = try std.sys.Unix.connect("$folder/${shunt.wire.SOCKET_NAME}")
+    let .Some(folder) = angio.wire.socket_folder() else { return .None }
+    let dialed = try std.sys.Unix.connect("$folder/${angio.wire.SOCKET_NAME}")
     let .Ok(fd) = move dialed else { return .None }
     let set = try std.sys.Net.set_nonblocking(fd, true)
     if set is .Err(_) {
@@ -229,13 +229,13 @@ fn dial() -> Option<std.os.Fd> needs { std.sys.Env, std.sys.Unix, std.sys.Net } 
     .Some(move fd)
 }
 
-fn send_request(fd: std.os.Fd, verb: str, move args: shunt.wire.Args) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let request = shunt.wire.Request { contract: shunt.CONTRACT, verb: verb.clone(), args: move args }
+fn send_request(fd: std.os.Fd, verb: str, move args: angio.wire.Args) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let request = angio.wire.Request { contract: angio.CONTRACT, verb: verb.clone(), args: move args }
     let out = std.bytes.Bytes.new()
     out.push_str(std.json.encode(request))
     out.push_byte('\n')
     let until = std.u64.saturating_add(std.sys.Clock.now(), SEND_NS)
-    let sent = try shunt.wire.send_all(fd, out, SEND_NS, until)
+    let sent = try angio.wire.send_all(fd, out, SEND_NS, until)
     sent is .Ok(_)
 }
 
@@ -251,9 +251,9 @@ fn read_answer(fd: std.os.Fd, mut pending: std.bytes.Bytes) -> Option<Heard> nee
         }
     }
     let at = std.bytes.find_byte(pending.view_of(), 0, pending.len(), '\n')
-    if at >= shunt.wire.ANSWER_LINE_MAX { return .Some(.Lost) }
+    if at >= angio.wire.ANSWER_LINE_MAX { return .Some(.Lost) }
     if at >= pending.len() {
-        if pending.len() >= shunt.wire.ANSWER_LINE_MAX { return .Some(.Lost) }
+        if pending.len() >= angio.wire.ANSWER_LINE_MAX { return .Some(.Lost) }
         return .None
     }
     let line: Vec<u8> = Vec.with_capacity<u8>(at)
@@ -288,19 +288,19 @@ fn open_panel(mut h: Host) needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std
         return
     }
     defer std.sys.Net.close_quiet(move fd)
-    if !send_request(fd, "open", shunt.wire.Args {}) {
+    if !send_request(fd, "open", angio.wire.Args {}) {
         set_running(mut h, false)
         return
     }
     let pending = std.bytes.Bytes.new()
     let until = std.u64.saturating_add(std.sys.Clock.now(), SHORT_NS)
-    let read = try shunt.wire.read_line(fd, mut pending, 4_096, SHORT_NS, until)
+    let read = try angio.wire.read_line(fd, mut pending, 4_096, SHORT_NS, until)
     let .Ok(line) = move read else {
         set_running(mut h, false)
         return
     }
     let text = std.text.from_utf8_lossy(line.view_of())
-    let decoded: Result<shunt.wire.LineTag, std.json.Bad> = try std.json.decode<shunt.wire.LineTag>(text)
+    let decoded: Result<angio.wire.LineTag, std.json.Bad> = try std.json.decode<angio.wire.LineTag>(text)
     let done = match decoded {
         .Ok(tag) => tag.line == "done"
         .Err(_) => false
@@ -312,7 +312,7 @@ fn open_panel(mut h: Host) needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std
     }
 }
 
-fn give(mut h: Host, job: shunt.wire.JobLine) -> bool needs { std.sys.Stdio } {
+fn give(mut h: Host, job: angio.wire.JobLine) -> bool needs { std.sys.Stdio } {
     if !plain_id(job.job) || !plain_id(job.chat) { return false }
     let mark = "${job.act} ${job.job}"
     if h.handed == mark { return false }
@@ -337,14 +337,14 @@ fn give(mut h: Host, job: shunt.wire.JobLine) -> bool needs { std.sys.Stdio } {
 fn take_answer(mut h: Host, data: [u8]) -> Option<bool> needs { std.sys.Stdio } {
     let utf8 = try std.text.from_utf8_slice(data)
     let .Ok(text) = move utf8 else { return .None }
-    let decoded: Result<shunt.wire.LineTag, std.json.Bad> = try std.json.decode<shunt.wire.LineTag>(text)
+    let decoded: Result<angio.wire.LineTag, std.json.Bad> = try std.json.decode<angio.wire.LineTag>(text)
     let .Ok(tag) = move decoded else { return .None }
     if tag.line == "none" {
         set_running(mut h, true)
         return .Some(false)
     }
     if tag.line != "job" { return .None }
-    let parsed: Result<shunt.wire.JobLine, std.json.Bad> = try std.json.decode<shunt.wire.JobLine>(text)
+    let parsed: Result<angio.wire.JobLine, std.json.Bad> = try std.json.decode<angio.wire.JobLine>(text)
     let .Ok(job) = move parsed else { return .None }
     set_running(mut h, true)
     .Some(give(mut h, job))
@@ -369,11 +369,11 @@ fn ask(mut h: Host) needs { std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Ne
         .None => false
     }
     let wait: u64 = if up && !h.chats.is_empty() { WAIT_S } else { 0 }
-    let chats: Vec<shunt.wire.ChatLine> = []
+    let chats: Vec<angio.wire.ChatLine> = []
     for c in h.chats {
-        chats.push(shunt.wire.ChatLine { id: c.id.clone(), site: c.site.clone(), title: c.title.clone(), used: c.used })
+        chats.push(angio.wire.ChatLine { id: c.id.clone(), site: c.site.clone(), title: c.title.clone(), used: c.used })
     }
-    let args = shunt.wire.Args { from: h.name.clone(), chats: move chats, job: h.job.clone(), outcome: h.outcome.clone(), wait }
+    let args = angio.wire.Args { from: h.name.clone(), chats: move chats, job: h.job.clone(), outcome: h.outcome.clone(), wait }
     let started = std.sys.Clock.now()
     if !send_request(fd, "chats", move args) {
         back_off(mut h)
@@ -428,8 +428,8 @@ fn own_name() -> str needs { std.sys.Random, std.sys.Clock } {
     let out = "b-"
     if drawn is .Ok(bytes) {
         for b in bytes {
-            shunt.wire.push_char(mut out, 'a' + (b >> 4).to_u32())
-            shunt.wire.push_char(mut out, 'a' + (b & 15).to_u32())
+            angio.wire.push_char(mut out, 'a' + (b >> 4).to_u32())
+            angio.wire.push_char(mut out, 'a' + (b & 15).to_u32())
         }
     } else {
         out.push("${std.sys.Clock.now()}")

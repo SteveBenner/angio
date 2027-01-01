@@ -1,4 +1,4 @@
-namespace shunt.engine
+namespace angio.engine
 
 const COPY_WAIT_NS: u64 = 20_000_000
 const COPY_FAULT_MS: i64 = 2_000
@@ -62,7 +62,7 @@ struct SyncLane {
     look: bool = true
     cut: bool = false
     declared: bool = false
-    ready: Vec<shunt.store.BlobWant> = []
+    ready: Vec<angio.store.BlobWant> = []
     lacking: Map<str, u64>
     locked: Set<str>
     damaged: Set<str>
@@ -88,7 +88,7 @@ fn named_held(shop: Shop) -> Option<Named> {
     .Some(Named { vault: shop.stores[0].keys.vault.clone(), device: shop.device.clone(), newest: shop.stores[0].keys.newest() })
 }
 
-fn named(c: Core) -> Named fails { shunt.Trouble } {
+fn named(c: Core) -> Named fails { angio.Trouble } {
     let found = c.shop.with { shop => named_held(shop) }
     let .Some(name) = found else { fail .Away { what: "the history" } }
     name.clone()
@@ -109,15 +109,15 @@ fn backoff(failures: u64) -> i64 needs { std.sys.Random } {
     base + jitter
 }
 
-fn refused_token(e: shunt.Trouble) -> bool {
+fn refused_token(e: angio.Trouble) -> bool {
     if e is .Refused { why } { why.contains("(401)") } else { false }
 }
 
-fn relay_full(e: shunt.Trouble) -> bool {
+fn relay_full(e: angio.Trouble) -> bool {
     if e is .Refused { why } { why.contains("(507)") } else { false }
 }
 
-fn failed(c: Core, mut lane: SyncLane, e: shunt.Trouble) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn failed(c: Core, mut lane: SyncLane, e: angio.Trouble) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if refused_token(e) {
         if !lane.refused { note(c, "relay refuses this device", "") }
         lane.refused = true
@@ -135,17 +135,17 @@ fn worked(mut lane: SyncLane) {
     lane.full = false
 }
 
-fn kept_note(shop: Shop, text: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn kept_note(shop: Shop, text: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if shop.stores.is_empty() { return }
     shop.stores[0].keep_sync_note(text)?
 }
 
-fn save_note(c: Core, lane: SyncLane) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn save_note(c: Core, lane: SyncLane) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let text = std.json.encode(lane.note)
     c.shop.with { shop => kept_note(shop, text)? }
 }
 
-fn note_text(shop: Shop) -> str needs { shunt.store.Cypher, std.sys.Fs } {
+fn note_text(shop: Shop) -> str needs { angio.store.Cypher, std.sys.Fs } {
     if shop.stores.is_empty() { return "" }
     match try shop.stores[0].sync_note() {
         .Ok(text) => text
@@ -153,7 +153,7 @@ fn note_text(shop: Shop) -> str needs { shunt.store.Cypher, std.sys.Fs } {
     }
 }
 
-fn note_of(c: Core) -> SyncNote needs { shunt.store.Cypher, std.sys.Fs } {
+fn note_of(c: Core) -> SyncNote needs { angio.store.Cypher, std.sys.Fs } {
     let text = c.shop.with { shop => note_text(shop) }
     match try std.json.decode<SyncNote>(text) {
         .Ok(found) => found
@@ -201,7 +201,7 @@ fn forget_content(mut lane: SyncLane) {
     lane.serial = 0
 }
 
-fn reload(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+fn reload(c: Core, h: Hub, mut lane: SyncLane) needs { angio.Keyring, angio.store.Cypher, std.sys.Fs, std.sys.Clock } {
     let found = c.shop.with { shop => named_held(shop) }
     lane.link = .None
     lane.note = SyncNote {}
@@ -232,7 +232,7 @@ fn reload(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Keyring, shunt.stor
     publish(c, h, lane, true)
 }
 
-fn follow_store(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Clock } {
+fn follow_store(c: Core, h: Hub, mut lane: SyncLane) needs { angio.Keyring, angio.store.Cypher, std.sys.Fs, std.sys.Clock } {
     let now = c.shop.with { shop => named_held(shop) }
     let key = if now is .Some(found) { "${found.vault} ${found.device}" } else { "" }
     if key != lane.store {
@@ -241,49 +241,49 @@ fn follow_store(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Keyring, shun
     }
 }
 
-fn config_of(c: Core, lane: SyncLane) -> shunt.LinkConfig fails { shunt.Trouble } {
+fn config_of(c: Core, lane: SyncLane) -> angio.LinkConfig fails { angio.Trouble } {
     let .Some(entry) = lane.link else { fail .Away { what: "no relay" } }
-    shunt.LinkConfig { address: entry.address.clone(), token: entry.token.clone(), folder: link_folder(c) }
+    angio.LinkConfig { address: entry.address.clone(), token: entry.token.clone(), folder: link_folder(c) }
 }
 
-fn posted(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, parcels: Vec<shunt.Parcel>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let sent: Result<shunt.Posted, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        try shunt.Relay.send(parcels.view_of())
+fn posted(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, parcels: Vec<angio.Parcel>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let sent: Result<angio.Posted, angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        try angio.Relay.send(parcels.view_of())
     }
     sent?.absent.is_empty()
 }
 
-fn absent_there(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, needs: Vec<shunt.Need>, keep: bool) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let got: Result<Vec<str>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        if keep { try shunt.Relay.wanted(needs.view_of()) } else { try shunt.Relay.absent(needs.view_of()) }
+fn absent_there(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, needs: Vec<angio.Need>, keep: bool) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let got: Result<Vec<str>, angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        if keep { try angio.Relay.wanted(needs.view_of()) } else { try angio.Relay.absent(needs.view_of()) }
     }
     got?
 }
 
-fn read_on(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, mark: u64) -> Vec<Vec<u8>> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let got: Result<Vec<Vec<u8>>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        try shunt.Relay.after(mark, 0)
+fn read_on(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, mark: u64) -> Vec<Vec<u8>> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let got: Result<Vec<Vec<u8>>, angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        try angio.Relay.after(mark, 0)
     }
     got?
 }
 
-fn put_one(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str, chunk: u64, data: Vec<u8>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let done: Result<(), shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        try shunt.Relay.put_blob(id, chunk.to_u32(), data.view_of())
+fn put_one(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, id: str, chunk: u64, data: Vec<u8>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let done: Result<(), angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        try angio.Relay.put_blob(id, chunk.to_u32(), data.view_of())
     }
     done?
 }
 
-fn get_one(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, id: str, chunk: u64) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let got: Result<Vec<u8>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        try shunt.Relay.get_blob(id, chunk.to_u32())
+fn get_one(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, id: str, chunk: u64) -> Vec<u8> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let got: Result<Vec<u8>, angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        try angio.Relay.get_blob(id, chunk.to_u32())
     }
     got?
 }
 
-fn dropped_blobs(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, ids: Vec<str>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let done: Result<(), shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        try shunt.Relay.delete_blobs(ids.view_of())
+fn dropped_blobs(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, ids: Vec<str>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let done: Result<(), angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        try angio.Relay.delete_blobs(ids.view_of())
     }
     done?
 }
@@ -296,34 +296,34 @@ fn chunks_here(shop: Shop, id: str) -> u64 needs { std.sys.Fs } {
     }
 }
 
-fn chunk_here(shop: Shop, id: str, at: u64) -> Vec<u8> needs { std.sys.Fs } fails { shunt.Trouble } {
+fn chunk_here(shop: Shop, id: str, at: u64) -> Vec<u8> needs { std.sys.Fs } fails { angio.Trouble } {
     if shop.stores.is_empty() { fail .Away { what: "the history" } }
     shop.stores[0].blob_chunk(id, at)?
 }
 
-fn fill(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, needs: Vec<shunt.Need>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn fill(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, needs: Vec<angio.Need>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let whole = true
-    let load: Vec<shunt.Chunk> = []
+    let load: Vec<angio.Chunk> = []
     let held: u64 = 0
     let from: u64 = 0
     while from < needs.len() {
-        let group: Vec<shunt.Need> = []
-        for i in from..std.num.min(needs.len(), from + shunt.LINK_WANTS_MAX) { group.push(needs[i].clone()) }
+        let group: Vec<angio.Need> = []
+        for i in from..std.num.min(needs.len(), from + angio.LINK_WANTS_MAX) { group.push(needs[i].clone()) }
         from += group.len()
         for name in absent_there(config_of(c, lane)?, work, group, false)? {
             if name.len() < 66 { continue }
             let id = name[0..64].clone()
             if lane.unsendable.contains(id) { continue }
             let .Some(at) = (try std.num.parse_u64(name[65..name.len()].clone())).ok() else { continue }
-            let read: Result<Vec<u8>, shunt.Trouble> = c.shop.with { shop => try chunk_here(shop, id, at) }
+            let read: Result<Vec<u8>, angio.Trouble> = c.shop.with { shop => try chunk_here(shop, id, at) }
             match read {
                 .Ok(data) => {
-                    if load.len() == shunt.LINK_GROUP_MAX || (load.len() > 0 && held + data.len() > shunt.CHUNK_BYTES) {
+                    if load.len() == angio.LINK_GROUP_MAX || (load.len() > 0 && held + data.len() > angio.CHUNK_BYTES) {
                         put_group(config_of(c, lane)?, work, std.mem.take(mut load))?
                         held = 0
                     }
                     held += data.len()
-                    load.push(shunt.Chunk { id, at, data: data.clone() })
+                    load.push(angio.Chunk { id, at, data: data.clone() })
                 }
                 .Err(_) => {
                     lane.unsendable.insert(id)
@@ -336,46 +336,46 @@ fn fill(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.
     whole
 }
 
-fn put_group(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, load: Vec<shunt.Chunk>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn put_group(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, load: Vec<angio.Chunk>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     if load.len() == 1 {
         put_one(config, work, load[0].id, load[0].at, load[0].data)?
         return
     }
-    let done: Result<(), shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        try shunt.Relay.store(load.view_of())
+    let done: Result<(), angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        try angio.Relay.store(load.view_of())
     }
     done?
 }
 
-fn get_group(config: shunt.LinkConfig, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, which: Vec<shunt.Chunk>) -> Vec<shunt.Chunk> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let got: Result<Vec<shunt.Chunk>, shunt.Trouble> = provide { shunt.Relay.Curl(config, work) } {
-        try shunt.Relay.fetch(which.view_of())
+fn get_group(config: angio.LinkConfig, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, which: Vec<angio.Chunk>) -> Vec<angio.Chunk> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let got: Result<Vec<angio.Chunk>, angio.Trouble> = provide { angio.Relay.Curl(config, work) } {
+        try angio.Relay.fetch(which.view_of())
     }
     got?
 }
 
-fn deliver(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, parcels: Vec<shunt.Parcel>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let needs: Vec<shunt.Need> = []
+fn deliver(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, parcels: Vec<angio.Parcel>) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let needs: Vec<angio.Need> = []
     let seen: Set<str> = Set.new()
-    let ready: Vec<shunt.Parcel> = []
+    let ready: Vec<angio.Parcel> = []
     for parcel in parcels {
-        let own: Vec<shunt.Need> = []
+        let own: Vec<angio.Need> = []
         for need in parcel.needs {
             let away = need.away || lane.unsendable.contains(need.id)
-            own.push(shunt.Need { id: need.id.clone(), chunks: need.chunks, away })
+            own.push(angio.Need { id: need.id.clone(), chunks: need.chunks, away })
             if !away && seen.insert(need.id.clone()) { needs.push(need.clone()) }
         }
-        ready.push(shunt.Parcel { record: parcel.record.clone(), needs: own })
+        ready.push(angio.Parcel { record: parcel.record.clone(), needs: own })
     }
     if !fill(c, mut lane, work, needs)? { return false }
     posted(config_of(c, lane)?, work, ready)?
 }
 
-fn answer_asked(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn answer_asked(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     while (try lane.asked.pop()) is .Ok(id) {
         let chunks = c.shop.with { shop => chunks_here(shop, id) }
         if chunks == 0 { continue }
-        let filled = try fill(c, mut lane, work, [shunt.Need { id: id.clone(), chunks }])
+        let filled = try fill(c, mut lane, work, [angio.Need { id: id.clone(), chunks }])
         if filled is .Err(e) {
             lane.asked.push(id.clone())
             fail e.clone()
@@ -389,7 +389,7 @@ struct Deletion {
     done: Set<str>
 }
 
-fn deletion_held(shop: Shop) -> Deletion needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn deletion_held(shop: Shop) -> Deletion needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     let found = Deletion { numbers: [], done: Set.new() }
     if shop.stores.is_empty() { return found }
     let list = shop.stores[0].removed_list()?
@@ -407,37 +407,37 @@ fn deletion_held(shop: Shop) -> Deletion needs { shunt.store.Cypher, std.sys.Fs 
     found
 }
 
-fn deletion_done(shop: Shop, what: Deletion) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn deletion_done(shop: Shop, what: Deletion) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if shop.stores.is_empty() { return }
-    let kept: Vec<shunt.store.Gone> = []
+    let kept: Vec<angio.store.Gone> = []
     for g in shop.stores[0].removed_list()? {
         if !what.done.contains("${g.device} ${g.seq}") { kept.push(g.clone()) }
     }
     shop.stores[0].keep_removed(kept)?
 }
 
-fn drop_deleted(c: Core, lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn drop_deleted(c: Core, lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let what = c.shop.with { shop => deletion_held(shop)? }
     if what.numbers.is_empty() { return }
-    let _count = shunt.link_drop(config_of(c, lane)?, work, what.numbers.view_of())?
+    let _count = angio.link_drop(config_of(c, lane)?, work, what.numbers.view_of())?
     c.shop.with { shop => deletion_done(shop, what)? }
 }
 
 struct Batch {
-    parcels: Vec<shunt.Parcel> = []
+    parcels: Vec<angio.Parcel> = []
     next: str = ""
 }
 
-fn parcels_held(shop: Shop, records: Vec<Vec<u8>>) -> Vec<shunt.Parcel> needs { shunt.store.Cypher, std.sys.Fs } {
-    let out: Vec<shunt.Parcel> = []
+fn parcels_held(shop: Shop, records: Vec<Vec<u8>>) -> Vec<angio.Parcel> needs { angio.store.Cypher, std.sys.Fs } {
+    let out: Vec<angio.Parcel> = []
     for record in records {
         let needs = shop.stores[0].needs_of(record.view_of())
-        out.push(shunt.Parcel { record: record.clone(), needs })
+        out.push(angio.Parcel { record: record.clone(), needs })
     }
     out
 }
 
-fn outgoing_held(mut shop: Shop) -> Batch needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn outgoing_held(mut shop: Shop) -> Batch needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     let batch = Batch {}
     if shop.stores.is_empty() { return batch }
     if waiting_held(shop) == 0 { return batch }
@@ -450,7 +450,7 @@ fn outgoing_held(mut shop: Shop) -> Batch needs { shunt.store.Cypher, std.sys.Fs
     batch
 }
 
-fn page_to_seed(shop: Shop, after: str) -> Batch needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn page_to_seed(shop: Shop, after: str) -> Batch needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     let batch = Batch {}
     if shop.stores.is_empty() { return batch }
     let held = shop.stores[0].held(after, HELD_PAGE_BYTES)?
@@ -459,12 +459,12 @@ fn page_to_seed(shop: Shop, after: str) -> Batch needs { shunt.store.Cypher, std
     batch
 }
 
-fn sent_held(mut shop: Shop, seq: u64) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random } fails { shunt.Trouble } {
+fn sent_held(mut shop: Shop, seq: u64) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random } fails { angio.Trouble } {
     if shop.stores.is_empty() { return }
     shop.stores[0].sent(seq)?
 }
 
-fn send_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> bool needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn send_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) -> bool needs { angio.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     if lane.note.seeding {
         let after = lane.note.seed_after.clone()
         let page = c.shop.with { shop => page_to_seed(shop, after)? }
@@ -479,7 +479,7 @@ fn send_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<s
     if batch.parcels.is_empty() { return false }
     if !deliver(c, mut lane, work, batch.parcels)? { return true }
     let last = batch.parcels.len() - 1
-    if shunt.store.wire_head(batch.parcels[last].record.view_of()) is .Some(head) {
+    if angio.store.wire_head(batch.parcels[last].record.view_of()) is .Some(head) {
         let seq = head.1
         c.shop.with { mut shop => sent_held(mut shop, seq)? }
     }
@@ -490,14 +490,14 @@ fn send_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<s
 struct Took {
     taken: u64 = 0
     unknown: u64 = 0
-    heard: Vec<shunt.Change> = []
+    heard: Vec<angio.Change> = []
     short: bool = false
-    verdicts: Vec<(str, shunt.Verdict)> = []
+    verdicts: Vec<(str, angio.Verdict)> = []
     sent: Vec<Arriving> = []
     ahead_ms: i64 = 0
 }
 
-fn take_held(mut shop: Shop, records: Vec<Vec<u8>>) -> Took needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn take_held(mut shop: Shop, records: Vec<Vec<u8>>) -> Took needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     shop.ready()?
     let taken = shop.stores[0].take(records.view_of())?
     let out = Took { taken: taken.taken, unknown: taken.unknown_epoch, ahead_ms: taken.ahead_ms }
@@ -509,18 +509,18 @@ fn take_held(mut shop: Shop, records: Vec<Vec<u8>>) -> Took needs { shunt.store.
         let slot = found.to_u64()
         if shop.stores[0].heads[slot].standing == 0u8 { continue }
         if (try shop.stores[0].read_clip(slot)) is .Ok(clip) {
-            out.verdicts.push((id.clone(), shunt.store.effective(clip.verdict, shop.stores[0].marks_at(slot))))
+            out.verdicts.push((id.clone(), angio.store.effective(clip.verdict, shop.stores[0].marks_at(slot))))
         }
     }
     out
 }
 
-fn numbered(shop: Shop, records: Vec<Vec<u8>>, base: u64) needs { std.sys.Fs } fails { shunt.Trouble } {
+fn numbered(shop: Shop, records: Vec<Vec<u8>>, base: u64) needs { std.sys.Fs } fails { angio.Trouble } {
     if shop.stores.is_empty() { return }
     shop.stores[0].note_numbers(records.view_of(), base)?
 }
 
-fn take_batch(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, records: Vec<Vec<u8>>, base: u64) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn take_batch(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, records: Vec<Vec<u8>>, base: u64) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     if records.is_empty() { return }
     c.shop.with { shop => numbered(shop, records, base)? }
     let taken: u64 = 0
@@ -536,7 +536,7 @@ fn take_batch(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.syn
         if took.short { lane.look = true }
         for entry in took.verdicts { c.saw_verdict(entry.0, entry.1) }
         for sent in took.sent { lane.note.arriving.push(sent.clone()) }
-        if took.ahead_ms > shunt.clock.AHEAD_MS { lane.ahead = true }
+        if took.ahead_ms > angio.clock.AHEAD_MS { lane.ahead = true }
         let heeded = heed(c, mut lane, work, took.heard)?
         if heeded.pinned { pinned = true }
         held = heeded.held || took.unknown > 0
@@ -561,7 +561,7 @@ fn take_batch(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.syn
     save_note(c, lane)?
 }
 
-fn drain(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn drain(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let rounds: u64 = 0
     while rounds < DRAIN_MAX && !c.is_closing() {
         rounds += 1
@@ -572,7 +572,7 @@ fn drain(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mut
     }
 }
 
-fn hear_news(mut lane: SyncLane, news: shunt.News) {
+fn hear_news(mut lane: SyncLane, news: angio.News) {
     if news.boot != lane.boot {
         lane.boot = news.boot.clone()
         lane.look = true
@@ -581,11 +581,11 @@ fn hear_news(mut lane: SyncLane, news: shunt.News) {
     lane.serial = news.serial
     for id in news.asked { lane.asked.push(id.clone()) }
     for id in news.came {
-        if lane.lacking.remove(id) is .Some(bytes) { lane.ready.push(shunt.store.BlobWant { id: id.clone(), bytes }) }
+        if lane.lacking.remove(id) is .Some(bytes) { lane.ready.push(angio.store.BlobWant { id: id.clone(), bytes }) }
     }
 }
 
-fn hear(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn hear(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     while h.heard.try_recv() is .Ok(heard) {
         if heard.generation != (h.plan.with { p => p.generation }) { continue }
         if heard.news is .Some(news) { hear_news(mut lane, news) }
@@ -610,7 +610,7 @@ struct Landed {
     at_ms: i64 = 0
 }
 
-fn landed_held(mut shop: Shop, mut waiting: Vec<Arriving>, put_at_ms: i64, at_ms: i64) -> Landed needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn landed_held(mut shop: Shop, mut waiting: Vec<Arriving>, put_at_ms: i64, at_ms: i64) -> Landed needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let landed = Landed {}
     if shop.stores.is_empty() { return landed }
     let kept: Vec<Arriving> = []
@@ -631,7 +631,7 @@ fn landed_held(mut shop: Shop, mut waiting: Vec<Arriving>, put_at_ms: i64, at_ms
     landed
 }
 
-fn land(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Board, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn land(c: Core, h: Hub, mut lane: SyncLane) needs { angio.Board, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     if lane.note.arriving.is_empty() { return }
     let put_at = lane.note.put_at_ms
     let at_ms = now_ms()
@@ -660,18 +660,18 @@ fn land(c: Core, h: Hub, mut lane: SyncLane) needs { shunt.Board, shunt.store.Cy
     save_note(c, lane)?
 }
 
-fn wanted_held(shop: Shop) -> Vec<shunt.store.BlobWant> needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn wanted_held(shop: Shop) -> Vec<angio.store.BlobWant> needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     if shop.stores.is_empty() { return [] }
-    shop.stores[0].blobs_wanted(shunt.LINK_WANTS_MAX)?
+    shop.stores[0].blobs_wanted(angio.LINK_WANTS_MAX)?
 }
 
-fn chunks_in(bytes: u64) -> u64 { std.num.max((bytes + shunt.CHUNK_BYTES - 1) / shunt.CHUNK_BYTES, 1) }
+fn chunks_in(bytes: u64) -> u64 { std.num.max((bytes + angio.CHUNK_BYTES - 1) / angio.CHUNK_BYTES, 1) }
 
-fn declare(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn declare(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let found = c.shop.with { shop => wanted_held(shop)? }
     if found.len() > 0 || lane.declared {
-        let needs: Vec<shunt.Need> = []
-        for want in found { needs.push(shunt.Need { id: want.id.clone(), chunks: chunks_in(want.bytes) }) }
+        let needs: Vec<angio.Need> = []
+        for want in found { needs.push(angio.Need { id: want.id.clone(), chunks: chunks_in(want.bytes) }) }
         let away: Set<str> = Set.new()
         for name in absent_there(config_of(c, lane)?, work, needs, true)? {
             if name.len() > 64 { away.insert(name[0..64].clone()) }
@@ -687,7 +687,7 @@ fn declare(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shu
             }
         }
         lane.declared = found.len() > 0
-        lane.cut = found.len() == shunt.LINK_WANTS_MAX && lane.ready.len() > 0
+        lane.cut = found.len() == angio.LINK_WANTS_MAX && lane.ready.len() > 0
     }
     lane.look = false
 }
@@ -699,7 +699,7 @@ enum Landing {
     Unneeded
 }
 
-fn chunk_taken(mut shop: Shop, id: str, at: u64, of: u64, data: Vec<u8>) -> Landing needs { shunt.store.Cypher, std.sys.Fs } fails { shunt.Trouble } {
+fn chunk_taken(mut shop: Shop, id: str, at: u64, of: u64, data: Vec<u8>) -> Landing needs { angio.store.Cypher, std.sys.Fs } fails { angio.Trouble } {
     if shop.stores.is_empty() { return .Unneeded }
     if shop.stores[0].chunk_locked(data.view_of()) { return .Locked }
     match try shop.stores[0].take_chunk(id, at, of, data.view_of()) {
@@ -712,7 +712,7 @@ fn chunk_taken(mut shop: Shop, id: str, at: u64, of: u64, data: Vec<u8>) -> Land
     }
 }
 
-fn fetch_blob(c: Core, lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, want: shunt.store.BlobWant) -> Landing needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn fetch_blob(c: Core, lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, want: angio.store.BlobWant) -> Landing needs { angio.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let chunks = chunks_in(want.bytes)
     for at in 0..chunks {
         let data = get_one(config_of(c, lane)?, work, want.id, at)?
@@ -722,7 +722,7 @@ fn fetch_blob(c: Core, lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shun
     .Whole
 }
 
-fn asked_lately(work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> u64 needs { std.sys.Clock } {
+fn asked_lately(work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     work.with_mutex({ s =>
         let count: u64 = 0
@@ -733,15 +733,15 @@ fn asked_lately(work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> u64 n
     })
 }
 
-fn fetch_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn fetch_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     if !content_due(lane) || asked_lately(work) >= FETCH_SHARE { return }
     answer_asked(c, mut lane, work)?
     if lane.look { declare(c, mut lane, work)? }
-    let group: Vec<shunt.store.BlobWant> = []
+    let group: Vec<angio.store.BlobWant> = []
     let held: u64 = 0
-    while group.len() < shunt.LINK_GROUP_MAX && lane.ready.len() > 0 {
+    while group.len() < angio.LINK_GROUP_MAX && lane.ready.len() > 0 {
         let next = lane.ready[lane.ready.len() - 1].bytes
-        if group.len() > 0 && held + next > shunt.CHUNK_BYTES { break }
+        if group.len() > 0 && held + next > angio.CHUNK_BYTES { break }
         let .Ok(want) = try lane.ready.pop() else { break }
         held += next
         group.push(want)
@@ -755,7 +755,7 @@ fn fetch_step(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<
     if lane.ready.is_empty() && lane.cut { lane.look = true }
 }
 
-fn fetch_alone(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, want: shunt.store.BlobWant) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn fetch_alone(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, want: angio.store.BlobWant) needs { angio.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     match try fetch_blob(c, lane, work, want) {
         .Ok(landing) => settled(c, mut lane, work, want, landing)?
         .Err(e) => {
@@ -765,9 +765,9 @@ fn fetch_alone(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex
     }
 }
 
-fn fetch_many(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, group: Vec<shunt.store.BlobWant>) needs { shunt.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
-    let which: Vec<shunt.Chunk> = []
-    for want in group { which.push(shunt.Chunk { id: want.id.clone(), at: 0 }) }
+fn fetch_many(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, group: Vec<angio.store.BlobWant>) needs { angio.store.Cypher, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
+    let which: Vec<angio.Chunk> = []
+    for want in group { which.push(angio.Chunk { id: want.id.clone(), at: 0 }) }
     let got = get_group(config_of(c, lane)?, work, which)?
     for i in 0..group.len() {
         let want = group[group.len() - 1 - i]
@@ -783,7 +783,7 @@ fn fetch_many(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<
     }
 }
 
-fn settled(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, want: shunt.store.BlobWant, landing: Landing) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn settled(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, want: angio.store.BlobWant, landing: Landing) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     match landing {
         .Whole => c.changed()
         .Unneeded => {}
@@ -821,7 +821,7 @@ fn announced_held(shop: Shop) -> Vec<Announced> {
     out
 }
 
-fn own_announce(c: Core, lane: SyncLane, left: bool) -> str needs { shunt.Keyring } fails { shunt.Trouble } {
+fn own_announce(c: Core, lane: SyncLane, left: bool) -> str needs { angio.Keyring } fails { angio.Trouble } {
     let .Some(entry) = lane.link else { fail .Away { what: "no relay" } }
     let own = vault_now()?
     std.json.encode(Announce { relay: entry.id.clone(), name: shown_name(c), platform: c.setup.platform.clone(), public: own.public.clone(), left })
@@ -833,7 +833,7 @@ fn shown_name(c: Core) -> str {
     if c.setup.platform == "mac" || c.setup.platform == "macos" { "Mac" } else { "Linux computer" }
 }
 
-fn announce(c: Core, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn announce(c: Core, mut lane: SyncLane) needs { angio.Keyring, angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     let name = shown_name(c)
     if lane.announced == name { return }
     let device = named(c)?.device
@@ -847,13 +847,13 @@ fn announce(c: Core, mut lane: SyncLane) needs { shunt.Keyring, shunt.store.Cyph
     lane.announced = name
 }
 
-fn faces_of(c: Core, lane: SyncLane) -> Vec<shunt.DeviceInfo> needs { std.sys.Clock } {
-    let out: Vec<shunt.DeviceInfo> = []
+fn faces_of(c: Core, lane: SyncLane) -> Vec<angio.DeviceInfo> needs { std.sys.Clock } {
+    let out: Vec<angio.DeviceInfo> = []
     let .Some(entry) = lane.link else { return out }
     let found = c.shop.with { shop => named_held(shop) }
     let .Some(now) = found else { return out }
     let said = c.shop.with { shop => announced_held(shop) }
-    out.push(shunt.DeviceInfo { id: now.device.clone(), name: shown_name(c), platform: c.setup.platform.clone(), seen_ms: now_ms(), this_one: true })
+    out.push(angio.DeviceInfo { id: now.device.clone(), name: shown_name(c), platform: c.setup.platform.clone(), seen_ms: now_ms(), this_one: true })
     for pin in entry.pinned {
         if pin.removed || pin.id == entry.id { continue }
         if entry.pending is .Some(pending) { if pending.removed == pin.id { continue } }
@@ -869,7 +869,7 @@ fn faces_of(c: Core, lane: SyncLane) -> Vec<shunt.DeviceInfo> needs { std.sys.Cl
             left = a.said.left
         }
         if left { continue }
-        out.push(shunt.DeviceInfo { id, name, platform, seen_ms: lane.seen_at.lookup(pin.id) ?? 0, this_one: false })
+        out.push(angio.DeviceInfo { id, name, platform, seen_ms: lane.seen_at.lookup(pin.id) ?? 0, this_one: false })
     }
     out
 }
@@ -890,7 +890,7 @@ fn show_faces(c: Core, h: Hub, mut lane: SyncLane) needs { std.sys.Clock } {
 
 fn report(c: Core, lane: SyncLane) needs { std.sys.Clock } {
     let waiting = if lane.link.is_none() { 0u64 } else { c.shop.with { shop => waiting_held(shop) } }
-    let state: shunt.RelayState = .InStep
+    let state: angio.RelayState = .InStep
     let words = ""
     let pending = if lane.link is .Some(entry) { entry.pending.is_some() } else { false }
     if lane.link.is_none() {
@@ -903,7 +903,7 @@ fn report(c: Core, lane: SyncLane) needs { std.sys.Clock } {
         words = "The relay is full. Delete clips, or give the relay more room."
     } else if lane.failures > 0 {
         state = .Away
-        words = "Shunt tries again by itself."
+        words = "Angio tries again by itself."
     } else if lane.note.mark < lane.read_at {
         state = .NoKey
         words = "Some clips wait for a key from another device."
@@ -917,21 +917,21 @@ fn report(c: Core, lane: SyncLane) needs { std.sys.Clock } {
         let differs = s.relay.state != state || s.relay.waiting != waiting || s.relay.joining_left != lane.joining_left || s.relay.note != words
         if differs {
             let since = if s.relay.state != state { at_ms } else { s.relay.since_ms }
-            s.relay = shunt.RelayReport { state, since_ms: since, waiting, joining_left: lane.joining_left, note: words.clone() }
+            s.relay = angio.RelayReport { state, since_ms: since, waiting, joining_left: lane.joining_left, note: words.clone() }
         }
         differs
     }
     if changed { c.touched() }
 }
 
-fn list_relay(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn list_relay(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let at_ms = now_ms()
     if at_ms - lane.listed_ms < RELAY_LIST_MS { return }
     lane.listed_ms = at_ms
-    for device in shunt.link_devices(config_of(c, lane)?, work)? { lane.seen_at.insert(device.id.clone(), device.seen_ms) }
+    for device in angio.link_devices(config_of(c, lane)?, work)? { lane.seen_at.insert(device.id.clone(), device.seen_ms) }
 }
 
-fn answer(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>, what: Request) -> Reply needs { shunt.Keyring, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn answer(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>, what: Request) -> Reply needs { angio.Keyring, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let reply = Reply {}
     follow_store(c, h, mut lane)
     match what {
@@ -947,7 +947,7 @@ fn answer(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mu
     reply
 }
 
-fn send_to_device(c: Core, h: Hub, lane: SyncLane, ids: Vec<str>, device: str) needs { shunt.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { shunt.Trouble } {
+fn send_to_device(c: Core, h: Hub, lane: SyncLane, ids: Vec<str>, device: str) needs { angio.store.Cypher, std.sys.Fs, std.sys.Random, std.sys.Clock } fails { angio.Trouble } {
     if lane.link.is_none() { fail .Away { what: "no relay" } }
     let known = h.shown.with { shown =>
         let found = false
@@ -960,7 +960,7 @@ fn send_to_device(c: Core, h: Hub, lane: SyncLane, ids: Vec<str>, device: str) n
     for id in ids { told(c, .SendTo, id, device)? }
 }
 
-fn steady(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { shunt.Trouble } {
+fn steady(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.Keyring, angio.Board, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { angio.Trouble } {
     let at_ms = now_ms()
     if lane.note.catching_up {
         if at_ms < lane.retry_ms { return }
@@ -991,7 +991,7 @@ fn steady(c: Core, h: Hub, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mu
     land(c, h, mut lane)?
 }
 
-fn notice_change(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { std.sys.Clock } {
+fn notice_change(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { std.sys.Clock } {
     let serial = c.unmirrored.load(.Acquire)
     if serial == lane.seen_serial { return }
     lane.seen_serial = serial
@@ -1007,7 +1007,7 @@ fn notice_change(c: Core, mut lane: SyncLane, work: std.sync.Shared<std.sync.Mut
     }
 }
 
-fn lane_rest(c: Core, h: Hub, lane: SyncLane, copying: bool, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) -> u64 needs { std.sys.Clock } {
+fn lane_rest(c: Core, h: Hub, lane: SyncLane, copying: bool, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) -> u64 needs { std.sys.Clock } {
     if h.asks.len() > 0 { return 0 }
     let wait = if copying { COPY_WAIT_NS } else { LONG_NS }
     let .Some(entry) = lane.link else { return wait }
@@ -1026,9 +1026,9 @@ fn lane_rest(c: Core, h: Hub, lane: SyncLane, copying: bool, work: std.sync.Shar
     sooner(wait, wait_ns_until(lane.listed_ms + RELAY_LIST_MS, at_ms))
 }
 
-fn sync_lane(c: Core, h: Hub, work: std.sync.Shared<std.sync.Mutex<shunt.LinkState>>) needs { shunt.Keyring, shunt.Board, shunt.store.Cypher, shunt.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn sync_lane(c: Core, h: Hub, work: std.sync.Shared<std.sync.Mutex<angio.LinkState>>) needs { angio.Keyring, angio.Board, angio.store.Cypher, angio.PairingCrypto, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let lane = SyncLane { note: SyncNote {}, lacking: Map.new(), locked: Set.new(), damaged: Set.new(), unsendable: Set.new(), seen_at: Map.new() }
-    let old: Vec<shunt.store.Store> = Vec.new_linear<shunt.store.Store>()
+    let old: Vec<angio.store.Store> = Vec.new_linear<angio.store.Store>()
     prepare_link_folder(c)
     h.running.store(true, .Release)
     while !c.is_closing() && !std.tasks.scope_cancelled() {

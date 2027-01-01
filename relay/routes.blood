@@ -1,4 +1,4 @@
-namespace shunt_relay
+namespace angio_relay
 
 const R_HEALTH: u32 = 1
 const R_VAULT: u32 = 2
@@ -257,7 +257,7 @@ fn note_seen(folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: st
 }
 
 fn make_vault(req: http.Request, folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>) -> http.Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, RelayCrypto } fails { Refusal } {
-    let asked = req.header("shunt-vault") ?? ""
+    let asked = req.header("angio-vault") ?? ""
     let vault = if asked.is_empty() { random_hex(16)? } else { asked.clone() }
     if !is_hex(vault, 32, 32) { fail Refusal { status: 400, why: "a vault id has 32 hexadecimal digits" } }
     shelf.with_mutex({ mut s =>
@@ -276,13 +276,13 @@ fn make_vault(req: http.Request, folder: str, gate: std.sync.Shared<std.sync.Mut
             g.setup.clear()
             g.devices.push(Known { id: id.clone(), made_by: "", hash: hash.clone(), created_ms: now, seen_ms: now, saved_ms: now })
         })
-        std.sys.Stdio.eprintln("shunt-relay: the vault was created with device $id")
+        std.sys.Stdio.eprintln("angio-relay: the vault was created with device $id")
         http.Outcome.Reply(http.Response.json(201, VaultMade { vault: vault.clone(), device: id.clone(), token: token.clone() }))
     })
 }
 
 fn add_device(req: http.Request, folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf: std.sync.Shared<std.sync.Mutex<Shelf>>, by: str) -> http.Outcome needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio, RelayCrypto } fails { Refusal } {
-    let token = req.header("shunt-token") ?? ""
+    let token = req.header("angio-token") ?? ""
     if !is_hex(token, 64, 64) { fail Refusal { status: 400, why: "a token has 64 hexadecimal digits" } }
     let hash = digest_of_token(token)?
     shelf.with_mutex({ mut s =>
@@ -300,7 +300,7 @@ fn add_device(req: http.Request, folder: str, gate: std.sync.Shared<std.sync.Mut
             g.devices.push(Known { id: id.clone(), made_by: by.clone(), hash: hash.clone(), created_ms: now, seen_ms: 0, saved_ms: 0 })
         })
         save_state(folder, s.last, gate.with_mutex({ mut g => g.ids("") }))?
-        std.sys.Stdio.eprintln("shunt-relay: device $id was added by $by")
+        std.sys.Stdio.eprintln("angio-relay: device $id was added by $by")
         http.Outcome.Reply(http.Response.json(201, DeviceMade { id: id.clone() }))
     })
 }
@@ -347,7 +347,7 @@ fn revoke_device(folder: str, gate: std.sync.Shared<std.sync.Mutex<Gate>>, shelf
             g.post.forget(id)
             out
         })
-        std.sys.Stdio.eprintln("shunt-relay: device $id was revoked by $by")
+        std.sys.Stdio.eprintln("angio-relay: device $id was revoked by $by")
         http.Outcome.Reply(http.Response.json(200, Removed { made }))
     })
 }
@@ -649,7 +649,7 @@ pub layer Work(
             done
         } catch {
             Refusal { status, why } => {
-                if status >= 500 { std.sys.Stdio.eprintln("shunt-relay: $why") }
+                if status >= 500 { std.sys.Stdio.eprintln("angio-relay: $why") }
                 if status == 429 {
                     http.Outcome.Reply(wait_reply(429, why, 1))
                 } else {

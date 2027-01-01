@@ -1,4 +1,4 @@
-namespace shunt.host
+namespace angio.host
 
 const GUIDE_NAME: str = "relay.md"
 const NAME_MAX: u64 = 128
@@ -36,70 +36,70 @@ fn guide_paths(program: str) -> Vec<str> {
     let out: Vec<str> = []
     if (try program.rfind("/")) is .Ok(cut) {
         let folder = program[0..cut].clone()
-        out.push("$folder/../share/doc/shunt/$GUIDE_NAME")
+        out.push("$folder/../share/doc/angio/$GUIDE_NAME")
         out.push("$folder/../Resources/$GUIDE_NAME")
     }
     out
 }
 
-fn open_guide() needs { Front, std.sys.Fs, std.sys.Process } fails { shunt.Trouble } {
-    let program = std.sys.Process.self_path() catch { _ => fail shunt.Trouble.Broken { why: "the program's own path is unknown" } }
+fn open_guide() needs { Front, std.sys.Fs, std.sys.Process } fails { angio.Trouble } {
+    let program = std.sys.Process.self_path() catch { _ => fail angio.Trouble.Broken { why: "the program's own path is unknown" } }
     for path in guide_paths(program) {
         if (try std.sys.Fs.stat(path)) is .Ok(_) {
             Front.open_file(path)?
             return
         }
     }
-    fail shunt.Trouble.Missing { what: "the guide. It is relay/README.md in the source of Shunt" }
+    fail angio.Trouble.Missing { what: "the guide. It is relay/README.md in the source of Angio" }
 }
 
-fn after_consent(core: std.sync.Shared<shunt.engine.Core>) needs { shunt.Hands } {
-    let can = shunt.Hands.can_paste()
+fn after_consent(core: std.sync.Shared<angio.engine.Core>) needs { angio.Hands } {
+    let can = angio.Hands.can_paste()
     std.sync.Shared.with(core) { c =>
         c.state.with { mut s => s.can_paste = can }
         c.touched()
     }
 }
 
-fn show_notice(kind: str, title: str, body: str) -> bool needs { shunt.notice.Notices } {
-    let shown: Result<u32, shunt.Trouble> = try shunt.notice.Notices.show(kind, title, body)
+fn show_notice(kind: str, title: str, body: str) -> bool needs { angio.notice.Notices } {
+    let shown: Result<u32, angio.Trouble> = try angio.notice.Notices.show(kind, title, body)
     shown is .Ok(_)
 }
 
-fn answered(move errand: shunt.window.Errand) -> shunt.window.Answer needs { Front, shunt.desk.Desk } {
+fn answered(move errand: angio.window.Errand) -> angio.window.Answer needs { Front, angio.desk.Desk } {
     if errand is .Wish { tag, wish: .Shortcut { keys } } {
         if Front.holder(keys) is .Some(name) { return .Wished { tag, said: .Err(.Refused { why: "This key combination is already mapped to $name" }) } }
     }
-    shunt.window.run_errand(move errand)
+    angio.window.run_errand(move errand)
 }
 
-fn do_job(mail: Mail, core: std.sync.Shared<shunt.engine.Core>, move job: Job) needs { Front, shunt.desk.Desk, shunt.Hands, shunt.hands.Consent, shunt.notice.Notices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+fn do_job(mail: Mail, core: std.sync.Shared<angio.engine.Core>, move job: Job) needs { Front, angio.desk.Desk, angio.Hands, angio.hands.Consent, angio.notice.Notices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     match move job {
         .Errand { win, errand } => mail.put(.Answer { win, answer: answered(move errand) })
         .Quiet { wish } => {
-            let done: Result<shunt.desk.Said, shunt.Trouble> = try shunt.desk.Desk.wish(move wish)
-            if done is .Err(e) { std.sync.Shared.with(core) { c => shunt.engine.note(c, "not done", shunt.engine.trouble_name(e)) } }
+            let done: Result<angio.desk.Said, angio.Trouble> = try angio.desk.Desk.wish(move wish)
+            if done is .Err(e) { std.sync.Shared.with(core) { c => angio.engine.note(c, "not done", angio.engine.trouble_name(e)) } }
         }
         .Consent => {
-            let asked: Result<(), shunt.Trouble> = try shunt.hands.Consent.ask_to_paste()
-            std.sync.Shared.with(core) { c => shunt.engine.note(c, "asked to paste", if asked is .Err(e) { shunt.engine.trouble_name(e) } else { "allowed" }) }
+            let asked: Result<(), angio.Trouble> = try angio.hands.Consent.ask_to_paste()
+            std.sync.Shared.with(core) { c => angio.engine.note(c, "asked to paste", if asked is .Err(e) { angio.engine.trouble_name(e) } else { "allowed" }) }
             after_consent(core)
         }
         .Notice { kind, title, body } => {
-            if !show_notice(kind, title, body) { std.sync.Shared.with(core) { c => shunt.engine.note(c, "notice not shown", kind) } }
+            if !show_notice(kind, title, body) { std.sync.Shared.with(core) { c => angio.engine.note(c, "notice not shown", kind) } }
         }
         .Name => {
             let name = Front.own_name()
             if !name.is_empty() && name.len() <= NAME_MAX { let _ = mail.hand(.Quiet { wish: .DeviceName { name } }) }
         }
         .Guide => {
-            let opened: Result<(), shunt.Trouble> = try open_guide()
-            if opened is .Err(e) { let _ = show_notice("guide", "Shunt", shunt.window.settings_trouble_words(e)) }
+            let opened: Result<(), angio.Trouble> = try open_guide()
+            if opened is .Err(e) { let _ = show_notice("guide", "Angio", angio.window.settings_trouble_words(e)) }
         }
     }
 }
 
-fn job_lane(mail: Mail, core: std.sync.Shared<shunt.engine.Core>, jobs: std.sync.Channel<Job>) needs { Front, shunt.desk.Desk, shunt.Hands, shunt.hands.Consent, shunt.notice.Notices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+fn job_lane(mail: Mail, core: std.sync.Shared<angio.engine.Core>, jobs: std.sync.Channel<Job>) needs { Front, angio.desk.Desk, angio.Hands, angio.hands.Consent, angio.notice.Notices, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     loop {
         let first = try jobs.recv()
         let .Ok(job) = move first else { return }
@@ -114,16 +114,16 @@ fn job_lane(mail: Mail, core: std.sync.Shared<shunt.engine.Core>, jobs: std.sync
     }
 }
 
-fn pulse_lane(mail: Mail, core: std.sync.Shared<shunt.engine.Core>) needs { std.sys.Clock, std.sys.Net } {
+fn pulse_lane(mail: Mail, core: std.sync.Shared<angio.engine.Core>) needs { std.sys.Clock, std.sys.Net } {
     let seen: u64 = 0
     while !mail.is_closing() {
-        if shunt.engine.next_word(core) is .Some(word) {
+        if angio.engine.next_word(core) is .Some(word) {
             mail.put(.Word { word })
             continue
         }
         let serial = std.sync.Shared.with(core) { c => c.serial.load(.Acquire) }
         if serial == seen {
-            std.sync.Shared.with(core) { c => c.bells.pulse.rest(shunt.engine.LONG_NS) }
+            std.sync.Shared.with(core) { c => c.bells.pulse.rest(angio.engine.LONG_NS) }
             continue
         }
         let pulse = std.sync.Shared.with(core) { c => pulse_of(c) }
