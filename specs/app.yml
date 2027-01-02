@@ -1,7 +1,7 @@
 schema: bstack.app/v1
 app: angio
 display_name: Angio
-version: 0.9.0
+version: 0.9.1
 repository_environment: public
 launcher: angio
 language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"

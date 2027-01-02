@@ -4,7 +4,7 @@ A clipboard manager that keeps everything you copy and moves any of it to anothe
 
 | | |
 |---|---|
-| Registry for | 0.9.0 |
+| Registry for | 0.9.1 |
 | Last audited | 2027-01-01 |
 | Coverage | Complete |
 | Checked on | Ubuntu 26.04, GNOME Shell on Wayland, in a separate desktop session without a screen, with made-up data and a stand-in for GNOME's permission dialogs. Also installed on two real computers, where sync was checked |

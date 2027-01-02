@@ -319,7 +319,9 @@ fn messenger_env(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Process, std.s
         let stamp: Result<u32, angio.Trouble> = try selection_time(mut c)
         c.close()
         if stamp is .Ok(time) {
-            let startup = "angio-${std.sys.Process.pid()}-${std.sys.Clock.now()}_TIME$time"
+            let process = std.sys.Process.pid()
+            let moment = std.sys.Clock.now()
+            let startup = "angio-$process-${moment}_TIME$time"
             child.push("DESKTOP_STARTUP_ID=$startup")
         }
     }

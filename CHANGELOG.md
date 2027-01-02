@@ -2,7 +2,7 @@
 
 This project follows semantic versioning.
 
-## [0.9.0] - 2027-01-01
+## [0.9.1] - 2027-01-01
 
 ### Added
 - Copy a clip and open an installed messaging app from Send to. Choose the recipient inside the app to avoid sending a clip to the wrong conversation.
