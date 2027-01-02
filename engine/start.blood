@@ -5,6 +5,7 @@ const KEPT_WAYLAND: str = "ANGIO_WAYLAND_DISPLAY"
 const HIDDEN_WAYLAND: str = "WAYLAND_DISPLAY"
 const START_TRIES: u64 = 100
 const START_PAUSE_MS: i64 = 50
+const SEAT_TRIES: u64 = 600
 const FOLDER_MODE: u32 = 0o700
 const LOCK_NAME: str = "app.lock"
 const LAST_ERROR: str = "last-error.txt"
@@ -120,4 +121,27 @@ pub fn start_and_wait() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs
 pub fn take_seat(folder: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { angio.Trouble } {
     make_home(folder)?
     std.sys.Fs.try_lock_path("$folder/$LOCK_NAME") catch { e => fail angio.Trouble.Broken { why: "the lock of Angio cannot be opened: ${e.kind.message()}" } }
+}
+
+pub fn seat_after(folder: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Unix, std.sys.Net } fails { angio.Trouble } {
+    for _ in 0..SEAT_TRIES {
+        let held = take_seat(folder)?
+        if move held is .Some(seat) { return .Some(move seat) }
+        if answers() { return .None }
+        std.sys.Clock.sleep(std.time.millis(START_PAUSE_MS))
+    }
+    fail angio.Trouble.TimedOut { what: "the earlier Angio, which is still closing" }
+}
+
+pub fn wait_until_gone() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { angio.Trouble } {
+    let folder = home_folder()?
+    for _ in 0..SEAT_TRIES {
+        let held = take_seat(folder)?
+        if move held is .Some(seat) {
+            std.sys.Fs.Lock.release(move seat)
+            return
+        }
+        std.sys.Clock.sleep(std.time.millis(START_PAUSE_MS))
+    }
+    fail angio.Trouble.TimedOut { what: "Angio, which is still closing" }
 }

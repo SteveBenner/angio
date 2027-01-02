@@ -360,6 +360,11 @@ pub fn panel_menu_items(s: State) -> Vec<MenuItem> {
             all.push(menu_item(facts.devices[d].name, "device:${facts.devices[d].id}", .Device))
         }
         for c in 0..facts.chats.len() { all.push(menu_item(facts.chats[c].name, "chat:${facts.chats[c].id}", .Chat)) }
+        if !s.listing.rows[i].sensitive && s.marks.is_empty() {
+            for app in facts.messengers {
+                all.push(menu_item("Copy and open ${app.name}", "app:${app.id}", .Chat))
+            }
+        }
     }
     let many = s.marks.len()
     let bundle = if many > 1u64 { "Bundle $many clips for agents" } else { "Bundle for agents" }
@@ -566,6 +571,11 @@ priv fn panel_choose_target(mut s: State, target: str, mut cmds: ui.Cmds<PanelMs
         panel_paste(mut s, true)
     } else if target == "copy" {
         panel_await(mut s, .Copy { id: id }, .CopiedAway, "")
+        s.closed = true
+    } else if target.starts_with("app:") {
+        if !s.marks.is_empty() { return }
+        let desktop = target[4u64..target.len()].clone()
+        panel_await(mut s, .ToApp { id, desktop }, .Plain, "")
         s.closed = true
     } else if target.starts_with("device:") {
         let device = target[7u64..target.len()].clone()

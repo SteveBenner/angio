@@ -313,6 +313,16 @@ fn wish_done(c: Core, w: angio.desk.Wish) -> angio.desk.Said needs { Sync, angio
     match w {
         .Paste { id, plain } => paste_clip(c, id, plain)?
         .Copy { id } => copy_clip(c, id, .User)?
+        .ToApp { id, desktop: _ } => {
+            let payloads = c.shop.with { shop =>
+                shop.ready()?
+                let clip = shop.stores[0].clip(id, .User)?
+                if clip.verdict.standing != .Clear { fail angio.Trouble.Refused { why: "Sensitive clips stay in Angio" } }
+                payloads_held(shop, id, .User, false)?
+            }
+            put_board(c, move payloads)?
+            count_use(c, id)?
+        }
         .Pin { id, on } => change_clip(c, if on { .Pin } else { .Unpin }, id, "")?
         .Title { id, text } => {
             change_clip(c, .Title, id, text)?

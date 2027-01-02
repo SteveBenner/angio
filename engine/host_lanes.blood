@@ -66,7 +66,26 @@ fn show_notice(kind: str, title: str, body: str) -> bool needs { angio.notice.No
     shown is .Ok(_)
 }
 
+fn copy_and_open(id: str, desktop: str) -> angio.desk.Said needs { Front, angio.desk.Desk } fails { angio.Trouble } {
+    for app in Front.messengers() {
+        if desktop != app.id { continue }
+        let said = angio.desk.Desk.wish(.ToApp { id: id.clone(), desktop: desktop.clone() })?
+        Front.open_messenger(desktop)?
+        return said
+    }
+    fail angio.Trouble.Missing { what: "the selected app" }
+}
+
 fn answered(move errand: angio.window.Errand) -> angio.window.Answer needs { Front, angio.desk.Desk } {
+    if errand is .Facts {
+        let facts = angio.desk.Desk.facts()
+        facts.messengers = Front.messengers()
+        return .Facts { facts }
+    }
+    if errand is .Wish { tag, wish: .ToApp { id, desktop } } {
+        let said: Result<angio.desk.Said, angio.Trouble> = try copy_and_open(id, desktop)
+        return .Wished { tag, said: move said }
+    }
     if errand is .Wish { tag, wish: .Shortcut { keys } } {
         if Front.holder(keys) is .Some(name) { return .Wished { tag, said: .Err(.Refused { why: "This key combination is already mapped to $name" }) } }
     }

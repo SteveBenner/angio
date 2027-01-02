@@ -35,6 +35,8 @@ pub shareable service Front {
     fn take_keyboard(title: str)
     fn take_clicks(title: str, at: ui.Rect)
     fn open_file(path: str) fails { angio.Trouble }
+    fn messengers() -> Vec<angio.desk.Chat>
+    fn open_messenger(desktop: str) fails { angio.Trouble }
     fn own_name() -> str
     fn leave()
 }

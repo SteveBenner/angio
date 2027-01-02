@@ -42,6 +42,14 @@ fn start_quietly() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys
     DONE
 }
 
+fn quit_and_wait(args: [str]) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let said = angio.command.start(args)
+    if said != DONE { return said }
+    let gone: Result<(), Trouble> = try angio.host.wait_until_gone()
+    if gone is .Err(e) { return complain(e) }
+    DONE
+}
+
 fn on_linux(move setup: angio.engine.Setup) needs { ui.WindowHost, angio.shots.Notify,angio.store.Cypher, angio.PairingCrypto, std.sys.Env, std.sys.Stdio, std.sys.Unix, std.sys.Net, std.sys.Fs, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Clock, std.os.Libc, std.tasks.Tasks } fails { Trouble } {
     let program = angio.host.own_program()?
     let env = angio.host.desk_env()
@@ -61,7 +69,7 @@ fn sit_and_live() -> bool needs { ui.WindowHost, angio.shots.Notify, angio.mac.s
     let folder = angio.host.home_folder()?
     angio.host.adopt_earlier_name(folder)?
     let .Some(door) = angio.wire.socket_folder() else { fail .Missing { what: "XDG_RUNTIME_DIR" } }
-    let held = angio.host.take_seat(folder)?
+    let held = angio.host.seat_after(folder)?
     let .Some(seat) = move held else { return false }
     defer std.sys.Fs.Lock.release(move seat)
     if std.os.target() is .MacOs {
@@ -87,6 +95,7 @@ fn obey(args: [str]) -> u8 needs { ui.WindowHost, angio.shots.Notify, angio.mac.
     if args.len() == 0 { return if std.os.target() is .MacOs && !angio.host.answers() { run_here() } else { open_or_start() } }
     if args.len() == 1 && args[0] == angio.host.RUN_WORD { return run_here() }
     if args.len() == 1 && args[0] == "start" { return start_quietly() }
+    if args[0] == "quit" { return quit_and_wait(args) }
     if args[0] == "update" { return update_self(args[1..args.len()]) }
     angio.command.start(args)
 }

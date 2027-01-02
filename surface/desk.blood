@@ -43,6 +43,7 @@ pub struct Facts {
     pub devices: Vec<angio.DeviceInfo>
     pub mirrors: Vec<angio.MirrorReport>
     pub chats: Vec<Chat>
+    pub messengers: Vec<Chat> = []
     pub reasons: Vec<Reason>
     pub apps_seen: Vec<str>
     pub folders: Vec<str>
@@ -75,6 +76,7 @@ pub struct Picture {
 pub enum Wish {
     Paste { id: str, plain: bool }
     Copy { id: str }
+    ToApp { id: str, desktop: str }
     Pin { id: str, on: bool }
     Title { id: str, text: str }
     Mark { id: str, sensitive: bool }

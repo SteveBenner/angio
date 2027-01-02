@@ -1,7 +1,7 @@
 schema: bstack.app/v1
 app: angio
 display_name: Angio
-version: 0.8.1
+version: 0.9.0
 repository_environment: public
 launcher: angio
 language: "Blood 0.0.26, with Monocypher 4.0.3 (C, two files) compiled in for encryption"
@@ -49,7 +49,7 @@ commands:
   "angio devices [--json]": "Names of the paired devices and when each was last seen"
   "angio status [--json]": "Version, counts, size, mirrors, relay, and how many clips are hidden from agents"
   "angio version [--json]": "Version and contract number"
-  "angio quit": "Stop the background app"
+  "angio quit": "Stop the background app and return when it has ended, so that a start right after it works. An Angio that starts while an earlier one is closing waits for it, for up to 30 seconds"
   "angio update [--check]": "Linux. Get the newest release from GitHub, check its Ed25519 signature and SHA-256, install it, and restart Angio. Installing needs a terminal and otherwise ends with exit status 5. --check only says whether a newer version is out. Angio never looks for updates by itself"
   "angio browser-host": "Internal. The browser starts it for the extension"
   "angio-relay serve --folder DIR --port N": "The relay, on the loopback address, behind a web server that handles HTTPS"

@@ -12,7 +12,7 @@ Angio is written in [Blood](https://github.com/anomalyco/blood). It is young: re
 
 ## Platforms
 
-| System | State in 0.8.1 |
+| System | State in 0.9.0 |
 |---|---|
 | Ubuntu 26.04 with GNOME on Wayland | Used on a laptop and a desktop computer, and checked in a separate desktop session without a screen |
 | macOS | Written and compiled, never run |
@@ -22,11 +22,11 @@ Sync runs between two real computers with a relay behind HTTPS. A new clip took 
 
 ## Install on Ubuntu
 
-Download `angio-0.8.1-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
+Download `angio-0.9.0-linux-x86_64.tar.gz` from the [releases](https://github.com/SteveBenner/angio/releases), then:
 
 ```sh
-tar xzf angio-0.8.1-linux-x86_64.tar.gz
-angio-0.8.1/packaging/linux/install.sh install angio-0.8.1/angio
+tar xzf angio-0.9.0-linux-x86_64.tar.gz
+angio-0.9.0/packaging/linux/install.sh install angio-0.9.0/angio
 ~/.local/bin/angio
 ```
 

@@ -2,6 +2,17 @@
 
 This project follows semantic versioning.
 
+## [0.9.0] - 2027-01-01
+
+### Added
+- Copy a clip and open an installed messaging app from Send to. Choose the recipient inside the app to avoid sending a clip to the wrong conversation.
+
+### Changed
+- `angio quit` returns when Angio has ended.
+
+### Fixed
+- `angio update` restarts Angio on a device that is connected to a relay. Closing takes a few seconds there, and the new Angio gave up because the earlier one was still closing. A starting Angio now waits for it. This also fixes opening Angio right after quitting it.
+
 ## [0.8.1] - 2027-01-01
 
 ### Added

@@ -270,6 +270,62 @@ fn open_with_system(env: std.sys.EnvMap, path: str) needs { std.sys.Fs, std.sys.
     }
 }
 
+fn messaging_apps(env: std.sys.EnvMap) -> Vec<angio.desk.Chat> needs { std.sys.Fs } {
+    let out: Vec<angio.desk.Chat> = []
+    if (try std.sys.Fs.stat("/usr/bin/gio")) is .Err(_) { return out }
+    let folders = angio.shortcut.desktop_folders(env)
+    let seen: Vec<str> = []
+    for (name, id) in [
+        ("Telegram", "org.telegram.desktop.desktop"),
+        ("Telegram", "telegramdesktop.desktop"),
+        ("Telegram", "telegram-desktop.desktop"),
+        ("Telegram", "telegram-desktop_telegram-desktop.desktop"),
+        ("Signal", "signal-desktop.desktop"),
+        ("Signal", "org.signal.Signal.desktop"),
+        ("Signal", "signal-desktop_signal-desktop.desktop"),
+        ("Slack", "slack.desktop"),
+        ("Slack", "com.slack.Slack.desktop"),
+        ("Slack", "slack_slack.desktop"),
+        ("Discord", "discord.desktop"),
+        ("Discord", "com.discordapp.Discord.desktop"),
+        ("Discord", "discord_discord.desktop")
+    ] {
+        if seen.contains(name) { continue }
+        for at in 0..std.num.min(folders.len(), 32u64) {
+            let folder = folders[at].clone()
+            if !folder.starts_with("/") { continue }
+            if (try std.sys.Fs.stat("$folder/applications/$id")) is .Ok(file) && file.kind is .File {
+                out.push(angio.desk.Chat { id: "$folder/applications/$id", name: name.clone() })
+                seen.push(name.clone())
+                break
+            }
+        }
+    }
+    out
+}
+
+fn selection_time(mut c: angio.x11.Conn) -> u32 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { angio.Trouble } {
+    let window = c.new_window()?
+    c.server_time(window)?
+}
+
+fn messenger_env(env: std.sys.EnvMap) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let child: Vec<str> = []
+    for item in angio.linux.child_env(env) {
+        if !item.starts_with("DESKTOP_STARTUP_ID=") && !item.starts_with("XDG_ACTIVATION_TOKEN=") { child.push(item.clone()) }
+    }
+    let opened = try angio.x11.open(env.get("DISPLAY") ?? "", env.get("XAUTHORITY") ?? "")
+    if move opened is .Ok(c) {
+        let stamp: Result<u32, angio.Trouble> = try selection_time(mut c)
+        c.close()
+        if stamp is .Ok(time) {
+            let startup = "angio-${std.sys.Process.pid()}-${std.sys.Clock.now()}_TIME$time"
+            child.push("DESKTOP_STARTUP_ID=$startup")
+        }
+    }
+    child
+}
+
 pub struct Wires {
     wants: std.sync.Mutex<Wants>
     for_tray: Bell
@@ -337,6 +393,15 @@ pub layer angio.host.Front.Linux(move env: std.sys.EnvMap, move program: str, mo
         wires.for_keys.sound()
         wires.for_look.sound()
         wires.for_ear.sound()
+    }
+
+    fn messengers() -> Vec<angio.desk.Chat> { messaging_apps(env) }
+
+    fn open_messenger(desktop: str) fails { angio.Trouble } {
+        let ask = blib_linux_desk.child.Ask { argv: ["/usr/bin/gio", "launch", desktop.clone()], env: .Some(messenger_env(env)), limit_bytes: TOOL_BYTES, timeout_ms: TOOL_MS }
+        let ran: Result<blib_linux_desk.child.Output, blib_linux_desk.Trouble> = try blib_linux_desk.child.run(ask, { => false })
+        if ran is .Ok(output) && output.ok() { return }
+        fail angio.Trouble.Refused { why: "The clip was copied, but the app did not open" }
     }
 
     fn open_file(path: str) fails { angio.Trouble } { open_with_system(env, path)? }

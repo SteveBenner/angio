@@ -41,7 +41,7 @@ pub fn align(env: std.sys.EnvMap, app_id: str, spoken: str) needs { std.sys.Fs, 
     fail angio.Trouble.Broken { why: "the desktop did not keep the new keys" }
 }
 
-fn desktop_folders(env: std.sys.EnvMap) -> Vec<str> {
+pub fn desktop_folders(env: std.sys.EnvMap) -> Vec<str> {
     let home = env.get("HOME") ?? ""
     let out: Vec<str> = [env.get("XDG_DATA_HOME") ?? "$home/.local/share"]
     for folder in (env.get("XDG_DATA_DIRS") ?? "/usr/local/share:/usr/share").split(":") { out.push(folder.clone()) }

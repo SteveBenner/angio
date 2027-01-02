@@ -128,7 +128,7 @@ fn computer_name() -> str needs { std.sys.Process, std.sys.Clock } {
     ""
 }
 
-pub layer angio.host.Front.Mac(move env: std.sys.EnvMap): angio.host.Front needs { angio.mac.Sys, angio.mac.window.Windows, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon, std.sys.Process, std.sys.Clock } {
+pub layer angio.host.Front.Mac(move env: std.sys.EnvMap): angio.host.Front needs { angio.mac.Sys, angio.mac.window.Windows, angio.mac.tray_app.Bar, angio.mac.notice.Center, angio.mac.shortcut.Carbon, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let held: std.sync.Mutex<State> = new_state()
     defer end_state(move held)
 
@@ -161,6 +161,21 @@ pub layer angio.host.Front.Mac(move env: std.sys.EnvMap): angio.host.Front needs
     fn take_keyboard(title: str) { if title == angio.host.SETTINGS_TITLE { angio.mac.Sys.activate(angio.mac.application(), true) } }
 
     fn take_clicks(_title: str, _at: ui.Rect) {}
+
+    fn messengers() -> Vec<angio.desk.Chat> {
+        let out: Vec<angio.desk.Chat> = []
+        for name in ["Telegram", "Signal", "Slack", "Discord"] {
+            let path = "/Applications/$name.app"
+            if (try std.sys.Fs.stat(path)) is .Ok(_) { out.push(angio.desk.Chat { id: path.clone(), name: name.clone() }) }
+        }
+        out
+    }
+
+    fn open_messenger(desktop: str) fails { angio.Trouble } {
+        let started = ran([OPEN.clone(), desktop.clone()])
+        if started is .Some(output) && output.ok() { return }
+        fail angio.Trouble.Refused { why: "The clip was copied, but the app did not open" }
+    }
 
     fn open_file(path: str) fails { angio.Trouble } {
         let .Some(output) = ran([OPEN.clone(), path.clone()]) else { fail angio.Trouble.Missing { what: OPEN } }
